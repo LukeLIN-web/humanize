@@ -88,6 +88,11 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/loop-post-bash-hook.sh"
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/error-wiki.py",
+            "timeout": 5
           }
         ]
       }
@@ -148,6 +153,18 @@
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/skills/todo-dispatch/scripts/runs.py hook",
             "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/error-wiki.py",
+            "timeout": 5
           }
         ]
       }
