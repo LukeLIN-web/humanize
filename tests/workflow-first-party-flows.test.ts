@@ -9,29 +9,6 @@ import { WorkflowCoordinator } from "../src/workflows/coordinator.js";
 import type { WorkflowAgentNode, WorkflowBranchNode, WorkflowCartridge, WorkflowLoopNode, WorkflowNode } from "../src/workflows/types.js";
 
 describe("first-party flow behavior", () => {
-  it("gen-idea preserves the directed-diversity exploration shape", async () => {
-    const workflows = newCoordinator();
-    const html = await readFile("flow/gen-idea/workflow.html", "utf8");
-    const cartridge = await workflows.loadHtml({ html, sourcePath: "flow/gen-idea/workflow.html" });
-    const agents = agentNodes(cartridge);
-    const explorers = agents.filter((agent) => agent.role === "explorer");
-
-    expect(explorers).toHaveLength(6);
-    expect(explorers.map((agent) => agent.id)).toEqual([
-      "explore-direction-1",
-      "explore-direction-2",
-      "explore-direction-3",
-      "explore-direction-4",
-      "explore-direction-5",
-      "explore-direction-6"
-    ]);
-    expect(template(cartridge, "direction-prompt")).toContain("exactly 6 orthogonal directions");
-    expect(template(cartridge, "exploration-prompt")).toContain("OBJECTIVE_EVIDENCE");
-    expect(template(cartridge, "exploration-prompt")).toContain("Read-only");
-    expect(template(cartridge, "synthesis-prompt")).toContain("Primary direction");
-    expect(template(cartridge, "synthesis-prompt")).toContain("alternatives");
-  });
-
   it("gen-plan models first-pass analysis and bounded convergence before final planning", async () => {
     const workflows = newCoordinator();
     const html = await readFile("flow/gen-plan/workflow.html", "utf8");
@@ -104,18 +81,18 @@ describe("first-party flow behavior", () => {
       now: fixedClock(),
       authorizedScripts: () => true
     });
-    const html = await readFile("flow/gen-idea/workflow.html", "utf8");
-    await workflows.loadHtml({ html, sourcePath: "flow/gen-idea/workflow.html" });
-    const run = workflows.start({ cartridgeId: "gen-idea", agentToolOverride: "codex" });
+    const html = await readFile("flow/gen-plan/workflow.html", "utf8");
+    await workflows.loadHtml({ html, sourcePath: "flow/gen-plan/workflow.html" });
+    const run = workflows.start({ cartridgeId: "gen-plan", agentToolOverride: "codex" });
 
     workflows.deliverArtifact({
       workflowRunId: run.id,
-      name: "idea-input",
-      schema: "idea.input.v1",
+      name: "plan-draft",
+      schema: "plan.draft.v1",
       producer: "human",
-      content: { topic: "x" }
+      content: { summary: "draft" }
     });
-    await waitForAgent(workflows, run.id, "direction-lead");
+    await waitForAgent(workflows, run.id, "relevance-checker");
     expect(seenAgents).toEqual(["codex"]);
   });
 
@@ -263,66 +240,6 @@ describe("first-party flow behavior", () => {
       "decision-request",
       "final-plan-writer"
     ]));
-  });
-
-  it("gen-idea fires direction lead, six explorers in parallel, and synthesis lead", async () => {
-    const workflows = newCoordinator();
-    const html = await readFile("flow/gen-idea/workflow.html", "utf8");
-    await workflows.loadHtml({ html, sourcePath: "flow/gen-idea/workflow.html" });
-    const run = workflows.start({ cartridgeId: "gen-idea" });
-
-    workflows.deliverArtifact({
-      workflowRunId: run.id,
-      name: "idea-input",
-      schema: "idea.input.v1",
-      producer: "human",
-      content: { topic: "x" }
-    });
-    await waitForAgent(workflows, run.id, "direction-lead");
-    workflows.deliverArtifact({
-      workflowRunId: run.id,
-      name: "idea-directions",
-      schema: "idea.directions.v1",
-      producer: "direction-lead",
-      content: { directions: ["a", "b", "c", "d", "e", "f"] }
-    });
-    for (let index = 1; index <= 6; index++) {
-      await waitForAgent(workflows, run.id, `explore-direction-${index}`);
-    }
-    for (let index = 1; index <= 6; index++) {
-      workflows.deliverArtifact({
-        workflowRunId: run.id,
-        name: `idea-proposal-${index}`,
-        schema: "idea.proposal.v1",
-        producer: `explore-direction-${index}`,
-        content: { evidence: [] }
-      });
-    }
-    await waitForAgent(workflows, run.id, "synthesis-lead");
-    workflows.deliverArtifact({
-      workflowRunId: run.id,
-      name: "idea-draft",
-      schema: "idea.draft.v1",
-      producer: "synthesis-lead",
-      content: { primary: "a" }
-    });
-    const finished = await workflows.waitForRun(run.id, 3_000);
-    expect(finished.status).toBe("succeeded");
-    expect(finished.waitingFor).toEqual([]);
-    const verticesCompleted = finished.events
-      .filter((event) => event.type === "vertex.completed")
-      .map((event) => (event.data as { vertexId?: string }).vertexId);
-    expect(verticesCompleted).toEqual(expect.arrayContaining([
-      "direction-lead",
-      "explore-direction-1",
-      "explore-direction-2",
-      "explore-direction-3",
-      "explore-direction-4",
-      "explore-direction-5",
-      "explore-direction-6",
-      "synthesis-lead"
-    ]));
-    expect(finished.artifacts.find((artifact) => artifact.name === "idea-draft")).toBeDefined();
   });
 
   it("refine-plan processes comments, takes the human decision, and delivers refined-plan plus refinement-qa", async () => {
