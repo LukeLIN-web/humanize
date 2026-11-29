@@ -4,13 +4,14 @@
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
 
 --list writes <out_dir>/skills.tsv: each skill invoked in the last --days days that resolves to a
-SKILL.md here, with its Claude invocation count, its Codex full reads (a tool call that cats the
+SKILL.md here, with its Claude invocation count (path reads included), its Codex full reads (a tool call that cats the
 SKILL.md), the SKILL.md size, (count + codex_full_reads) x size (what loading it cost) and the
 resolved path, largest cost first.
 
 With skill names, one file per skill, <out_dir>/<skill>.txt: for each invocation (newest first,
-the newest --keep) the transcript path, how it was invoked (Skill tool call or /slash command), the
-user's message before it, and what the session did next: `A:` the model's text, `T:` tool calls,
+the newest --keep) the transcript path, how it was invoked (Skill tool call, /slash command, or `Read(path)`: a
+session that was never handed the skill and read the whole SKILL.md by path, as a subagent told to
+"read it by path" does; counted once per session), the user's message before it, and what the session did next: `A:` the model's text, `T:` tool calls,
 `R:` short tool results, `HUMAN:` the user's next messages (stops after the third, or 260 events).
 Its first lines name the independent copies: a real directory (not a link) of the same name under
 <home>/.codex/skills, .agents/skills or .claude/skills, which drifts from the canonical one.
@@ -20,7 +21,7 @@ turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in
 
 Homes: ~ here, plus `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts` of the
 fleet config ($HUMANIZE_FLEET_CONFIG, else .humanize/fleet.yaml at the top of the current checkout,
-as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see are skipped. Transcripts are
+as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see, or that do not answer within 8 s (a dead NFS mount), are skipped. Transcripts are
 <home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read go to stderr, with a warning
 when no fleet config was found (only this host is read then).
 """
@@ -55,12 +56,31 @@ def fleet() -> dict:
         return {}
 
 
+_HOMES = None
+
+
 def homes() -> list[str]:
+    global _HOMES
+    if _HOMES is None:
+        _HOMES = _homes()
+    return _HOMES
+
+
+def _homes() -> list[str]:
     d = fleet().get("dispatch", {})
     hs = [os.path.expanduser("~")]
     if d.get("homes"):
         hs += [d["homes"].replace("<NN>", str(h)) for h in d.get("card_hosts", [])]
-    return [h for h in hs if os.path.isdir(h)]
+    return [h for h in hs if alive(h)]
+
+
+def alive(home: str) -> bool:
+    """A directory that answers. The probe runs in a child so that a dead NFS mount cannot hang this process."""
+    try:
+        return subprocess.run(["test", "-d", home], timeout=8).returncode == 0
+    except subprocess.TimeoutExpired:
+        print(f"WARNING: {home} did not answer within 8 s; skipped.", file=sys.stderr)
+        return False
 
 
 def announce():
@@ -182,17 +202,44 @@ CMD = re.compile(r"<command-name>/(?:[\w-]+:)?([\w-]+)</command-name>")
 
 
 def invocations(e):
-    """(skill, how) for each skill this event invokes."""
+    """(skill, how) for each skill this event invokes. A whole-file read of a SKILL.md by path is
+    yielded with how = "Read(path) ..."; `session_invocations` keeps it only when the session was
+    not handed that skill before."""
     if e.get("type") == "assistant":
         for b in e.get("message", {}).get("content", []) or []:
-            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Skill":
-                s = str((b.get("input") or {}).get("skill", ""))
-                yield s.split(":")[-1], "Skill(" + json.dumps(b.get("input"), ensure_ascii=False)[:300] + ")"
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            inp = b.get("input") or {}
+            if b.get("name") == "Skill":
+                s = str(inp.get("skill", ""))
+                yield s.split(":")[-1], "Skill(" + json.dumps(inp, ensure_ascii=False)[:300] + ")"
+            elif b.get("name") == "Read" and not inp.get("offset") and not inp.get("limit"):
+                m = SKILL_PATH.search(str(inp.get("file_path", "")) + "\n")
+                if m and str(inp.get("file_path", "")).endswith("/SKILL.md"):
+                    yield m.group(1), "Read(path) " + str(inp.get("file_path"))
+            elif b.get("name") == "Bash":
+                for piece in PIECE.split(str(inp.get("command", ""))):
+                    if read_kind(piece) == "full":
+                        for m in SKILL_PATH.finditer(piece):
+                            yield m.group(1), "Read(path) " + piece.strip()[-200:]
     elif e.get("type") == "user":
         t = text_of(e.get("message", {}).get("content"), 2000)
         for m in CMD.finditer(t):
             a = re.search(r"<command-args>(.*?)</command-args>", t, re.S)
             yield m.group(1), "/" + m.group(1) + " " + (a.group(1)[:300] if a else "")
+
+
+def session_invocations(ev):
+    """(index, skill, how) over one transcript: every Skill call and slash command, and the first
+    whole-file path read of a skill the session had not been handed before it."""
+    handed = set()
+    for i, e in enumerate(ev):
+        for s, how in invocations(e):
+            if how.startswith("Read(path)"):
+                if s in handed:
+                    continue
+            handed.add(s)
+            yield i, s, how
 
 
 def render(e):
@@ -247,11 +294,10 @@ def list_skills(out_dir, days):
             raw = open(f, errors="ignore").read()
         except OSError:
             continue
-        if '"name":"Skill"' not in raw and "<command-name>" not in raw:
+        if '"name":"Skill"' not in raw and "<command-name>" not in raw and "SKILL.md" not in raw:
             continue
-        for e in events(raw):
-            for s, _ in invocations(e):
-                counts[s] = counts.get(s, 0) + 1
+        for _, s, _ in session_invocations(list(events(raw))):
+            counts[s] = counts.get(s, 0) + 1
     for _, (_, _, _, rows) in rollouts(since):
         for _, s, kind, _ in rows:
             if kind == "full":
@@ -305,20 +351,20 @@ def extract(out_dir, skills, days, keep):
             raw = open(f, errors="ignore").read()
         except OSError:
             continue
-        hit = [s for s in skills if f':{s}"' in raw or f'"skill":"{s}"' in raw or f"/{s}</command-name>" in raw]
+        hit = [s for s in skills if f':{s}"' in raw or f'"skill":"{s}"' in raw or f"/{s}</command-name>" in raw
+               or f"{s}/SKILL.md" in raw]
         if not hit:
             continue
         ev = list(events(raw))
-        for i, e in enumerate(ev):
-            for s, how in invocations(e):
-                if s not in hit:
-                    continue
-                req = ""
-                for j in range(i, max(-1, i - 40), -1):
-                    if is_human(ev[j]):
-                        req = text_of(ev[j].get("message", {}).get("content"), 1200).replace("\n", " ")
-                        break
-                invs[s].append((e.get("timestamp", ""), f, i, how, req, ev))
+        for i, s, how in session_invocations(ev):
+            if s not in hit:
+                continue
+            req = ""
+            for j in range(i, max(-1, i - 40), -1):
+                if is_human(ev[j]):
+                    req = text_of(ev[j].get("message", {}).get("content"), 1200).replace("\n", " ")
+                    break
+            invs[s].append((ev[i].get("timestamp", ""), f, i, how, req, ev))
     for s in skills:
         L = sorted(invs[s], key=lambda x: x[0], reverse=True)
         path = os.path.join(out_dir, f"{s}.txt")
