@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# error-wiki.py: a matching tool result gets its page once per session; anything else gets nothing.
+# wiki-index.py: a tool call gets one pointer line per doc it touches, once per session; never the doc's text.
 set -euo pipefail
-H="$(cd "$(dirname "$0")/.." && pwd)/hooks/error-wiki.py"
-export XDG_CACHE_HOME=$(mktemp -d); trap 'rm -rf "$XDG_CACHE_HOME"' EXIT
+H="$(cd "$(dirname "$0")/.." && pwd)/hooks/wiki-index.py"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export XDG_CACHE_HOME=$T/cache HOME=$T/home
+mkdir -p "$T/proj/.claude/skills/demo/scripts" "$T/proj/.claude/skills/demo/references" "$HOME"
+printf 'x\nrun `scripts/go.py`\n' > "$T/proj/.claude/skills/demo/SKILL.md"
+printf 'a\nb\ngo.py prints the table\n' > "$T/proj/.claude/skills/demo/references/out.md"
+touch "$T/proj/.claude/skills/demo/scripts/go.py"
 fail=0
 check() { # name, expected substring ('' = no output), hook input
   out=$(printf '%s' "$3" | python3 "$H")
-  if [ -z "$2" ] && [ -n "$out" ] || [ -n "$2" ] && ! grep -qF "$2" <<<"$out"; then echo "FAIL $1: $out"; fail=1; else echo "PASS $1"; fi
+  if [ -z "$2" ] && [ -n "$out" ] || [ -n "$2" ] && ! grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: $out"; fail=1; else echo "PASS $1"; fi
 }
-miss='{"session_id":"s1","hook_event_name":"PostToolUseFailure","error":"Exit code 1\nModuleNotFoundError: No module named '"'"'numpy'"'"'"}'
-check "missing numpy" "error-wiki/python-missing-module" "$miss"
-check "same page twice in a session" "" "$miss"
-check "argparse error on exit 0" "error-wiki/cli-usage-error" '{"session_id":"s1","hook_event_name":"PostToolUse","tool_response":{"stdout":"usage: x.py [-h] mode\nx.py: error: the following arguments are required: mode\n"}}'
-check "sed script error" "" '{"session_id":"s2","hook_event_name":"PostToolUseFailure","error":"sed: -e expression #1, char 1: unknown command: `,'"'"'"}'
-check "plain success" "" '{"session_id":"s3","hook_event_name":"PostToolUse","tool_response":{"stdout":"ok"}}'
+go='{"session_id":"s0","hook_event_name":"PostToolUse","cwd":"'$T/proj'","tool_input":{"command":"S=.claude/skills/demo/scripts; python3 $S/go.py x"},"tool_response":{"stdout":"ok"}}'
+check "skill script -> its doc lines" "SKILL.md:2; $T/proj/.claude/skills/demo/references/out.md:3" "$go"
+check "same script again in the session" "" "$go"
+miss='{"session_id":"s1","hook_event_name":"PostToolUseFailure","tool_input":{"command":"python3 -c 1"},"error":"Exit code 1\nModuleNotFoundError: No module named '"'"'numpy'"'"'"}'
+check "missing numpy -> page path only" "wiki/python-missing-module.md" "$miss"
+out=$(printf '%s' "${miss/s1/s9}" | python3 "$H"); grep -q "venv" <<<"$out" && { echo "FAIL page text injected: $out"; fail=1; } || echo "PASS page text not injected"
+check "argparse error on exit 0" "wiki/cli-usage-error.md" '{"session_id":"s1","hook_event_name":"PostToolUse","tool_input":{"command":"x.py"},"tool_response":{"stdout":"usage: x.py [-h] mode\nx.py: error: the following arguments are required: mode\n"}}'
+check "sed script error" "" '{"session_id":"s2","hook_event_name":"PostToolUseFailure","tool_input":{"command":"sed -e ,"},"error":"sed: -e expression #1, char 1: unknown command: `,'"'"'"}'
+check "plain success" "" '{"session_id":"s3","hook_event_name":"PostToolUse","tool_input":{"command":"echo ok"},"tool_response":{"stdout":"ok"}}'
 check "bad input" "" 'not json'
 exit $fail
