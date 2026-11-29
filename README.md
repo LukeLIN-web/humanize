@@ -78,19 +78,7 @@ single-flight so only one review runs, but one registration is better than two).
 
 ## Quick Start
 
-1. **Generate an idea draft** from a loose thought (optional — skip if you already have a draft):
-   ```bash
-   /humanize:gen-idea "add undo/redo to the editor"
-   ```
-   Output goes to `.humanize/ideas/<slug>-<timestamp>.md` and a companion `directions.json` artifact. Pass a `.md` path to expand existing rough notes. `--n` controls how many parallel directions explore the idea (default 6).
-
-2. **Explore directions as parallel prototypes** (optional — skip if you want to go straight to planning):
-   ```bash
-   /humanize:explore-idea .humanize/ideas/<slug>-<timestamp>.directions.json
-   ```
-   Dispatches bounded parallel prototype workers (one per direction), each running in an isolated git worktree. After all workers complete, writes `.humanize/explore/<run-id>/explore-report.md` for audit/ranking details and `.humanize/explore/<run-id>/final-idea.md` as the plan-ready synthesis. Worker worktrees are optional prototype fast paths; the default follow-up is to generate a clean plan from `final-idea.md`.
-
-3. **Generate a plan** from the clarified conversation. Discuss the idea (or the explored `final-idea.md`) in the session first — e.g. brainstorm plus grill-me style questions and answers — then run:
+1. **Generate a plan** from the clarified conversation. Discuss the idea in the session first — e.g. brainstorm plus grill-me style questions and answers — then run:
    ```bash
    /humanize:gen-plan --output docs/plan.md
    ```
@@ -188,7 +176,7 @@ The hub also exposes a workflow surface (`workflow_*`, `view_*`, `board_*`, `art
 First-party flow cartridges ship under `flow/`:
 
 - `flow/rlcr` -- the legacy RLCR loop expressed as a workflow cartridge
-- `flow/gen-idea`, `flow/gen-plan`, `flow/refine-plan` -- planning workflows
+- `flow/gen-plan`, `flow/refine-plan` -- planning workflows
 - `flow/experimental/team-intervention-smoke` -- intervention smoke test
 
 See the source under `src/` and tests under `tests/` for the full workflow grammar, MCP/RPC surface, and runtime behavior.

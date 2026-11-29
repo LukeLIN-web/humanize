@@ -147,12 +147,6 @@ const DEFAULT_SCHEMA_NAMES: readonly string[] = Object.freeze([
   "plan.final.v1",
   "plan.convergence.v1",
   "plan.humanDecision.v1",
-  // First-party gen-idea schemas.
-  "idea.input.v1",
-  "idea.directions.v1",
-  "idea.proposal.v1",
-  "idea.draft.v1",
-  "idea.scoreboard.v1",
   // First-party refine-plan schemas.
   "plan.annotated.v1",
   "plan.comments.v1",

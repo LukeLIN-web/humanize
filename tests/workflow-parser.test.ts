@@ -280,7 +280,7 @@ describe("parseWorkflowCartridge", () => {
   });
 
   it("parses the bundled first-party Humanize1-style cartridges", async () => {
-    const flowIds = ["gen-idea", "gen-plan", "refine-plan", "rlcr"];
+    const flowIds = ["gen-plan", "refine-plan", "rlcr"];
     const cartridges = await Promise.all(flowIds.map(async (flowId) => {
       const sourcePath = `flow/${flowId}/workflow.html`;
       const html = await readFile(sourcePath, "utf8");
@@ -288,12 +288,6 @@ describe("parseWorkflowCartridge", () => {
     }));
 
     expect(cartridges.map((cartridge) => cartridge.id)).toEqual(flowIds);
-    expect(flatNodeTypes(cartridges.find((cartridge) => cartridge.id === "gen-idea")?.nodes ?? [])).toEqual(expect.arrayContaining([
-      "check",
-      "parallel",
-      "agent",
-      "await"
-    ]));
     expect(flatNodeTypes(cartridges.find((cartridge) => cartridge.id === "gen-plan")?.nodes ?? [])).toEqual(expect.arrayContaining([
       "check",
       "agent",

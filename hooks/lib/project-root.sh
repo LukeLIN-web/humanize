@@ -13,7 +13,7 @@
 # different project, so blindly preferring the plugin repo's git toplevel makes
 # active loop state and project config disappear.
 #
-# The exception is a linked git worktree: explore-idea workers can inherit the
+# The exception is a linked git worktree: a worker in its own worktree can inherit the
 # coordinator's CLAUDE_PROJECT_DIR while running inside their own worktree. In
 # that case the current checkout is the safer root.
 #
