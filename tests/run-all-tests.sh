@@ -91,6 +91,7 @@ TEST_SUITES=(
     "test-disable-nested-codex-hooks.sh"
     # Session ID and Agent Teams tests
     "test-session-id.sh"
+    "test-error-wiki.sh"
     "test-agent-teams.sh"
     # gen-idea companion JSON tests (PR-A)
     "test-validate-gen-idea-io.sh"
