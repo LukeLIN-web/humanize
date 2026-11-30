@@ -6,7 +6,7 @@ description: >-
 
 # Remote work via tmux (ssh exactly once)
 
-Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain performs ssh exactly once, at step 2.
+Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain performs ssh exactly once, at step 2. That includes ssh from inside the remote shell: a second host gets its own session (steps 1–4 with its own `$S`).
 
 Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the remote side needs an agent of its own that you drive with prompts (the same CLI as the parent), do steps 1–4, then follow `references/remote-agent.md`.
 
@@ -29,7 +29,7 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
    ```
    `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 3: ssh failed and the pane is back on the local shell. Exit 124 prints the pane tail (password or host-key prompt, refused connection).
 
-4. **Open the remote tmux** (it survives a dropped connection: attach again and continue):
+4. **Open the remote tmux** (it survives a dropped connection: when rrun exits 3, send `ssh <host>` again in the same local session, then repeat steps 3 and 4):
    ```bash
    $T send-keys -t "$S" 'tmux new -A -s '"$S" Enter
    ```
