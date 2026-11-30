@@ -36,7 +36,13 @@ def mock(cfg_path):
     composer = cfg.get("draft", "")
     suggestion = cfg.get("suggestion") or None
     popup = cfg.get("popup")          # headsup | rating | stuck | ghost | None
-    intercept = popup is not None
+    intercept = popup not in (None, "ghost")  # ghost: a row still drawn that takes no keys
+    # Claude Code's popup rows take a digit the way the real TUI does: the digit lands in
+    # the composer, and when it is still the composer's only character 0.4 s later the row
+    # takes it out and acts on it. Any key in between cancels that. "instant" is the old
+    # behaviour (the row swallows the digit at once).
+    instant = cfg.get("instant", False)
+    take_at = None
     busy = cfg.get("busy", False)
     menu = cfg.get("menu", False)
     typing = cfg.get("human_typing", 0)
@@ -51,7 +57,7 @@ def mock(cfg_path):
         if popup in ("headsup", "stuck", "ghost"):
             out += ["✦ Heads up · something the agent did not mention\r\n",
                     "  1: Learn more   2: Knew this already   0: Dismiss\r\n"]
-        elif popup in ("dismissed", "ghost-dismissed"):
+        elif popup == "dismissed":
             out += ["✦ Dismissed.   1: That was helpful   2: Not relevant   0: Dismiss\r\n"]
         elif popup == "rating":
             out += ["● How is Claude doing this session? (optional)\r\n",
@@ -80,8 +86,21 @@ def mock(cfg_path):
     tty.setraw(0)
     render()
     buf = b""
+    def press(ch):
+        nonlocal popup, intercept
+        if popup == "headsup" and ch == "0":
+            popup = "dismissed"
+        elif popup in ("dismissed", "rating") and ch == "0":
+            popup, intercept = None, False
+
     while True:
-        r, _, _ = select.select([0], [], [], 0.1)
+        r, _, _ = select.select([0], [], [], 0.05)
+        if take_at and time.time() >= take_at:
+            take_at = None
+            log.write("TAKEN " + json.dumps(composer) + "\n")
+            press(composer)
+            composer = ""
+            render()
         if typing and time.time() > next_human:
             composer += "x"
             typing -= 1
@@ -99,16 +118,12 @@ def mock(cfg_path):
             log.write("KEY " + json.dumps(ch) + "\n")
             if menu:
                 continue
-            if intercept and ch.isdigit():
-                if popup == "headsup" and ch == "0":
-                    popup = "dismissed"
-                elif popup in ("dismissed", "rating") and ch == "0":
-                    popup, intercept = None, False
-                elif popup == "ghost" and ch == "0":
-                    popup, intercept = "ghost-dismissed", False  # row stays drawn, keys pass through
+            take_at = None
+            if intercept and instant and ch.isdigit():
+                press(ch)
                 continue
-            if popup == "ghost-dismissed":
-                popup = None
+            if popup == "ghost" and not ch.isdigit():
+                popup = None  # the stale row goes at the next redraw
             if ch in ("\x7f", "\x08"):
                 composer = composer[:-1]
                 if not composer and cfg.get("suggestion_returns", True) is False:
@@ -129,6 +144,8 @@ def mock(cfg_path):
                 if drop and n_typed % drop == 0:
                     continue
                 composer += ch
+                if intercept and ch.isdigit() and composer == ch:
+                    take_at = time.time() + 0.4
         render()
 
 
@@ -148,9 +165,9 @@ def test_transcript_delta(tmp):
         {"type": "assistant", "timestamp": "2026-01-01T00:00:03Z", "message": {"content": [
             {"type": "thinking", "thinking": "hidden"},
             {"type": "text", "text": "Starting the run."},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "python3 run.py --all\necho done", "description": "launch"}}]}},
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "python3 run.py --all\necho done", "description": "launch"}}]}},
         {"type": "user", "timestamp": "2026-01-01T00:00:04Z", "message": {"content": [
-            {"type": "tool_result", "is_error": True, "content": "Exit code 1\nTraceback: boom"}]}},
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "Exit code 1\nTraceback: boom"}]}},
         {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-01-01T00:00:05Z", "content": "also check the logs"},
         {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-01-01T00:00:05Z", "content": "<task-notification>x</task-notification>"},
         {"type": "user", "timestamp": "2026-01-01T00:00:06Z", "origin": {"kind": "human"}, "message": {"content": "also check the logs"}},
@@ -179,6 +196,12 @@ def test_transcript_delta(tmp):
     mid = run(str(off + 3)).stdout
     check("delta: mid-line offset warns and skips to the next line", mid.startswith("WARN offset") and " QUEUED " not in mid.splitlines()[1], mid)
     check("delta: offset past the end fails", run(str(full + 10)).returncode != 0)
+    at = lambda tag: next(l for l in out.splitlines() if f" {tag} " in l).split("@")[1].split()[0]
+    full_rec = run("--raw", at("TOOL"), at("ERROR")).stdout
+    check("delta --raw: whole tool input", "command: python3 run.py --all\n      echo done" in full_rec and "description: launch" in full_rec, full_rec)
+    check("delta --raw: the result that follows a tool call", "RESULT of Bash @" + at("ERROR") + " (error)\n    Exit code 1" in full_rec, full_rec)
+    check("delta --raw: a result record in full", "RESULT (error)\n    Exit code 1\n    Traceback: boom" in full_rec, full_rec)
+    check("delta --raw: mid-record offset says so", "not the start of a complete record" in run("--raw", str(off + 3)).stdout)
 
 
 def test_pane():
@@ -227,10 +250,14 @@ def test_inject(tmp):
         ("human draft blocks", {"draft": "half a sentence from the human"}, "steer", 3, None, "draft"),
         ("human typing blocks", {"human_typing": 12}, "steer", 3, None, "typing"),
         ("two-row Heads up then Dismissed row", {"popup": "headsup"}, "look at the shard log", 0, "look at the shard log", None),
+        ("Heads up over a prompt suggestion", {"popup": "headsup", "suggestion": "how long will training take"}, "check the token parity", 0, "check the token parity", "replacing"),
+        ("Heads up over a suggestion that does not come back", {"popup": "headsup", "suggestion": "go on", "suggestion_returns": False}, "check the token parity", 0, "check the token parity", None),
         ("rating popup", {"popup": "rating", "suggestion": "go on"}, "verify the counts", 0, "verify the counts", None),
+        ("popup that swallows the digit at once", {"popup": "headsup", "instant": True}, "look at the shard log", 0, "look at the shard log", None),
         ("popup that will not close", {"popup": "stuck"}, "steer", 4, None, None),
+        ("popup over a human draft", {"popup": "headsup", "draft": "keep me"}, "steer", 4, None, "stayed"),
         ("dismiss key lands after the popup left", {"popup": "ghost", "draft": "keep me"}, "steer", 3, None, "draft"),
-        ("dismiss key lands, then the steer goes in", {"popup": "ghost"}, "read the log", 0, "read the log", "landed"),
+        ("dismiss key lands, then the steer goes in", {"popup": "ghost"}, "read the log", 0, "read the log", "stayed"),
         ("Enter ignored", {"enter_ignored": True}, "steer text here", 5, None, "Enter did not submit"),
         ("text does not land", {"drop_every": 5}, "this steer loses characters", 5, None, "erasing"),
         ("decision menu", {"menu": True}, "steer", 2, None, None),
@@ -260,6 +287,13 @@ def test_inject(tmp):
             and (note is None or note in r.stdout)
         if name == "popup that will not close":
             ok = ok and sum(e == 'KEY "0"' for e in events) == 2
+        if cfg.get("popup") in ("headsup", "rating") and "draft" not in cfg and want_rc == 0:
+            # the dismiss digits were left alone until the row took them: no BSpace before the steer
+            ok = ok and 'KEY "\\u007f"' not in events[:events.index('KEY "0"') + 2]
+            ok = ok and (cfg.get("instant") or sum(e.startswith("TAKEN") for e in events) == (2 if cfg["popup"] == "headsup" else 1))
+        if name in ("popup over a human draft",):
+            import pane
+            ok = ok and pane.parse(tm("capture-pane", "-p", "-J", "-t", "t:0.0").stdout)["composer"] == cfg["draft"]
         if name == "human typing blocks":
             ok = ok and not events
         if name in ("human draft blocks", "dismiss key lands after the popup left"):
