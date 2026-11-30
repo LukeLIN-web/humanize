@@ -11,7 +11,7 @@ user 的原话（2026-10-14）：「你的任务就是看 todo，然后把没人
 
 定时跑：`/loop 30m todo dispatch`，写纯文本，不写 `/todo-dispatch`：斜杠形式每轮把整篇正文重新注入一次，上下文涨到撑爆为止。本 skill 在会话开头用 Skill 调一次（插件装法下叫 `humanize:todo-dispatch`），之后何时重读见「每轮开头：扫描」。每轮按扫描和下面七步走完再停，不在两轮之间常驻。`/loop` 起的定时 7 天到期，末次触发后自己删掉、不报错，之后一轮都不跑：每天第一轮（本地 0 点那个小时）`CronList` 找到这条，`CronDelete` 掉再 `CronCreate` 一条同样的，7 天就到不了。
 
-**派单员的会话名要手起**：会话名是别的会话找你的地址（派单里的「我是…」、issue 评论、SendMessage）。Claude Code 自动起的名是 `<目录名>-<2 位十六进制>`，只有 256 个，而且自动名不查重，同目录的会话会撞。手起的名会查重，撞了会自己让位改名。所以起循环的会话用 `claude -n <目录名>-dispatcher` 开，已经在跑的由 user 打 `/rename <目录名>-dispatcher`。会话起头查一次自己的名：
+**派单员的会话名要手起**：会话名是别的会话找你的地址（派单里的「我是…」、issue 评论、SendMessage）。自动起的名会和同目录的会话撞。起循环的会话用 `claude -n <目录名>-dispatcher` 开，已经在跑的由 user 打 `/rename <目录名>-dispatcher`。会话起头查一次自己的名：
 
 ```bash
 p=$$; while [ "$p" -gt 1 ] && [ ! -f ~/.claude/sessions/$p.json ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
@@ -74,21 +74,11 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name")
 
 ### 3. 看摩擦
 
-两路来源，缺一不可：会话发回来的消息和报告里的「摩擦」节；你从事件里量的。扫描已经列出清理类提交（「退回」「误带」「revert」「冲突取」，和**别人**做的「并入 origin」）、新红的 CI、本地默认分支和 origin 的差距。它列出这些或「卡 不见了」时，再查：
-
-- CI 红了多久、红着时有几次推；
-- 认领碰撞：同一条被两个会话认领、认领后卡片没了；
-- 热点文件：`git log --since=<上一轮> --name-only` 计数，最高的几个；
-- 修补后的复发：台账里每条「待核」的修补，同类现象又出现没有。
-
-每条写进摩擦台账一行：时间 / 涉及谁 / 现象（可观察的）/ 代价 / 根因 / 流程修补（落在哪个文件、哪个 PR）/ 复发没有。
+扫描列出清理类提交（「退回」「误带」「revert」「冲突取」、别人做的「并入 origin」）、新红的 CI、「卡 不见了」，或会话的消息、报告里有「摩擦」节时，读 `references/friction.md` 第 3 节照做；都没有就跳过。
 
 ### 4. 修流程
 
-照 orchestrate 的 `collab-pr.md`：什么时候修、修补落在哪（本 skill 的派单骨架也算一处）、怎么派修补作者和转审阅意见，见「摩擦」一节的「修」；SemVer 见它的第 0、4 步。本循环里不同的两处：
-
-- 修补 PR 由作者 agent 在自己的 worktree 里写（`isolation: "worktree"`），零上下文审阅后用 `orchestrate/scripts/merge-queue.sh --gate ci <PR>` 合进 origin；不手工并回共享工作树，第 5 步的脚本会并；合进去后广播。
-- 改别的会话也在用的规则（分支保护、推送权、认领规则），在汇报里问 user；user 定了就照做，并把裁定写进流程正本。
+第 3 步记了新摩擦、或台账里有待核的修补复发时，读 `references/friction.md` 第 4 节；否则跳过。
 
 ### 5. 推共享默认分支
 
