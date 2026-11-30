@@ -31,9 +31,11 @@ printf '%s\n' "Traceback (most recent call last):" "RuntimeError: Grasp server r
 out=$($WJ --check --log 'logs/*.log' --log 'svc/*.log' --log 'none/*.log')
 has "check: healthy line listed before --ignore" "$out" "GLInteropContext"
 has "check: glob with no files reported" "$out" "NO FILES: none/*.log"
-out=$($WJ --check --ignore "$IGN" --log 'logs/*.log' --log 'svc/*.log')
+all=$($WJ --check --ignore "$IGN" --log 'logs/*.log' --log 'svc/*.log')
+out=$(sed '/^DROPPED/,$d' <<<"$all")
 hasnt "check: --ignore drops the healthy line" "$out" "GLInteropContext"
 hasnt "check: --ignore can name a file" "$out" "Grasp server"
+has "check: failure lines that --ignore drops are listed apart" "$(sed -n '/^DROPPED/,$p' <<<"$all")" "Grasp server returned 422"
 has "check: segfault listed" "$out" "Segmentation fault"
 has "check: rc=1 listed" "$out" "batch rc=1"
 hasnt "check: rc=0 not listed" "$out" "batch rc=0"
@@ -50,7 +52,10 @@ echo "[eval] attempt 1 exited rc=1" >>logs/ep.r0.log                      # same
 echo "Traceback (most recent call last):" >>svc/proxy0.log
 echo "$SEGV" >>svc/proxy0.log
 wait $P; eq "watch: --for elapsed exits 1" "$?" 1
-out=$(cat o1)
+has "first arm: CHECK block lists what already would wake" "$(grep -c '^would wake: ' o1)" 3
+has "first arm: CHECK block lists what --ignore drops" "$(grep '^dropped: ' o1)" "Grasp server"
+has "expiry: EXPIRED line on stdout says to re-arm" "$(tail -1 o1)" "EXPIRED after 0 min (+8 log lines"
+out=$(grep -vE '^(CHECK on first arm|would wake: |dropped: |EXPIRED )' o1)
 hasnt "watch: existing lines not replayed" "$out" "batch rc=1"
 hasnt "watch: progress not printed" "$out" "gpu_hold"
 hasnt "watch: ignored healthy line not printed" "$out" "GLInteropContext"
@@ -59,34 +64,62 @@ has "watch: new file read from its start" "$out" "logs/ep.r1.log: [eval] attempt
 has "watch: same line in another file printed" "$out" "logs/ep.r0.log: [eval] attempt 1 exited rc=1"
 hasnt "watch: ignored file's traceback not printed" "$out" "svc/proxy0.log: Traceback"
 has "watch: crash in ignored file still printed" "$out" "svc/proxy0.log: eval_agent.sh"
-eq "watch: nothing else printed" "$(wc -l <o1)" 4
-has "watch: progress goes to stderr" "$(cat e1)" "still running after"
+eq "watch: nothing else printed" "$(wc -l <<<"$out")" 4
+eq "watch: nothing on stderr" "$(cat e1)" ""
 
 # ---------------------------------------------------------------- re-arm with --state: gap lines once, no replay
 echo "OSError: written between two runs" >>logs/ep.r0.log
 $WJ --log 'logs/*.log' --log 'svc/*.log' --ignore "$IGN" --every 0.2 --for 1 --state st.json >o2 2>/dev/null
-out=$(cat o2)
+out=$(grep -v '^EXPIRED ' o2)
+hasnt "re-arm: no CHECK block on a state that exists" "$(cat o2)" "CHECK on first arm"
 eq "re-arm: only the line written in the gap" "$out" "logs/ep.r0.log: OSError: written between two runs"
 
-# ---------------------------------------------------------------- truncation, stall, done, pid
+# ---------------------------------------------------------------- truncation; STALL is per job, not per glob
 : >logs/waiter.log; echo "=== batch rc=2" >>logs/waiter.log
 touch -d '-10 sec' svc/proxy0.log
 $WJ --log 'logs/*.log' --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state st.json >o3 2>/dev/null
 out=$(cat o3)
 has "truncated file read again from 0" "$out" "batch rc=2"
-has "stalled glob reported" "$out" "STALL: svc/*.log"
-hasnt "growing glob not stalled" "$out" "STALL: logs/*.log"
-$WJ --log 'logs/*.log' --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state st.json >o4 2>/dev/null
-eq "stall not reported twice across re-arms" "$(cat o4)" ""
-echo "back" >>svc/proxy0.log; touch -d '-10 sec' svc/proxy0.log
-$WJ --log 'svc/*.log' --stall 100 --every 0.2 --for 1 --state st.json >/dev/null 2>&1
+hasnt "a quiet glob is no stall while another glob grows" "$out" "STALL"
+touch -d '-10 sec' logs/*.log svc/*.log
+mkdir -p out; touch out/ep0.json
+out=$($WJ --log 'logs/*.log' --log 'svc/*.log' --alive 'out/*.json' --stall 5 --every 0.2 --for 1 --state st.json 2>/dev/null)
+hasnt "quiet logs are no stall while a product under --alive is fresh" "$out" "STALL"
+touch -d '-10 sec' out/ep0.json
+out=$($WJ --log 'logs/*.log' --log 'svc/*.log' --alive 'out/*.json' --stall 5 --every 0.2 --for 1 --state st.json 2>/dev/null)
+has "every log and product quiet: STALL" "$out" "STALL: no sign of life for 0 min: no --log file grew, nothing under --alive changed"
+eq "STALL printed once" "$(grep -c STALL <<<"$out")" 1
+out=$($WJ --log 'logs/*.log' --log 'svc/*.log' --alive 'out/*.json' --stall 5 --every 0.2 --for 1 --state st.json 2>/dev/null)
+hasnt "stall not reported twice across re-arms" "$out" "STALL"
+echo "back" >>svc/proxy0.log
+$WJ --log 'logs/*.log' --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state st.json >/dev/null 2>&1
 touch -d '-10 sec' svc/proxy0.log
-out=$($WJ --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state st.json 2>/dev/null)
-has "stall reported again after the glob grew" "$out" "STALL: svc/*.log"
+out=$($WJ --log 'logs/*.log' --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state st.json 2>/dev/null)
+has "stall reported again after something moved" "$out" "STALL: no sign of life"
+echo '{"offsets": {}, "seen": [], "stalled": ["svc/*.log"]}' >old.json   # state written before STALL was per job
+out=$($WJ --log 'svc/*.log' --stall 5 --every 0.2 --for 1 --state old.json 2>/dev/null)
+hasnt "a stall already reported in an older state file is not repeated" "$out" "STALL"
+
+# ---------------------------------------------------------------- CPU under --pid: silent but working vs hung
+touch -d '-10 sec' logs/*.log svc/*.log
+setsid bash -c 'python3 -c "while True: pass" & wait' >/dev/null 2>&1 &   # writes nothing, its child burns CPU
+BUSY=$!
+setsid sleep 60 >/dev/null 2>&1 &                                         # writes nothing, uses no CPU
+HUNG=$!
+sleep 0.3
+$WJ --log 'logs/*.log' --pid $BUSY --stall 2 --every 0.5 --for 5 --state cpu1.json >o6 2>/dev/null &
+$WJ --log 'logs/*.log' --pid $HUNG --stall 2 --every 0.5 --for 5 --state cpu2.json >o7 2>/dev/null
+wait $!
+hasnt "silent job whose child uses CPU: no STALL" "$(cat o6)" "STALL"
+has "silent job that uses no CPU: STALL" "$(cat o7)" "STALL: no sign of life for 0 min: no --log file grew, the --pid processes used under 5% of a core"
+eq "hung job: STALL once in ten rounds" "$(grep -c STALL o7)" 1
+out=$($WJ --log 'logs/*.log' --pid $BUSY --stall 2 --every 0.5 --for 1 --state cpu1.json 2>/dev/null)
+hasnt "silent working job: still no STALL after a re-arm" "$out" "STALL"
+kill -- -$BUSY -$HUNG 2>/dev/null
 
 touch done.flag
 out=$($WJ --log 'logs/*.log' --done 'test -f done.flag' --every 0.2 --for 5); eq "done: exit 0" "$?" 0
-has "done: DONE line" "$out" "DONE: test -f done.flag"
+eq "done: DONE line and nothing else" "$out" "DONE: test -f done.flag"
 SP=$(python3 -c 'import os; print(os.getpid())')   # a pid that is already gone
 out=$($WJ --log 'logs/*.log' --pid $SP --every 0.2 --for 5); eq "pid gone: exit 2" "$?" 2
 has "pid gone: EXITED line" "$out" "EXITED: pid $SP gone"
@@ -96,7 +129,7 @@ $WJ --log 'logs/*.log' --every 0.2 --for 0 --state st5.json >/dev/null 2>&1   # 
 for i in $(seq 1 12); do echo "OSError: number $i" >>logs/ep.r1.log; done
 for f in a b c d; do for i in $(seq 1 5); do echo "OSError: $f $i" >>logs/cap.$f.log; done; done
 $WJ --log 'logs/*.log' --every 0.2 --for 0 --state st5.json >o5 2>/dev/null
-eq "caps: ROUND_MAX lines plus one summary" "$(wc -l <o5)" 21
+eq "caps: ROUND_MAX lines plus one summary" "$(grep -vc '^EXPIRED ' o5)" 21
 eq "caps: PER_FILE lines of one file" "$(grep -c 'cap.a.log' o5)" 5
 has "caps: summary names what was held back" "$(cat o5)" "more lines in"
 
