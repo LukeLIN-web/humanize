@@ -9,7 +9,8 @@ card's key, session name and host.
 
 <host> `auto` picks the host by the Claude account's usage (pick_host): an account whose weekly
 use (all models) is at 100% or whose 5-hour window is at SESSION_FULL% or more is skipped; then
-the accounts that got no new card in the last RECENT seconds come first, so a round's cards
+the accounts whose 5-hour window is under SESSION_BUSY% come first; then the accounts that got no
+new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the lowest of weekly and Fable weekly use (the busier of the two),
 and among the accounts within NEAR points of it the one whose week resets first, then the one
 with fewer cards. An account with no weekly row (no weekly cap) comes after the capped ones. A
@@ -147,6 +148,8 @@ GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
+SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen 2026-11-30, a third card on an
+                      # account at 62% filled the window in 20 minutes and stopped all three
 RECENT = 15 * 60      # an account that got a card this recently (s) goes after the ones that did not
 NEAR = 10             # weekly use within this many points counts as alike: the earlier reset goes first
 
@@ -282,8 +285,10 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
     ok = [r for r in rows if not r["skip"]]
     best = None
     if ok:
-        tier = min((r["fresh"], r["week"] is None) for r in ok)
-        pool = [r for r in ok if (r["fresh"], r["week"] is None) == tier]
+        def tier(r: dict) -> tuple:
+            return r["session"] >= SESSION_BUSY, r["fresh"], r["week"] is None
+        first = min(map(tier, ok))
+        pool = [r for r in ok if tier(r) == first]
         low = min(max(r["week"] or 0, r["fable"]) for r in pool)
         best = min((r for r in pool if max(r["week"] or 0, r["fable"]) <= low + NEAR),
                    key=lambda r: (r["reset"], r["cards"]))
