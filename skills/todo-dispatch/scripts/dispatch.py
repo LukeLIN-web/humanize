@@ -29,7 +29,7 @@ never derives: `<project dir>-w<2 hex>`. If the board never shows the new name, 
 goes in and the printed JSON carries a `warning`.
 
 Each new card then switches, for that session only, to Fable while the host's Claude account
-has Fable weekly quota left, else to Opus (user 2026-11-11), and the JSON prints the `model` it
+has used under FABLE_FULL% of its Fable weekly quota, else to Opus (user 2026-11-11), and the JSON prints the `model` it
 switched to; a failed switch leaves the card on its default model, `model` null and a `warning`.
 
 The card's run record (runs.py) is opened once the prompt is in, and the JSON prints its
@@ -205,10 +205,14 @@ def row(limits: list[dict], label: str) -> dict | None:
     return next((x for x in limits if x.get("label") == label), None)
 
 
+FABLE_FULL = 90  # percent of the Fable weekly quota from which a new card opens on Opus
+
+
 def pick_model(limits: list[dict]) -> str:
-    """Model for a new card on an account with these usage `limits`: Fable while it still has Fable
-    weekly quota, else Opus (user 2026-11-11). An account whose usage has no Fable row gets Fable too."""
-    return "opus" if (row(limits, "Current week (Fable)") or {}).get("used", 0) >= 100 else "fable"
+    """Model for a new card on an account with these usage `limits`: Fable while its Fable weekly
+    quota is under FABLE_FULL, else Opus (user 2026-11-11; 90 instead of 100 since 2026-11-30: a card
+    opened at 98% used the rest up at once). An account whose usage has no Fable row gets Fable too."""
+    return "opus" if (row(limits, "Current week (Fable)") or {}).get("used", 0) >= FABLE_FULL else "fable"
 
 
 def reset_at(text: str | None, now: float) -> float:
