@@ -241,13 +241,13 @@ class DispatchModel(unittest.TestCase):
         BOARD.new_name = "proj-3b"
 
     def test_fable_while_its_weekly_quota_lasts(self):
-        BOARD.fable_used = 99
+        BOARD.fable_used = 89
         rc, out = run()
         self.assertEqual((rc, out["model"], BOARD.models), (0, "fable", [("h2:999", "fable")]))
         self.assertNotIn("warning", out)
 
-    def test_opus_once_fable_is_used_up(self):
-        BOARD.fable_used = 100
+    def test_opus_once_fable_is_nearly_used_up(self):
+        BOARD.fable_used = 90
         rc, out = run()
         self.assertEqual((rc, out["model"], BOARD.models), (0, "opus", [("h2:999", "opus")]))
 
