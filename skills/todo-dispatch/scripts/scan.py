@@ -20,10 +20,16 @@ are only read. What it compares with the last round:
 - each repo's cards (cwd in the repo, or named `<repo dir>-…`): appeared, gone, asking (a turn
   ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing into one (one line
   per card), Stop hook feedback looping one; any card on the board hitting a usage limit;
+- what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
+  「待 user 拍板」 when it is new or edited; the first round of a day lists again every card still
+  asking and every row, so the report's 等 user part is this output and nothing kept in mind;
 - cards still on Fable whose account's Fable week is used up (the dispatcher's own card at 95%);
-- per GPU host: free cards, gpu_wait claims and the queue; a scanned repo's card whose gpu_wait has
-  been queued 5 hours (the 5-hour rule); the rows of the GPU plan's 「接下来」 whose time came;
-- todo-dispatch's or gpu-priority's SKILL.md edited since; the first round of a local day.
+- per GPU host: free cards, gpu_wait claims (one per holder, its cards as spans) and the queue; a
+  scanned repo's card whose gpu_wait has been queued 5 hours (the 5-hour rule); the rows of the
+  GPU plan's 「接下来」 whose time came;
+- todo-dispatch's or gpu-priority's SKILL.md edited since (the line names the file to load again
+  in full, since a diff of it does not replace the body a compaction brings back); the first
+  round of a local day.
 """
 import argparse
 import datetime as dt
@@ -204,8 +210,9 @@ def scan_hosts(snap: dict, last: dict, out: list[str], keep: dict) -> set[str]:
     return down
 
 
-def scan_cards(snap: dict, top: str, down: set[str], last: dict, out: list[str], keep: dict) -> str:
-    """The repo's cards: appeared, gone, or now doing something the dispatcher acts on."""
+def scan_cards(snap: dict, top: str, down: set[str], last: dict, out: list[str], keep: dict, again: bool) -> str:
+    """The repo's cards: appeared, gone, or now doing something the dispatcher acts on; with
+    `again` (the day's first round) also the ones still asking the user what they asked before."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     base = os.path.basename(top) + "-"
     prev = last.get("cards", {})
@@ -222,6 +229,8 @@ def scan_cards(snap: dict, top: str, down: set[str], last: dict, out: list[str],
                 out.append(f"卡 新出现：{name}（{w.get('host')}）{'' if cls == 'working' else short(cls, 90)}")
         elif cls != p["class"] and cls != "working":
             out.append(f"卡 {name}：{short(cls, 110)}")
+        elif again and cls.startswith(("在问", "等对话框")):
+            out.append(f"卡 {name}：{short(cls, 110)}（以前列过、还没答，今天重列一次）")
     for key, p in prev.items():
         if key not in cards and p.get("host") not in down:
             out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
@@ -289,24 +298,59 @@ def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
                                 for w in switch))
 
 
+def spans(ids: set[int]) -> str:
+    """{0, 1, 2, 4} as 0–2,4."""
+    runs: list[list[int]] = []
+    for i in sorted(ids):
+        if runs and i == runs[-1][1] + 1:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return ",".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+
+
 def gpu_state(snap: dict) -> dict:
     names = {w["key"]: w.get("name") or w["key"] for w in snap["windows"]}
 
     def who(p: dict) -> str:
         return names.get(p.get("card"), "") or os.path.basename((p.get("cwd") or "?").rstrip("/"))
 
+    def claims(h: dict) -> list[str]:
+        held: dict[str, set[int]] = {}
+        for c in h["claims"]:
+            held.setdefault(who(c), set()).update(c["cuda"])
+        return sorted(f"{name} cuda {spans(ids)}" for name, ids in held.items())
+
     return {h["host"]: {
         "stale": bool(h["stale"]),
         "free": sorted(c["index"] for c in h["cards"] if not c["procs"]),
-        "claims": sorted(f'{who(c)} cuda {",".join(map(str, sorted(c["cuda"])))}' for c in h["claims"]),
+        "claims": claims(h),
         "waits": sorted(" ".join([who(w), *NEED.findall(w["cmd"])]) for w in h["waiting"])}
         for h in snap.get("gpus", [])}
 
 
-def scan_gpus(snap: dict, plan: str | None, ours: dict[str, str], last: dict, out: list[str], keep: dict,
+def plan_rows(plan: str, title: str) -> list[str]:
+    section = re.search(rf"^## {title}[^\n]*\n(.*?)(?=^## |\Z)", plan, re.M | re.S)
+    return section[1].splitlines() if section else []
+
+
+def scan_asks(plan: str, last: dict, out: list[str], keep: dict, again: bool) -> None:
+    """The rows of the plan's 「待 user 拍板」 not listed before (a new or an edited row); with `again`
+    (the day's first round) all of them."""
+    rows = [short(row.lstrip("- "), 300) for row in plan_rows(plan, "待 user 拍板") if row.startswith("- ")]
+    keep["asks"] = [digest(row) for row in rows]
+    seen = last.get("asks", [])
+    for row in rows:
+        if digest(row) not in seen:
+            out.append(f"待 user 拍板 新增：{row}")
+        elif again:
+            out.append(f"待 user 拍板（以前列过、还没答，今天重列一次）：{row}")
+
+
+def scan_gpus(snap: dict, plan: str, ours: dict[str, str], last: dict, out: list[str], keep: dict,
               now: float) -> str:
     """Per GPU host what changed; a card of the scanned repos (`ours`: key -> name) whose gpu_wait
-    has been queued 5 hours, once; the plan rows whose time came."""
+    has been queued 5 hours, once; the rows of the plan (its text) whose time came."""
     keep["gpus"] = cur = gpu_state(snap)
     prev, before = last.get("gpus"), len(out)
     for host, g in cur.items():
@@ -324,8 +368,10 @@ def scan_gpus(snap: dict, plan: str | None, ours: dict[str, str], last: dict, ou
             bits.append("空出 smi " + ",".join(map(str, freed)))
         if taken:
             bits.append("被占 smi " + ",".join(map(str, taken)))
-        for what, key in (("锁", "claims"), ("排队", "waits")):
-            bits += [f"{what} +{x}" for x in g[key] if x not in p[key]] + [f"{what} -{x}" for x in p[key] if x not in g[key]]
+        was, held = (dict(x.rsplit(" cuda ", 1) for x in c["claims"]) for c in (p, g))
+        bits += [f"锁 +{n} cuda {held[n]}" if n not in was else f"锁 -{n} cuda {was[n]}" if n not in held
+                 else f"锁 {n} cuda {was[n]} → {held[n]}" for n in sorted(was | held) if was.get(n) != held.get(n)]
+        bits += [f"排队 +{x}" for x in g["waits"] if x not in p["waits"]] + [f"排队 -{x}" for x in p["waits"] if x not in g["waits"]]
         out.append(f"GPU {host}：" + "；".join(bits))
     queued: dict[str, list[tuple[float, str]]] = {}
     for h in snap.get("gpus", []):
@@ -337,15 +383,9 @@ def scan_gpus(snap: dict, plan: str | None, ours: dict[str, str], last: dict, ou
         if now - t0 >= STILL > last.get("now", 0) - t0:
             out.append(f"GPU 排队 5 小时：{ours[key]}（{'、'.join(sorted({h for _, h in xs}))}，"
                        f"排了 {(now - t0) / 3600:.1f} 小时）：照 5 小时那条收尾")
-    if plan and last.get("now"):
-        try:
-            with open(plan, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            text = ""
-        section = re.search(r"^## 接下来[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if last.get("now"):
         start, end = dt.datetime.fromtimestamp(last["now"]), dt.datetime.fromtimestamp(now)
-        for row in (section[1].splitlines() if section else []):
+        for row in plan_rows(plan, "接下来"):
             for m in CLOCK.finditer(row):
                 try:
                     days = [dt.date(end.year, int(m[1]), int(m[2]))] if m[1] else [end.date(), start.date()]
@@ -384,12 +424,15 @@ def main() -> int:
     head: list[str] = []
     out: list[str] = []
     notes: list[str] = []
-    if last.get("date") != keep["date"]:
+    again = last.get("date") != keep["date"]
+    if again:
         head.append(f"今天第一轮（{keep['date']}）：续定时，台账所有 open 条目从头分类")
     keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items()}
-    changed = [k for k, m in keep["skills"].items() if last.get("skills", {}).get(k) not in (None, m)]
-    if changed:
-        head.append("重读 skill：" + "、".join(changed) + " 的 SKILL.md 上一轮以来改过")
+    for k, m in keep["skills"].items():
+        if last.get("skills", {}).get(k) not in (None, m):
+            head.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}，整篇读完再往下走"
+                        f"（没有 Skill 工具就用 Read 整篇读 {os.path.realpath(SKILLS[k])}）；不是读 git diff："
+                        "压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 旧正文会回来")
     repos = []
     for top, rlast in zip(tops, lasts):
         os.chdir(top)
@@ -405,11 +448,17 @@ def main() -> int:
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
     down = scan_hosts(snap, last, out, keep)
     for r in repos:
-        r["summary"].append(scan_cards(snap, r["top"], down, r["last"], r["out"], r["keep"]))
+        r["summary"].append(scan_cards(snap, r["top"], down, r["last"], r["out"], r["keep"], again))
     scan_timelines(snap, last.get("ts", ""), {k: r["out"] for r in repos for k in r["keep"]["cards"]}, out)
     scan_fable(snap, out, notes)
     ours = {k: c["name"] for r in repos for k, c in r["keep"]["cards"].items()}
-    gpus = scan_gpus(snap, dispatch.FLEET.get("gpu", {}).get("plan"), ours, last, out, keep, now)
+    try:
+        with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
+            plan = f.read()
+    except OSError:
+        plan = ""
+    scan_asks(plan, last, out, keep, again)
+    gpus = scan_gpus(snap, plan, ours, last, out, keep, now)
 
     def said(xs: list[str]) -> str:
         return f"（{'；'.join(xs)}）" if xs else ""

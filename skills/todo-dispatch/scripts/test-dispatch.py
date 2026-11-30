@@ -594,6 +594,29 @@ class Cards(unittest.TestCase):
         self.assertEqual(out.splitlines(), ['11-27T10:02:00 assistant_text: second',
                                             '11-27T10:03:00 tool_use Bash: {"command": "ls"}'])
 
+    def test_last_prints_what_the_card_wrote_with_its_line_breaks(self):
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "old"), event("assistant_text", "【等 user 定】\nA 还是 B", minute=1),
+                                    event("tool_use", tool="Bash", minute=2), event("user_text", "hi", by="web", minute=3),
+                                    event("assistant_text", "x" * 50, minute=4)]]
+        rc, out = self.cli("last", "proj-w05", "2", "20")
+        self.assertEqual(out.splitlines(), ["--- 11-27T10:01:00", "【等 user 定】", "A 还是 B", "--- 11-27T10:04:00", "x" * 19 + "…"])
+
+    def test_model_switches_the_card_and_says_why_it_could_not(self):
+        BOARD.models.clear()
+        BOARD.refuse_model = False
+        self.assertEqual((self.cli("model", "proj-w05", "opus")[0], BOARD.models), (0, [("h2:5", "opus")]))
+        BOARD.refuse_model = True
+        BOARD.windows["h2:5"].update(status="waiting", waiting_for="AskUserQuestion")
+        rc, out = self.cli("model", "proj-w05", "opus")
+        BOARD.refuse_model = False
+        self.assertEqual(rc, 3)
+        self.assertIn("the card sits on a dialog (AskUserQuestion)", out)
+
+    def test_usage_prints_one_line_per_account(self):
+        rc, out = self.cli("usage")
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"账号 [^\n]*5 小时窗")
+
     def test_close_once_the_handoff_is_the_last_thing_it_did(self):
         BOARD.timelines["h2:5"] = [[event("user_text", "收尾吧", by="dispatcher"),
                                     event("assistant_text", "交接已写完，可以关卡", minute=1),
