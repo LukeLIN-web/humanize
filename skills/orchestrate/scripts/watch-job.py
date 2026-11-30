@@ -4,7 +4,7 @@ something to act on, so the session wakes only then.
 
     watch-job.py --log 'run/logs/*.log' --log 'run/services/*.log' --match 'gate .*done' \\
         --ignore 'carb::windowing|services/proxy.*: Traceback' --pid 12345 --state run/watch.state \\
-        --done 'test $(ls run/out/*.json | wc -l) -ge 120'
+        --alive 'run/out/*.json' --done 'test $(ls run/out/*.json | wc -l) -ge 120'
     watch-job.py --check --log ... --match ... --ignore ...     # dry run over the whole logs
 
 Prints (stdout; each line wakes the agent, lines of one round arrive as one notification):
@@ -13,10 +13,17 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
   ROUND_MAX per round;
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host;
-- STALL once for each --log glob whose files have not grown for --stall seconds; again only
-  after it grows.
-After --for seconds it exits 1 with nothing on stdout (a progress line goes to stderr):
-re-arm it. Under a Monitor: timeout_ms 1800000 with the default --for 1740.
+- STALL once when the whole job shows no sign of life for --stall seconds; again only after
+  something moves. A sign of life is any of: a --log file grew; a path matching --alive
+  changed (its mtime; the files are never read; `**` recurses); the --pid processes with
+  their descendants used CPU (CPU_BUSY of one core or more between two rounds). So a log
+  that is silent while the job is healthy (a wrapper's .out, a per-stage log, a log written
+  only on errors) belongs in --log like any other: it is scanned and does not raise STALL
+  while another log, a product or the CPU moves. A job whose only output is buffered or lands
+  outside --log needs --alive or --pid, or it reads as stalled.
+- EXPIRED after --for seconds (exit 1), with what moved meanwhile. It is not a finding:
+  re-arm the same command and go on; it is no occasion to read the job's products.
+  Under a Monitor: timeout_ms 1800000 with the default --for 1740.
 
 Re-arm with the same --state file: it carries on where the last run stopped, so lines written
 between two runs are neither lost nor replayed and a stall is not reported twice. Without
@@ -25,10 +32,14 @@ again every round; a file that appears later is read from its start, one that sh
 It reads appended bytes, not inotify, so logs another host writes over NFS are seen.
 
 --check reads every matching file from its start once and prints each kind of line it would
-wake on (words with digits folded, first 100 characters) with how many lines and files, and
-every glob that matches no file. Run it on the smoke run's logs before launching the full
-job: every failure the smoke hit must be listed; lines a healthy job prints go into --ignore;
-then --check again.
+wake on (words with digits folded, first 100 characters) with how many lines and files, each
+kind of failure line that --ignore drops, and every glob that matches no file. Run it on the
+smoke run's logs before launching the full job: every failure the smoke hit must be listed
+under the lines that wake, none under the dropped ones; lines a healthy job prints go into
+--ignore; then --check again. The first run on a new --state file does the same pass by
+itself over what the --log files already hold and, if any line there would wake, prints a
+short CHECK block (those kinds and the dropped ones), so an unchecked filter shows up when the
+watch is armed rather than one wake-up at a time.
 """
 import argparse
 import glob
@@ -46,6 +57,9 @@ PER_FILE = 5
 ROUND_MAX = 20
 SEEN_MAX = 5000
 KIND_CHARS = 100
+CPU_BUSY = 0.05          # cores, averaged between two rounds, that count as the job working
+ARM_KINDS = 5            # kinds per list in the CHECK block of a first run
+TICK = os.sysconf("SC_CLK_TCK")
 
 
 def emit(line):
@@ -83,46 +97,109 @@ def newest_mtime(paths):
     return max(times) if times else None
 
 
-def check(a, wanted):
-    kinds, globs_empty, n_files, n_lines = {}, [], set(), 0
+def tree_cpu(pids):
+    """CPU seconds used so far by the live processes among pids, their descendants and, for a
+    pid that leads a session, the rest of that session (how a setsid job is found); None when
+    none of pids is alive."""
+    procs = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                rest = f.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        procs[int(name)] = (int(rest[1]), int(rest[3]), int(rest[11]) + int(rest[12]))  # ppid, session, ticks
+    roots = {p for p in pids if p in procs}
+    if not roots:
+        return None
+    sessions = {p for p in roots if procs[p][1] == p}
+    kids = {}
+    for pid, (ppid, _, _) in procs.items():
+        kids.setdefault(ppid, []).append(pid)
+    tree, todo = set(), list(roots)
+    while todo:
+        pid = todo.pop()
+        if pid not in tree:
+            tree.add(pid)
+            todo.extend(kids.get(pid, []))
+    tree |= {pid for pid, (_, sid, _) in procs.items() if sid in sessions}
+    return sum(procs[pid][2] for pid in tree) / TICK
+
+
+def survey(a, pattern, ignore):
+    """Read every --log file from its start: the kinds of line that would wake, the kinds of
+    failure line --ignore drops, the globs without files, how many files and lines."""
+    wake, dropped, globs_empty, files, n_lines = {}, {}, [], set(), 0
     for g in a.log:
         paths = files_of(g)
         if not paths:
             globs_empty.append(g)
         for path in paths:
-            if path in n_files:
+            if path in files:
                 continue
-            n_files.add(path)
+            files.add(path)
             with open(path, "rb") as f:
                 for raw in f:
                     n_lines += 1
                     ln = raw.decode(errors="replace").strip()
-                    if not wanted(path, ln):
+                    if not pattern.search(ln):
                         continue
+                    kinds = dropped if ignore and ignore.search(f"{path}: {ln}") else wake
                     k = kinds.setdefault(re.sub(r"\w*\d[\w,.:-]*", "N", ln)[:KIND_CHARS], [0, set(), path, ln])
                     k[0] += 1
                     k[1].add(path)
-    print(f"CHECK: {len(n_files)} files, {n_lines} lines, {len(kinds)} kinds of line would wake you")
-    ranked = sorted(kinds.values(), key=lambda k: -k[0])
-    for count, paths, first, ln in ranked[:40]:
-        print(f"{count:6d} lines {len(paths):4d} files | {ln[:240]} | first in {os.path.basename(first)}")
-    if len(ranked) > 40:
-        print(f"(+{len(ranked) - 40} more kinds)")
+    ranked = [sorted(kinds.values(), key=lambda k: -k[0]) for kinds in (wake, dropped)]
+    return ranked[0], ranked[1], globs_empty, len(files), n_lines
+
+
+def kind_lines(ranked, limit):
+    out = [f"{count:6d} lines {len(paths):4d} files | {ln[:240]} | first in {os.path.basename(first)}"
+           for count, paths, first, ln in ranked[:limit]]
+    if len(ranked) > limit:
+        out.append(f"(+{len(ranked) - limit} more kinds)")
+    return out
+
+
+def check(a, pattern, ignore):
+    wake, dropped, globs_empty, n_files, n_lines = survey(a, pattern, ignore)
+    print(f"CHECK: {n_files} files, {n_lines} lines, {len(wake)} kinds of line would wake you")
+    print("\n".join(kind_lines(wake, 40)))
+    if dropped:
+        print(f"DROPPED by --ignore: {len(dropped)} kinds of failure line (narrow --ignore if one is a real failure)")
+        print("\n".join(kind_lines(dropped, 20)))
     for g in globs_empty:
         print(f"NO FILES: {g}")
 
 
+def check_on_arm(a, pattern, ignore):
+    wake, dropped, _, n_files, n_lines = survey(a, pattern, ignore)
+    if not wake:     # dropped lines alone do not wake: a filter set after --check drops some on purpose
+        return
+    out = [f"CHECK on first arm ({n_files} files, {n_lines} lines already in --log; shown once per --state): "
+           f"{len(wake)} kinds of line would wake you, --ignore drops {len(dropped)} kinds of failure line. "
+           "Put what a healthy job prints into --ignore, narrow --ignore if it drops a real failure, "
+           "then start again with a new --state; --check lists every kind."]
+    for title, ranked in (("would wake", wake), ("dropped", dropped)):
+        out += [f"{title}: {ln}" for ln in kind_lines(ranked, ARM_KINDS)]
+    emit("\n".join(out))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--log", action="append", default=[], help="glob, repeatable; each one is a group for STALL")
+    ap.add_argument("--log", action="append", default=[], help="glob, repeatable; read for lines, growth is a sign of life")
+    ap.add_argument("--alive", action="append", default=[],
+                    help="glob of what the job writes besides its logs (products; ** recurses), repeatable; "
+                         "never read, a change of mtime is a sign of life")
     ap.add_argument("--match", help="regex of milestone lines to print as well as the failure signatures")
     ap.add_argument("--ignore", help="regex of lines never to print (what a healthy job prints anyway), matched against `<path>: <line>`")
     ap.add_argument("--done", help="shell command; exit 0 means finished (judge by the job's products)")
-    ap.add_argument("--pid", type=int, action="append", default=[], help="pid on this host, repeatable")
-    ap.add_argument("--state", help="file that carries offsets, printed lines and stalls across re-arms")
+    ap.add_argument("--pid", type=int, action="append", default=[], help="pid on this host, repeatable; CPU used under it is a sign of life")
+    ap.add_argument("--state", help="file that carries offsets, printed lines and the stall across re-arms")
     ap.add_argument("--every", type=float, default=60, help="seconds between rounds")
-    ap.add_argument("--stall", type=float, default=1800, help="seconds without log growth that make a STALL")
-    ap.add_argument("--for", dest="duration", type=float, default=1740, help="seconds before exiting 1 to be re-armed")
+    ap.add_argument("--stall", type=float, default=1800, help="seconds without log growth (nor a change under --alive, nor CPU under --pid) that make a STALL")
+    ap.add_argument("--for", dest="duration", type=float, default=1740, help="seconds before EXPIRED (exit 1), to be re-armed")
     ap.add_argument("--check", action="store_true", help="dry run over the whole logs, then exit")
     a = ap.parse_args()
     pattern = re.compile(f"{a.match}|{ALERT}" if a.match else ALERT)
@@ -132,7 +209,7 @@ def main():
         return bool(pattern.search(ln)) and not (ignore and ignore.search(f"{path}: {ln}"))
 
     if a.check:
-        check(a, wanted)
+        check(a, pattern, ignore)
         return
 
     state = {}
@@ -142,10 +219,14 @@ def main():
     resumed = bool(state)
     offsets = state.get("offsets", {})
     seen = dict.fromkeys(state.get("seen", []))
-    stalled = set(state.get("stalled", []))
+    stalled = bool(state.get("stalled"))
+    start = time.time()
+    cpu_at, cpu_used = state.get("cpu") or (start, None)
+    cpu_moved = state.get("cpu_moved", start)   # a new watch gives the processes --stall seconds
     if not resumed:
         offsets = {p: size_of(p) or 0 for g in a.log for p in files_of(g)}
-    start = time.time()
+        if a.state:
+            check_on_arm(a, pattern, ignore)
     new_lines, latest = 0, ""
     while True:
         printed, held, held_files = 0, 0, set()
@@ -182,20 +263,30 @@ def main():
         if held:
             emit(f"(+{held} more lines in {len(held_files)} files)")
         now = time.time()
-        for g in a.log:
-            last = newest_mtime(files_of(g))
-            if last is None:
-                continue
-            if now - last > a.stall:
-                if g not in stalled:
-                    emit(f"STALL: {g} has not grown for {(now - last) / 60:.0f} min")
-                    stalled.add(g)
-            else:
-                stalled.discard(g)
+        signs = {"log": newest_mtime(p for g in a.log for p in files_of(g)),
+                 "alive": newest_mtime(p for g in a.alive for p in glob.glob(g, recursive=True))}
+        if a.pid:
+            used = tree_cpu(a.pid)
+            if used is not None and cpu_used is not None and now > cpu_at:
+                # less CPU than before means a process of the tree exited: that is movement too
+                if used < cpu_used or used - cpu_used >= CPU_BUSY * (now - cpu_at):
+                    cpu_moved = now
+            cpu_at, cpu_used = now, used
+            signs["cpu"] = cpu_moved
+        moved = max((t for t in signs.values() if t is not None), default=None)
+        if moved is not None and now - moved > a.stall:
+            if not stalled:
+                quiet = ["no --log file grew"] + ["nothing under --alive changed"] * bool(a.alive) \
+                    + [f"the --pid processes used under {CPU_BUSY:.0%} of a core"] * bool(a.pid)
+                emit(f"STALL: no sign of life for {(now - moved) / 60:.0f} min: {', '.join(quiet)}")
+                stalled = True
+        elif moved is not None:
+            stalled = False
         if a.state:
             tmp = a.state + ".tmp"
             with open(tmp, "w") as f:
-                json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": sorted(stalled)}, f)
+                json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": ["job"] * stalled,
+                           "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved}, f)
             os.replace(tmp, a.state)
         if a.done and subprocess.run(["bash", "-c", a.done], capture_output=True).returncode == 0:
             emit(f"DONE: {a.done}")
@@ -205,8 +296,10 @@ def main():
                  + f"; last: {latest}")
             sys.exit(2)
         if now - start > a.duration:
-            print(f"still running after {(now - start) / 60:.0f} min: +{new_lines} log lines; last: {latest}",
-                  file=sys.stderr)
+            life = "none seen" if moved is None else f"{max(now - moved, 0) / 60:.0f} min ago"
+            emit(f"EXPIRED after {(now - start) / 60:.0f} min (+{new_lines} log lines, last sign of life {life}): "
+                 "nothing to act on in this line, re-arm the same command"
+                 + (" with the same --state" if a.state else "") + "; no reading of products, no progress report")
             sys.exit(1)
         time.sleep(a.every)
 
