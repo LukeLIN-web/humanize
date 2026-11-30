@@ -50,11 +50,19 @@ show up, or more than one new card could be ours (nothing typed); 3 the prompt d
 
     python3 dispatch.py cards [<text>]
     python3 dispatch.py tl <key|name> [<events, 20>] [<chars each, 300>]
+    python3 dispatch.py last <key|name> [<messages, 3>] [<chars each, 2000>]
     python3 dispatch.py close <key|name> [--wait <seconds>]
     python3 dispatch.py say <key|name> <text…>
+    python3 dispatch.py model <key|name> <model>
+    python3 dispatch.py usage
 
 `cards` prints one line per card (key, name, host, triage, model, cwd), only the lines holding
-<text> when given. `tl` prints the card's last timeline events in time order. `close` closes a
+<text> when given. `tl` prints the card's last timeline events in time order, one line each;
+`last` prints the last things the card itself wrote (assistant_text only), line breaks kept:
+what it asks the user and what it handed over. `model` switches the card's session to <model>
+(fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
+why. `usage` prints one line per Claude account of the hosts cards open on, the readings `auto`
+picks by. `close` closes a
 card once it has handed over: the newest line it wrote holds HANDOFF and after that it took no
 input a person typed (person_typed) and made no tool call; else it closes nothing, prints why
 and exits 5. `--wait` polls the timeline every 20 s up to that long for the HANDOFF line (a
@@ -370,6 +378,34 @@ def show_timeline(said: list[str]) -> int:
     return 0
 
 
+def show_last(said: list[str]) -> int:
+    n, width = int(said[1]) if said[1:] else 3, int(said[2]) if said[2:] else 2000
+    wrote = [e for e in timeline(find_card(said[0])["key"]) if e.get("kind") == "assistant_text" and e.get("text")]
+    for e in wrote[-n:]:
+        text = e["text"].strip()
+        print(f"--- {(e.get('ts') or '')[5:19]}\n{text if len(text) <= width else text[:width - 1] + '…'}")
+    return 0
+
+
+def set_model(said: list[str]) -> int:
+    w = find_card(said[0])
+    r = call("POST", f"/api/windows/{w['key']}/model", {"model": said[1]})
+    if r.get("ok"):
+        print(f"{w['key']} ({w.get('name')}) → {said[1]}")
+        return 0
+    on = f"; the card sits on a dialog ({w.get('waiting_for') or '?'}): answer that first" if w.get("status") == "waiting" else ""
+    print(f"NOT switched {w['key']} ({w.get('name')}): {r.get('error') or r}{on}")
+    return 3
+
+
+def show_usage(said: list[str]) -> int:
+    snap = call("GET", "/api/windows")
+    hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
+    allowed = FLEET.get("dispatch", {}).get("card_hosts")
+    print("\n".join(pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts])[2]))
+    return 0
+
+
 def say(said: list[str]) -> int:
     w = find_card(said[0])
     r = type_in(w["key"], " ".join(said[1:]))
@@ -407,8 +443,10 @@ def close_card(said: list[str]) -> int:
 
 
 def main() -> int:
-    if sys.argv[1:2] and sys.argv[1] in ("cards", "tl", "close", "say"):
-        return {"cards": list_cards, "tl": show_timeline, "close": close_card, "say": say}[sys.argv[1]](sys.argv[2:])
+    verbs = {"cards": list_cards, "tl": show_timeline, "last": show_last, "close": close_card, "say": say,
+             "model": set_model, "usage": show_usage}
+    if sys.argv[1:2] and sys.argv[1] in verbs:
+        return verbs[sys.argv[1]](sys.argv[2:])
     host, cwd, prompt_file = sys.argv[1:4]
     flow = sys.argv[5] if sys.argv[4:5] == ["--hmz"] else None
     with open(prompt_file, encoding="utf-8") as f:

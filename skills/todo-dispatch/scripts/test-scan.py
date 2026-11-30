@@ -253,6 +253,37 @@ class Scan(unittest.TestCase):
         self.assertIn(f"GPU 排程到点（{soon:%H:%M}）：约 {soon:%H:%M} 放 0-3 给 job", out)
         self.assertNotIn("已提醒", out)
 
+    def test_a_holders_claims_are_one_span_and_a_change_is_one_bit(self):
+        host = {"host": "h", "stale": False, "cards": [], "waiting": [],
+                "claims": [{"card": "", "cwd": "/w/eval", "cuda": [i]} for i in (0, 1, 2, 4)]}
+        self.board.gpus = [host]
+        self.scan()
+        host["claims"] += [{"card": "", "cwd": "/w/train", "cuda": [5, 6]}]
+        self.assertIn("GPU h：锁 +train cuda 5–6\n", self.scan())
+        host["claims"] = host["claims"][1:4]
+        self.assertIn("GPU h：锁 eval cuda 0–2,4 → 1–2,4；锁 -train cuda 5–6\n", self.scan())
+
+    def test_what_waits_on_the_user_is_listed_once_and_again_on_a_new_day(self):
+        card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "status": "idle",
+                "triage": "asking", "triage_reason": "在问：A 还是 B？"}
+        self.board.windows = [card]
+        plan = os.path.join(self.root, "plan.md")
+        with open(plan, "w") as f:
+            f.write("## 接下来\n## 待 user 拍板\n- 给 job 两张\n")
+        with mock.patch.dict(scan.dispatch.FLEET, {"gpu": {"plan": plan}}):
+            self.assertIn("待 user 拍板 新增：给 job 两张", self.scan())
+            self.assertQuiet(self.scan())
+            with open(plan, "a") as f:
+                f.write("- 给 eval 一台\n")
+            out = self.scan()
+            self.assertIn("待 user 拍板 新增：给 eval 一台", out)
+            self.assertNotIn("给 job 两张", out)
+            self.edit_state(date="2000-01-01")
+            out = self.scan()
+            self.assertIn("卡 proj-w01：在问：A 还是 B？（以前列过、还没答，今天重列一次）", out)
+            self.assertIn("待 user 拍板（以前列过、还没答，今天重列一次）：给 job 两张", out)
+            self.assertQuiet(self.scan())
+
     def test_a_card_queued_five_hours_for_gpus_is_reported_once(self):
         now = dt.datetime.now().timestamp()
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "working"},
@@ -338,7 +369,10 @@ class Scan(unittest.TestCase):
     def test_an_edited_skill_is_reread(self):
         self.scan()
         os.utime(self.skill, (1, 1))
-        self.assertIn("重读 skill：todo-dispatch", self.scan())
+        out = self.scan()
+        self.assertIn("重读 skill：todo-dispatch 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 todo-dispatch", out)
+        self.assertIn(f"Read 整篇读 {os.path.realpath(self.skill)}）；不是读 git diff", out)
+        self.assertQuiet(self.scan())
 
     def test_the_default_state_file_leaves_the_tree_clean(self):
         self.scan("--todo", "docs/todo.md")
