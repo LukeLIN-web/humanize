@@ -14,10 +14,10 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 
 ## 1. 挑 skill，抽 trace
 
-在项目 checkout 里跑：各机的 home 从它的 `.humanize/fleet.yaml` 读，找不到就只读本机，stderr 会警告。
+各机的 home 从 fleet 配置的 `dispatch.homes` 读。当前 checkout 的 `.humanize/fleet.yaml` 没写 `homes` 时（skill 仓库自己的 checkout 就没有），命令前加 `HUMANIZE_FLEET_CONFIG=<写了 homes 的那份 fleet.yaml>`；找不到配置就只读本机，stderr 会警告。stderr 的 `homes read:` 一行列出实际读了哪几台，少了的写进报告。`--list` 约 1 分钟，抽二十几个 skill 约 10 分钟，后台跑。
 
 ```bash
-python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
+python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
 python3 <本 skill>/scripts/extract.py <run> <skill> ...  # 每个 skill 最近 60 次调用的 trace → <run>/<skill>.txt；Codex 读过的另出 <run>/<skill>.codex.txt
 ```
 
@@ -27,19 +27,22 @@ python3 <本 skill>/scripts/extract.py <run> <skill> ...  # 每个 skill 最近 
 - 再加上上一轮报告里「下一轮该看到什么」还没核过的 skill。
 - user 点了名的，照点名挑。
 
-一轮最多派 10 个审稿 agent，小 skill 两三个合给一个 agent。
+一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 4 个，交回一个补一个，第 4 节改稿的 agent 也算在这 4 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
 
 Codex 跑的 skill（比如钩子起的旁观者）看 `<skill>.codex.txt`：每场 rollout 一段，一个 turn 是一个 tick，列出每次整篇读、部分读和压缩。`<skill>.txt` 开头的 `INDEPENDENT COPY` 行是各机 skill 目录里同名的实体副本，会和正本分叉，写进报告。
 
 ## 2. 先读上一轮
 
-读上一轮的 `report.md`：
+每个 skill 的上一轮在最近一份提到它的报告里，不一定是最近那个目录：`grep -l <skill> <run>/../*/report.md | tail -1`，同目录里文件名带它的 `applied-*.md` 是细节。只读这两份里它的条目，旧报告不整篇读：
 - 改过的每一条都写了「下一轮 trace 该看到什么」。这一轮照着核，没看到就说明没改对，把那条重开。
 - user 驳回过的不再提；user 定了的照做。
 
 ## 3. 派审
 
-每个 skill（或一组小 skill）派一个只读的 general-purpose agent，在一条消息里并行派出，后台跑。派单就是 `references/brief.md` 的全文，填上 skill 名、正文路径、trace 文件，以及上一轮关于它的条目。
+每个 skill（或一组小 skill）派一个 general-purpose agent，后台跑，照第 1 节的上限分批。派单只写三样，不贴 brief 的全文：
+- 先完整读 `<本 skill>/references/brief.md`，照它做；
+- 它的填空：skill 名和正文路径、trace 文件、上一轮关于它的条目在哪份文件；
+- 报告写进 `<run>/audit-<skill，用 + 连>.md`。
 
 ## 4. 核
 
@@ -50,7 +53,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 
 核不过的丢掉。别的会话正在改的文件（`git status` 显示有未提交改动，或 mtime 在 10 分钟内）这一轮不改，记进报告。
 
-改的地方多，就按仓库分组派 agent 去改，相关的 skill 放在同一组。派单是 `references/apply-brief.md`。
+改的地方多，就按仓库分组派 agent 去改，相关的 skill 放在同一组。派单写：先完整读 `<本 skill>/references/apply-brief.md` 照它做，再给它的填空。
 
 ## 5. 改
 
@@ -74,6 +77,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 **改法：**
 - 写替换后的原文，不写「建议改进 X」。
 - 公开仓库里不写主机名、本机路径、项目里的名字（提交钩子会查）。
+- 别的会话正在调用的 shell 脚本，先写同目录的临时文件再 `mv` 过去，不原地覆盖（bash 边读边执行，原地改会让正在跑的那次调用出错）；Python 脚本可以直接改。
 - 有镜像副本的一起改，比如给 Codex 用的 `skills-codex/`、fork 的 fork-local 清单。
 - 按仓库分别提交，只带自己改的路径，提交信息里每条写上证据。
 - 推送照各仓库的规矩；没有规矩就等 user。
@@ -89,4 +93,4 @@ user 之后的答复，以及照答复做的改动，追加在报告后面，下
 
 收尾消息：
 - 每个 skill 一行：删了多少字节，最要紧的一处改动是什么。
-- 有要 user 定的，最后单起一行，以 `【等 user 定】` 开头，把问题编号写全。
+- 有要 user 定的，最后单起一行，以 `【等 user 定】` 开头，把问题编号写全。每题不读报告也看得懂：是哪个 skill 的哪句话（引原文）、为什么要动（一句证据）、各选项、建议哪个。选项里别漏「删掉」和「不动」。只在本轮报告里出现的简称不用。
