@@ -503,6 +503,27 @@ class DispatchAuto(unittest.TestCase):
         BOARD.usage.update(b=reading(70, fable=70, session=55))
         self.assertEqual(self.auto()[1]["host"], "a")
 
+    def test_the_five_hour_window_of_a_smaller_plan_counts_as_what_is_left_of_it(self):
+        homes = os.path.join(TMP, "tier-homes")
+        for h, tier in (("a", "default_claude_max_5x"), ("b", "default_claude_max_20x"), ("c", None)):
+            os.makedirs(os.path.join(homes, h, ".claude"), exist_ok=True)
+            if tier:
+                with open(os.path.join(homes, h, ".claude", ".credentials.json"), "w") as f:
+                    json.dump({"claudeAiOauth": {"accessToken": "x", "rateLimitTier": tier}}, f)
+        fleet = {"homes": os.path.join(homes, "<NN>")}
+        BOARD.usage.update(a=reading(5, session=62), b=reading(60, fable=60, session=30), c=reading(100))
+        rc, out, err = self.auto(fleet)
+        self.assertEqual(out["host"], "b")
+        self.assertIn("跳过：5 小时窗 62%（Max 5x，按 20x 算 90%）", err)
+        BOARD.windows.clear()
+        BOARD.usage.update(a=reading(5, session=0), b=reading(60, fable=60, session=10))
+        self.assertEqual(self.auto(fleet)[1]["host"], "b")  # an empty 5x window is a 75% full 20x one
+        BOARD.windows.clear()
+        BOARD.usage.update(b=reading(60, fable=60, session=55), c=reading(70, fable=70, session=0))
+        rc, out, err = self.auto(fleet)
+        self.assertEqual(out["host"], "c")  # no plan read: its window is taken as read
+        self.assertRegex(err, r"账号 c：[^\n]*5 小时窗 0%；")
+
     def test_among_alike_accounts_the_earlier_reset_then_fewer_cards(self):
         BOARD.usage.update(a=reading(30, resets="Dec 3, 9pm (UTC)"), b=reading(28, resets="Dec 1, 9pm (UTC)"),
                            c=reading(20, resets="Dec 4, 9pm (UTC)"))
