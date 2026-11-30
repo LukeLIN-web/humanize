@@ -6,9 +6,11 @@ usage: inject.py [-S <tmux-socket>] <pane> <<'EOF'
        EOF
 
 Steps, each reported on one stdout line:
-  1. A popup over the composer (a row ending "0: Dismiss"): at most two dismiss keys.
-     A key that landed in the composer is removed with one BSpace; the composer must
-     then read as before.
+  1. A popup row over the composer (a row ending "0: Dismiss"): at most two dismiss
+     keys. The digit shows in the composer first; Claude Code takes it out and acts on
+     it about 0.4 s later, and any key sent in between cancels that. So after each
+     dismiss key nothing is sent for up to TAKE seconds. A digit still in the composer
+     after that is removed with one BSpace; the composer must then read as before.
   2. Two captures 3 s apart; a composer that changed means a human may be typing.
   3. A non-empty composer gets one probe space. Text gone -> a prompt suggestion: the
      probe is removed and typing replaces it. Text still there -> a human draft: the
@@ -32,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pane import capture, parse, squash, tmux  # noqa: E402
 
 GAP = 3.0  # seconds between the two "is a human typing" captures
+TAKE = 1.5  # seconds a dismiss digit is left alone: the TUI takes it 0.4 s after it lands
 
 
 def say(msg):
@@ -90,20 +93,21 @@ def main():
     before = st["composer"]
     keys = 0
     while st["popup"] and keys < 2:
-        say(f"popup over the composer: {st['popup']}; sending its dismiss key 0")
+        shown = st["popup"]
+        say(f"popup over the composer: {shown}; sending its dismiss key 0")
         p.send("0", literal=True)
         keys += 1
-        st = p.settle(st)
-        if st["composer"] != before:
+        # typing over a prompt suggestion replaces it, so once the digit is taken the composer may be empty
+        st = p.settle(st, timeout=TAKE, until=lambda s: s["popup"] != shown and s["composer"] in (before, ""))
+        if st["composer"] not in (before, ""):
             landed = st["composer"]
-            say(f"the key landed in the composer ({landed!r}); removing it with one BSpace")
+            say(f"the key stayed in the composer ({landed!r}) for {TAKE} s; removing it with one BSpace")
             p.send("BSpace")
-            st = p.settle(st)
-            # typing over a prompt suggestion replaces it, so after the BSpace it may stay gone
+            st = p.settle(st, until=lambda s: s["composer"] in (before, ""))
             if not (st["composer"] == before or (landed == "0" and st["composer"] == "")):
                 say(f"the composer did not come back: now {st['composer']!r}, before {before!r}")
                 return 5
-            before = st["composer"]
+        before = st["composer"]
     if st["popup"]:
         say(f"popup still up after {keys} dismiss keys: {st['popup']}; nothing typed")
         return 4

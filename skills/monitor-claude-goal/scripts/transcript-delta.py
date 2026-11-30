@@ -2,9 +2,14 @@
 """Print what a Claude Code transcript gained after a byte offset, one item per record.
 
 usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N]
+       transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N]
 
-Items (each prefixed with the record time and @<byte offset of the record>, so a raw
-line can be opened with `tail -c +<offset+1> <transcript> | head -1`):
+--raw prints the records at those offsets in full: assistant text, each tool call's whole
+input, and the tool result that follows it (or, for a tool-result record, that result),
+each capped at --cap characters.
+
+Items (each prefixed with the record time and @<byte offset of the record>, the number
+--raw takes):
   HUMAN    a turn the human typed (origin.kind == "human")
   QUEUED   a prompt typed while the agent was busy (queue enqueue / queued_command)
   USER     any other non-meta string turn (no origin recorded)
@@ -110,12 +115,69 @@ def items(d, width):
             yield "SYS", f"{sub}: " + one_line(d.get("content") or "", width)
 
 
+RESULT_SCAN = 2000  # records read past a tool call when looking for its result
+
+
+def show_raw(path, offsets, cap):
+    """Print the records at `offsets` in full, with the results of their tool calls."""
+    with open(path, "rb") as f:
+        for off in offsets:
+            f.seek(off)
+            try:
+                d = json.loads(f.readline())
+            except ValueError:
+                print(f"@{off} not the start of a complete record; take offsets from the delta's @ column")
+                continue
+            c = (d.get("message") or {}).get("content")
+            print(f"@{off} {d.get('type')} {d.get('timestamp') or ''}")
+            waiting = {}
+            if isinstance(c, str):
+                print("    " + block(c, cap))
+            for b in c if isinstance(c, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text":
+                    print("  SAY\n    " + block(b.get("text", ""), cap))
+                elif b.get("type") == "tool_use":
+                    waiting[b.get("id")] = b.get("name")
+                    print(f"  TOOL {b.get('name')}")
+                    inp = b.get("input")
+                    for k, v in (inp.items() if isinstance(inp, dict) else [("input", inp)]):
+                        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                        print(f"    {k}: " + block(v, cap).replace("\n    ", "\n      "))
+                elif b.get("type") == "tool_result":
+                    print(f"  RESULT{' (error)' if b.get('is_error') else ''}\n    " + block(result_text(b.get("content")), cap))
+            pos = f.tell()
+            for _ in range(RESULT_SCAN if waiting else 0):
+                line = f.readline()
+                if not line.endswith(b"\n") or not waiting:
+                    break
+                start, pos = pos, pos + len(line)
+                if b'"tool_result"' not in line:
+                    continue
+                try:
+                    c2 = (json.loads(line).get("message") or {}).get("content")
+                except ValueError:
+                    continue
+                for b in c2 if isinstance(c2, list) else []:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in waiting:
+                        name = waiting.pop(b["tool_use_id"])
+                        print(f"  RESULT of {name} @{start}{' (error)' if b.get('is_error') else ''}\n    "
+                              + block(result_text(b.get("content")), cap))
+            for name in waiting.values():
+                print(f"  RESULT of {name}: not in the transcript yet")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("transcript")
     ap.add_argument("offset", nargs="?", type=int, default=0)
     ap.add_argument("--width", type=int, default=300, help="cap for one-line items (tool calls, notes)")
+    ap.add_argument("--raw", nargs="+", type=int, metavar="OFFSET", help="print these records in full instead of the delta")
+    ap.add_argument("--cap", type=int, default=6000, help="cap per text, input field or result under --raw")
     a = ap.parse_args()
+    if a.raw:
+        return show_raw(a.transcript, a.raw, a.cap)
     path, offset, width = a.transcript, a.offset, a.width
     st = os.stat(path)
     if offset > st.st_size:
