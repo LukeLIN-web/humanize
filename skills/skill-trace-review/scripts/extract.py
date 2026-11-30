@@ -2,24 +2,35 @@
 
     python3 extract.py <out_dir> --list [--days 7]
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
+    python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N]
 
 --list writes <out_dir>/skills.tsv: each skill invoked in the last --days days that resolves to a
-SKILL.md here, with its Claude invocation count (path reads included), its Codex full reads (a tool call that cats the
-SKILL.md), the SKILL.md size, (count + codex_full_reads) x size (what loading it cost) and the
-resolved path, largest cost first.
+SKILL.md here, with its Claude invocation count (Skill calls and slash commands), its path reads
+(sessions that read the whole SKILL.md by path: mostly subagents, review and apply agents among
+them), its Codex full reads (a tool call that cats the SKILL.md), the SKILL.md size,
+(count + path_reads + codex_full_reads) x size (what loading it cost) and the resolved path,
+largest cost first.
+
+--calls prints every tool call of the given Claude transcripts or Codex rollouts untruncated
+(the trace files cut them): index, time, tool, the whole input, and with --results N the first N
+characters of its result. --grep keeps the calls whose input matches; the last line per file is
+the count, so counting a command is one call.
 
 With skill names, one file per skill, <out_dir>/<skill>.txt: for each invocation (newest first,
 the newest --keep) the transcript path, how it was invoked (Skill tool call, /slash command, or `Read(path)`: a
 session that was never handed the skill and read the whole SKILL.md by path, as a subagent told to
 "read it by path" does; counted once per session), the user's message before it, and what the session did next: `A:` the model's text, `T:` tool calls,
 `R:` short tool results, `HUMAN:` the user's next messages (stops after the third, or 260 events).
-Its first lines name the independent copies: a real directory (not a link) of the same name under
+Its second line gives the time of the last commit that touched the skill's directory and how many
+of the invocations came after it (those are the ones that saw the current text). The next lines
+name the independent copies: a real directory (not a link) of the same name under
 <home>/.codex/skills, .agents/skills or .claude/skills, which drifts from the canonical one.
 A skill that Codex read also gets <out_dir>/<skill>.codex.txt: one block per rollout started in the
 window (turns, full and partial reads, compactions, cwd, path), then each read and compaction by
 turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in no column.
 
-Homes: ~ here, plus `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts` of the
+Homes: `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts`, then ~ here (so a
+transcript reachable both ways is written with the path every host can open), from the
 fleet config ($HUMANIZE_FLEET_CONFIG, else .humanize/fleet.yaml at the top of the current checkout,
 as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see, or that do not answer within 8 s (a dead NFS mount), are skipped. Transcripts are
 <home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read go to stderr, with a warning
@@ -68,10 +79,8 @@ def homes() -> list[str]:
 
 def _homes() -> list[str]:
     d = fleet().get("dispatch", {})
-    hs = [os.path.expanduser("~")]
-    if d.get("homes"):
-        hs += [d["homes"].replace("<NN>", str(h)) for h in d.get("card_hosts", [])]
-    return [h for h in hs if alive(h)]
+    hs = [d["homes"].replace("<NN>", str(h)) for h in d.get("card_hosts", [])] if d.get("homes") else []
+    return [h for h in hs + [os.path.expanduser("~")] if alive(h)]
 
 
 def alive(home: str) -> bool:
@@ -129,6 +138,16 @@ def copies(name: str) -> list[str]:
             same = p and os.path.isfile(mine) and open(mine, "rb").read() == open(p, "rb").read()
             out.append(f"{d} (SKILL.md {'same as' if same else 'differs from'} {p})")
     return out
+
+
+def last_commit(name: str):
+    """(UTC ISO time, short sha) of the last commit that touched the skill's directory, or None."""
+    p = skill_file(name)
+    if not p:
+        return None
+    r = subprocess.run(["git", "-C", os.path.dirname(p), "log", "-1", "--format=%ct %h", "--", "."],
+                       capture_output=True, text=True).stdout.split()
+    return (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(r[0]))), r[1]) if len(r) == 2 else None
 
 
 SKILL_PATH = re.compile(r"([\w.-]+)/SKILL\.md")
@@ -288,7 +307,7 @@ def opt(args, name, default):
 
 def list_skills(out_dir, days):
     since = time.time() - days * 86400
-    counts, codex = {}, {}
+    counts, paths, codex = {}, {}, {}
     for f in files(".claude/projects", since):
         try:
             raw = open(f, errors="ignore").read()
@@ -296,22 +315,23 @@ def list_skills(out_dir, days):
             continue
         if '"name":"Skill"' not in raw and "<command-name>" not in raw and "SKILL.md" not in raw:
             continue
-        for _, s, _ in session_invocations(list(events(raw))):
-            counts[s] = counts.get(s, 0) + 1
+        for _, s, how in session_invocations(list(events(raw))):
+            into = paths if how.startswith("Read(path)") else counts
+            into[s] = into.get(s, 0) + 1
     for _, (_, _, _, rows) in rollouts(since):
         for _, s, kind, _ in rows:
             if kind == "full":
                 codex[s] = codex.get(s, 0) + 1
     rows = []
-    for s in set(counts) | set(codex):
+    for s in set(counts) | set(paths) | set(codex):
         p = skill_file(s)
         if p:
-            n, c, size = counts.get(s, 0), codex.get(s, 0), os.path.getsize(p)
-            rows.append(((n + c) * size, n, c, size, s, p))
+            n, r, c, size = counts.get(s, 0), paths.get(s, 0), codex.get(s, 0), os.path.getsize(p)
+            rows.append(((n + r + c) * size, n, r, c, size, s, p))
     rows.sort(reverse=True)
     with open(os.path.join(out_dir, "skills.tsv"), "w") as fh:
-        fh.write(f"# skills invoked in the last {days} days, by (count + codex_full_reads) x SKILL.md bytes\n"
-                 "cost\tcount\tcodex_full_reads\tbytes\tskill\tpath\n")
+        fh.write(f"# skills invoked in the last {days} days, by (count + path_reads + codex_full_reads) x SKILL.md bytes\n"
+                 "cost\tcount\tpath_reads\tcodex_full_reads\tbytes\tskill\tpath\n")
         for r in rows:
             fh.write("\t".join(map(str, r)) + "\n")
     print(open(os.path.join(out_dir, "skills.tsv")).read(), end="")
@@ -339,7 +359,12 @@ def extract_codex(out_dir, skills, since):
             continue
         with open(os.path.join(out_dir, f"{s}.codex.txt"), "w") as fh:
             fh.write(f"# {s}: {len(b)} Codex rollouts that read it (newest first). A turn is one tick; "
-                     "hash checks are not listed.\n\n")
+                     "hash checks are not listed.\n")
+            lc = last_commit(s)
+            if lc:
+                fh.write(f"# skill directory last committed {lc[0]} ({lc[1]}): "
+                         f"{sum(st >= lc[0][:16] for st, _ in b)} rollouts started after it\n")
+            fh.write("\n")
             fh.write("\n\n".join(x for _, x in sorted(b, reverse=True)) + "\n")
         print(s, "codex rollouts", len(b), flush=True)
 
@@ -369,7 +394,15 @@ def extract(out_dir, skills, days, keep):
         L = sorted(invs[s], key=lambda x: x[0], reverse=True)
         path = os.path.join(out_dir, f"{s}.txt")
         with open(path, "w") as fh:
-            fh.write(f"# {s}: {len(L)} invocations in the last {days} days (newest first; {min(len(L), keep)} kept)\n")
+            by_path = sum(x[3].startswith("Read(path)") for x in L)
+            fh.write(f"# {s}: {len(L)} invocations in the last {days} days (newest first; {min(len(L), keep)} kept): "
+                     f"{len(L) - by_path} Skill calls or slash commands, {by_path} Read(path)\n")
+            lc = last_commit(s)
+            if lc:
+                after = [x for x in L if x[0] >= lc[0]]
+                fh.write(f"# skill directory last committed {lc[0]} ({lc[1]}): {len(after)} invocations after it"
+                         + (f" (#0-#{len(after) - 1}), {sum(x[3].startswith('Read(path)') for x in after)} of them Read(path)" if after else "")
+                         + "\n")
             for c in copies(s):
                 fh.write(f"# INDEPENDENT COPY: {c}\n")
             for k, (ts, f, i, how, req, ev) in enumerate(L[:keep]):
@@ -387,8 +420,54 @@ def extract(out_dir, skills, days, keep):
         print(s, len(L), os.path.getsize(path), flush=True)
 
 
+def tool_calls(path):
+    """(time, tool, whole input, result) per tool call of a Claude transcript or a Codex rollout."""
+    calls, by_id = [], {}
+    for e in events(open(path, errors="ignore").read()):
+        p, ts = e.get("payload") or {}, e.get("timestamp", "")
+        if e.get("type") == "assistant":
+            for b in e.get("message", {}).get("content", []) or []:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    inp = b.get("input") or {}
+                    text = inp.get("command") if b.get("name") == "Bash" else json.dumps(inp, ensure_ascii=False)
+                    by_id[b.get("id")] = len(calls)
+                    calls.append([ts, b.get("name", ""), str(text), ""])
+        elif e.get("type") == "user":
+            for b in e.get("message", {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in by_id:
+                    calls[by_id[b["tool_use_id"]]][3] = text_of([b], 10 ** 7)
+        elif p.get("type") in ("custom_tool_call", "function_call"):
+            by_id[p.get("call_id")] = len(calls)
+            calls.append([ts, p.get("name", ""), str(p.get("input") or p.get("arguments") or ""), ""])
+        elif p.get("type") in ("custom_tool_call_output", "function_call_output") and p.get("call_id") in by_id:
+            out = p.get("output")
+            calls[by_id[p["call_id"]]][3] = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+    return calls
+
+
+def show_calls(args):
+    pat = None
+    if "--grep" in args:
+        i = args.index("--grep")
+        pat = re.compile(args[i + 1])
+        del args[i:i + 2]
+    results = opt(args, "--results", 0)
+    for path in args:
+        calls = tool_calls(path)
+        hits = [(i, c) for i, c in enumerate(calls) if pat is None or pat.search(c[2])]
+        print(f"## {path}")
+        for i, (ts, tool, text, res) in hits:
+            print(f"[{i}] {ts} {tool}\n{text}")
+            if results:
+                print("R: " + res[:results] + (f" …[+{len(res) - results}]" if len(res) > results else ""))
+            print()
+        print(f"calls matched: {len(hits)} of {len(calls)}")
+
+
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["--calls"] and len(args) > 1:
+        return show_calls(args[1:])
     listing = "--list" in args
     if listing:
         args.remove("--list")
