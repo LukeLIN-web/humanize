@@ -497,6 +497,12 @@ class DispatchAuto(unittest.TestCase):
         self.assertIn("跳过：周额度满", err)
         self.assertIn("跳过：5 小时窗 85%", err)
 
+    def test_a_half_used_five_hour_window_goes_after_the_emptier_ones(self):
+        BOARD.usage.update(a=reading(20, session=62), b=reading(70, fable=70, session=10), c=reading(100))
+        self.assertEqual(self.auto()[1]["host"], "b")
+        BOARD.usage.update(b=reading(70, fable=70, session=55))
+        self.assertEqual(self.auto()[1]["host"], "a")
+
     def test_among_alike_accounts_the_earlier_reset_then_fewer_cards(self):
         BOARD.usage.update(a=reading(30, resets="Dec 3, 9pm (UTC)"), b=reading(28, resets="Dec 1, 9pm (UTC)"),
                            c=reading(20, resets="Dec 4, 9pm (UTC)"))
