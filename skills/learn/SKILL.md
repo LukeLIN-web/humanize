@@ -24,9 +24,9 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源> --show <行号> 
   连旁观者会话一起读；`usage`（token，hmz 价目表有的模型才有钱数）在卡的会话结束时才写。
 - **hmz run**：它的 epic 目录；不给来源时取当前目录最新的 epic。
 
-digest 的节：头部（怎么结束、墙钟、花费）、Sessions、What the user typed、Time per role（空等按什么结束了它拆；末列是被通知叫醒的次数
-和其中什么都没做的次数）、Longest waits、Slowest tool calls、Failed tool calls、Commands repeated near-verbatim、
-Sent back without progress、Reviews of this run。每节的口径、每个数怎么重算见脚本开头的说明。
+digest 的头部是怎么结束、墙钟、花费；Time per role 把空等按什么结束了它拆开，末列是被通知叫醒的次数和其中什么都没做的次数；
+Sent back without progress 是连续被顶回的段。不带 `--only` 时还有另外几节（等得最久的、最慢的和失败的工具调用、重复的命令、
+user 打的字、审稿），每个数怎么重算见脚本开头的说明。
 读的是别的会话、派单卡或 epic 时，写任何一条之前先用 `--show` 读它指的那几行；复盘本会话不必。
 
 ## 2. 挑候选
@@ -60,7 +60,8 @@ Sent back without progress、Reviews of this run。每节的口径、每个数�
 - **有证据吗**：会话（8 位 id）和轮次、日志行号、user 原话或报错原文。digest 和日志里没有的不写，泛泛的好做法不写。
 - **下次会不同吗**：写进去以后，下一次会做一件不一样的事。一次性的事实、这次的实验数字（进 `docs/` 结果页）、
   读代码就知道的，都不写。只写在提交信息里的 user 裁定不算记过。
-- **还没记过吗**：用 `grep -R`（memory 里很多条是软链，`-r` 不跟）查 memory 目录、相关 skill、`CLAUDE.md`、项目文档。
+- **还没记过吗**：用 `grep -R`（memory 里很多条是软链，`-r` 不跟）查 memory 目录、相关 skill、`CLAUDE.md`、项目文档；
+  别的会话刚写、还没提交的也查（`git status --short <memory 目录>` 里的新文件），事情牵涉另一个会话时先问它记没记。
   已有就改那一条（补证据、改错处）；记过了还是犯了，说明那条找不到或写得不对，改它的 description 或措辞，不另起一条。
 
 能当场修的先修：环境缺东西就装上、脚本有 bug 就改脚本、钩子挡错就修钩子。修掉了就不必再记绕行；修不掉的（别人的机器、上游 bug）才记。
@@ -97,7 +98,10 @@ Sent back without progress、Reviews of this run。每节的口径、每个数�
 
 改了仓库里的文件（含进了 git 的 memory 目录）：按那个仓库的流程提交，只带自己改的路径。
 共享的 memory 正本由它所在仓库的同步流程提交，照那边的规矩，报告里列出留给它提交的路径。
-改任何文件之前先 `git status --short <文件>`：有别人没提交的改动就不碰，要写的内容放进报告。
+改任何文件之前先 `git status --short <文件>`：别的会话没提交的内容（它在写的 memory、文档页、脚本）不碰，要写的放进报告。
+这个仓库自己的索引（`MEMORY.md`，各会话共用）不在此列，它上面几乎总有别人没提交的行：自己那一行照加，和 memory 文件同一个提交，
+`git commit -m … -- <memory 文件> <索引>`。索引里别人的行跟着进了提交没关系（user 2026-10-15 定，2026-11-22「把别人的提交上去也没事」）；
+带进来的行指的文件还没入库、门禁因此红了，就把那份文件也补提交上去，不退回那一行。
 
 ## 5. 报告
 
