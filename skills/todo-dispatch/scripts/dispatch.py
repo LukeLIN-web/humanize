@@ -13,7 +13,10 @@ the accounts whose 5-hour window is under SESSION_BUSY% come first; then the acc
 new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the lowest of weekly and Fable weekly use (the busier of the two),
 and among the accounts within NEAR points of it the one whose week resets first, then the one
-with fewer cards. An account with no weekly row (no weekly cap) comes after the capped ones. A
+with fewer cards. An account with no weekly row (no weekly cap) comes after the capped ones. The
+5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
+the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
+as each account's own week is what has to be used up before it resets. A
 host whose home is not reachable at `dispatch.homes` (not on the shared disk) is never picked:
 name it. Each account's readings go to stderr. The board is reached at $CLAUDE_BOARD_URL with
 $CLAUDE_BOARD_TOKEN; either one unset comes from the board checkout's own loader
@@ -148,8 +151,9 @@ GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
-SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen 2026-11-30, a third card on an
-                      # account at 62% filled the window in 20 minutes and stopped all three
+SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen 2026-11-30, a third card on a
+                      # Max 5x account at 62% filled the window in 47 minutes and stopped all three
+PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
 RECENT = 15 * 60      # an account that got a card this recently (s) goes after the ones that did not
 NEAR = 10             # weekly use within this many points counts as alike: the earlier reset goes first
 
@@ -206,6 +210,20 @@ def usage(host: str) -> dict:
 
 def row(limits: list[dict], label: str) -> dict | None:
     return next((x for x in limits if x.get("label") == label), None)
+
+
+def plan_scale(host: str) -> int | None:
+    """The host's Claude plan as a multiple of Pro (Max 5x: 5, Max 20x: 20), off `rateLimitTier` in
+    the .credentials.json of its home at `dispatch.homes`; None when that does not read. A Max 5x
+    window holds a quarter of a 20x one, so the same % leaves a quarter as much (2026-11-30: one
+    Fable card with its subagents used a third of a 5x window an hour)."""
+    homes = FLEET.get("dispatch", {}).get("homes")
+    try:
+        with open(os.path.join(homes.replace("<NN>", host), ".claude", ".credentials.json")) as f:
+            m = re.search(r"_(\d+)x$", json.load(f)["claudeAiOauth"]["rateLimitTier"])
+    except (AttributeError, OSError, KeyError, TypeError, ValueError):
+        return None
+    return int(m[1]) if m else None
 
 
 FABLE_FULL = 90  # percent of the Fable weekly quota from which a new card opens on Opus
@@ -274,13 +292,16 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
     rows = []
     for a in accounts.values():
         week, lim = row(a["limits"], "Current week (all models)"), a["limits"]
+        scale = next(filter(None, map(plan_scale, a["hosts"])), None)
+        used = (row(lim, "Current session") or {}).get("used", 0)
         r = {"hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
              "fable": (row(lim, "Current week (Fable)") or {}).get("used", 0),
-             "session": (row(lim, "Current session") or {}).get("used", 0),
+             "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
              "reset": reset_at(week and week.get("resets"), now),
              "cards": sum(cards[h] for h in a["hosts"]), "fresh": sum(fresh[h] for h in a["hosts"])}
-        r["skip"] = ("周额度满" if (r["week"] or 0) >= 100 else
-                     f"5 小时窗 {r['session']}%" if r["session"] >= SESSION_FULL else None)
+        r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
+                                             if scale and scale != PLAN_REF else ""))
+        r["skip"] = ("周额度满" if (r["week"] or 0) >= 100 else r["window"] if r["session"] >= SESSION_FULL else None)
         rows.append(r)
     ok = [r for r in rows if not r["skip"]]
     best = None
@@ -296,7 +317,7 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
         when = (datetime.datetime.fromtimestamp(r["reset"], datetime.timezone.utc).strftime("%m-%d %H:%M UTC 重置")
                 if r["reset"] != math.inf else "重置时刻没读出")
         week = "无周上限" if r["week"] is None else f"周 {r['week']}%（{when}）"
-        lines.append(f"账号 {'+'.join(r['hosts'])}：{week}、Fable {r['fable']}%、5 小时窗 {r['session']}%；"
+        lines.append(f"账号 {'+'.join(r['hosts'])}：{week}、Fable {r['fable']}%、{r['window']}；"
                      f"卡 {r['cards']} 张，{RECENT // 60} 分钟内新开 {r['fresh']} 张"
                      + (f"；跳过：{r['skip']}" if r["skip"] else "；选中" if r is best else ""))
     if not best:
