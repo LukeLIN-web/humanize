@@ -26,6 +26,9 @@ promote moves a memory file and its index line from a repo's store into a topic,
 due is a SessionStart hook: when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is
 N days old (default 14) or there is none, it puts a reminder into the session's context, at most once a
 day across every session that runs it (the day goes in the hub's .sync-nagged).
+status also flags every store's MEMORY.md past INDEX_WARN of what Claude Code loads into a session
+(INDEX_LINES lines, INDEX_BYTES bytes; the rest is dropped without a word). A repo with the doc-upkeep
+kit has CI that shortens its index lines, but nothing there removes lines or covers the other stores.
 """
 import argparse
 import datetime
@@ -42,6 +45,7 @@ from pathlib import Path
 ENTRY = re.compile(r"^\s*-\s*\[[^\]]*\]\(([^)\s]+\.md)\)")
 WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 NOT_MEMORIES = {"MEMORY.md", "CLAUDE.md"}
+INDEX_LINES, INDEX_BYTES, INDEX_WARN = 200, 25_000, 0.8
 
 
 def slug(path: str) -> str:
@@ -386,6 +390,12 @@ def check(g: Graph, fix: bool) -> Run:
     for name, repo in g.repos.items():
         repo_index(g, run, name, repo, topic_lines)
     links_out_of_topics(g, run)
+    for d in [r["dir"] for r in g.repos.values()] + [t["dir"] for t in g.topics.values()]:
+        data = (d / "MEMORY.md").read_bytes() if (d / "MEMORY.md").is_file() else b""
+        lines = data.count(b"\n")
+        if lines >= INDEX_WARN * INDEX_LINES or len(data) >= INDEX_WARN * INDEX_BYTES:
+            run.judge(f"{d / 'MEMORY.md'} 已 {lines} 行、{len(data) / 1000:.1f} KB，会话只加载前 {INDEX_LINES} 行、"
+                      f"{INDEX_BYTES // 1000} KB，超出的静默丢掉（topic 的行也算在每个订阅者的索引里）")
     return run
 
 
