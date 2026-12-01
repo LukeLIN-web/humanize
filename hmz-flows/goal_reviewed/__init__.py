@@ -4,8 +4,10 @@
         -a reviewer=codex/gpt-5.6-sol:high -p budget.duration=12h "the goal"
 
 The actor takes the task as its CLI's own goal, so it keeps taking turns (waiting on jobs,
-dispatching subagents) until it judges the goal met. A reviewer in a new session then reads the result against the task and the project's own rules. Its review
-is written to `.hmz/reviews/<run>/review-<n>.md` and becomes the actor's next goal.
+dispatching subagents) until it judges the goal met. A reviewer in a new session then reads
+the result against the task, the project's own rules and the earlier reviews of the run. Its
+review is written to `.hmz/reviews/<run>/review-<n>.md` and becomes the next goal of an actor in a
+new session: everything it needs is on disk, and a session hours long thinks less per turn.
 
 Unlike rlar, the reviews are bounded: after `max_reviews` of them the actor applies the last
 one and the run ends without another reading. The last reviewer is told so, and asked for
@@ -108,7 +110,7 @@ cheap checks yourself (tests, linters, recomputing a statistic from a result fil
 launch training, evaluation or anything that needs a GPU -- read their logs and outputs instead.
 
 Report only what the agent must act on. Do not ask for more experiments than the goal asked for.
-{last}
+{earlier}{last}
 Goal:
 {task}
 
@@ -116,6 +118,12 @@ What the agent said as it ended:
 <agent_said>
 {said}
 </agent_said>
+"""
+
+EARLIER = """
+The agent was sent back to fix earlier reviews of this run: {paths}. Read them first and check \
+each finding there: it is fixed, answered with evidence, or named as the user's to decide. Do not \
+raise again a finding answered with evidence you accept, or a choice the user has settled.
 """
 
 LAST = """
@@ -131,7 +139,8 @@ FIX = (
     "/goal For every finding in the review at {path}, one of these is true: it is fixed; it is "
     "answered with evidence where the review is wrong; or your final message names it as "
     "needing the user's decision and says what the choices are. Nothing the work already "
-    "achieved is undone. Read that file first."
+    "achieved is undone. Read that file first: it ends with the goal of the work and what the "
+    "agent before you said as it ended."
 )
 DECIDED = " The user answered the questions under 'For the user' there; carry out that answer."
 LEFT = " The questions under 'For the user' there are the user's: leave them as they are."
@@ -151,13 +160,16 @@ async def goal_reviewed(
     actor, reviewer, user = agents["actor"], agents["reviewer"], agents["user"]
     workspace = envs["workspace"]
     run = time.strftime("%Y%m%dT%H%M%S")
-    working = await actor.spawn()
     asking = await user.spawn()
-    said = await actor.run(f"/goal {task}", session=working, env=workspace)
+    said = await actor.run(f"/goal {task}", session=await actor.spawn(), env=workspace)
     for n in range(1, params.max_reviews + 1):
+        earlier = ", ".join(f".hmz/reviews/{run}/review-{i}.md" for i in range(1, n))
         review = await reviewer.run(
             REVIEW.format(
-                task=task, said=said, last=LAST if n == params.max_reviews else ""
+                task=task,
+                said=said,
+                earlier=EARLIER.format(paths=earlier) if earlier else "",
+                last=LAST if n == params.max_reviews else "",
             ),
             session=await reviewer.spawn(),
             env=workspace,
@@ -179,9 +191,11 @@ async def goal_reviewed(
                 text += f"\n## The user's answer\n\n{answer}\n"
             else:
                 await workspace.write(f".hmz/reviews/{run}/for-user.md", text.encode())
-        await workspace.write(path, text.encode())
         if review.done and not answer:
+            await workspace.write(path, text.encode())
             return text
+        text += f"\n## The goal of the work\n\n{task}\n\n## What the agent said as it ended\n\n{said}\n"
+        await workspace.write(path, text.encode())
         goal = FIX.format(path=path) + (DECIDED if answer else LEFT if review.for_user else "")
-        said = await actor.run(goal, session=working, env=workspace)
+        said = await actor.run(goal, session=await actor.spawn(), env=workspace)
     return said

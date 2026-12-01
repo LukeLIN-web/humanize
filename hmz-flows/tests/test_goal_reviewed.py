@@ -46,7 +46,12 @@ def test_reviews_are_bounded_and_the_last_reviewer_is_told():
     first, last = (s.prompts[0] for s in reviewer.sessions)  # a fresh session per review
     assert "last review" not in first and "last review" in last
     assert "<agent_said>\nsecond\n</agent_said>" in last
+    assert "earlier reviews" not in first and "/review-1.md." in last
     assert sorted(reviews(env, ".md")) == ["review-1.md", "review-2.md"]
+    assert len(actor.sessions) == 3  # each fix starts a fresh session, which reads it all from disk
+    sent_back = reviews(env, "review-1.md")["review-1.md"]
+    assert "## The goal of the work\n\nship it" in sent_back
+    assert "## What the agent said as it ended\n\nfirst" in sent_back
 
 
 def test_no_reviews_means_the_goal_alone():
