@@ -21,6 +21,11 @@ check "missing numpy -> page path only" "wiki/python-missing-module.md" "$miss"
 out=$(printf '%s' "${miss/s1/s9}" | python3 "$H"); grep -q "venv" <<<"$out" && { echo "FAIL page text injected: $out"; fail=1; } || echo "PASS page text not injected"
 check "argparse error on exit 0" "wiki/cli-usage-error.md" '{"session_id":"s1","hook_event_name":"PostToolUse","tool_input":{"command":"x.py"},"tool_response":{"stdout":"usage: x.py [-h] mode\nx.py: error: the following arguments are required: mode\n"}}'
 check "sed script error" "" '{"session_id":"s2","hook_event_name":"PostToolUseFailure","tool_input":{"command":"sed -e ,"},"error":"sed: -e expression #1, char 1: unknown command: `,'"'"'"}'
+mkdir -p "$T/projects/k/memory"
+printf -- "---\nname: disk-full\nmetadata:\n  type: project\n  match: 'No space left on device|^Exit code 125$'\n---\nbody\n" > "$T/projects/k/memory/disk-full.md"
+printf -- "- [x](disk-full.md) match: anything\n" > "$T/projects/k/memory/MEMORY.md"
+check "memory file's match key -> that file" "$T/projects/k/memory/disk-full.md" '{"session_id":"s4","hook_event_name":"PostToolUseFailure","transcript_path":"'$T/projects/k/s4.jsonl'","tool_input":{"command":"cp a b"},"error":"Exit code 1\ncp: error writing b: No space left on device"}'
+check "memory without a transcript path" "" '{"session_id":"s5","hook_event_name":"PostToolUseFailure","tool_input":{"command":"cp a b"},"error":"cp: error writing b: No space left on device"}'
 check "plain success" "" '{"session_id":"s3","hook_event_name":"PostToolUse","tool_input":{"command":"echo ok"},"tool_response":{"stdout":"ok"}}'
 check "bad input" "" 'not json'
 exit $fail
