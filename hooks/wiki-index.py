@@ -3,7 +3,9 @@
 once per session per target; the model decides whether to read them. Never blocks.
 - a skill script in the command (`<skills root>/<skill>/scripts/<name>`) -> the lines of that skill's
   SKILL.md and references/*.md that name it;
-- a page in wiki/ whose `command:` matches the command or whose `match:` matches the output -> that page."""
+- a page in wiki/, or a file in the session's memory store (`memory/` beside its transcript), whose
+  `command:` matches the command or whose `match:` matches the output -> that page. A memory file keeps
+  its keys in its frontmatter, quoted or not, so the store stays the one place its lesson is written."""
 import json
 import os
 import pathlib
@@ -15,14 +17,17 @@ WIKI = HERE / "wiki"
 SEEN = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "humanize" / "wiki-index"
 
 
-def wiki_hits(cmd, out):
-    for p in sorted(WIKI.glob("*.md")):
+def wiki_hits(cmd, out, transcript):
+    pages = sorted(WIKI.glob("*.md"))
+    if transcript:
+        pages += sorted((pathlib.Path(transcript).parent / "memory").glob("*.md"))
+    for p in pages:
         head = p.read_text().split("\n---\n", 1)[0]
-        keys = dict(re.findall(r"^(match|command): (.+)$", head, re.M))
+        keys = {k: v.strip().strip("'\"") for k, v in re.findall(r"^\s*(match|command): (.+)$", head, re.M)}
         if ("command" in keys and re.search(keys["command"], cmd, re.M)) or (
             "match" in keys and re.search(keys["match"], out, re.M)
         ):
-            yield f"wiki/{p.stem}", f"这类情况见 {p}"
+            yield f"{p.parent.name}/{p.stem}", f"这类情况见 {p}"
 
 
 def skill_hits(cmd, cwd):
@@ -48,7 +53,7 @@ def main():
     out = d.get("error") or f"{r.get('stdout', '')}\n{r.get('stderr', '')}"
     seen_file = SEEN / re.sub(r"[^\w-]", "_", d.get("session_id", "none"))
     seen = set(seen_file.read_text().split("\n")) if seen_file.exists() else set()
-    hits = [(k, line) for k, line in [*skill_hits(cmd, d.get("cwd", ".")), *wiki_hits(cmd, out)] if k not in seen]
+    hits = [(k, line) for k, line in [*skill_hits(cmd, d.get("cwd", ".")), *wiki_hits(cmd, out, d.get("transcript_path"))] if k not in seen]
     if not hits:
         return
     SEEN.mkdir(parents=True, exist_ok=True)
