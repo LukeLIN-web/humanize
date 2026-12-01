@@ -140,6 +140,15 @@ repos:
         self.assertFalse((self.b / "s.md").is_symlink())
         self.assertNotIn("(s.md)", (self.b / "MEMORY.md").read_text())
 
+    def test_an_index_near_what_a_session_loads_needs_judgment(self):
+        idx = self.a / "MEMORY.md"
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text("- [x](x.md) — pad\n" * 170)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            memsync.report(memsync.check(memsync.Graph(str(self.tmp / "graph.yaml")), fix=False))
+        self.assertRegex(out.getvalue(), r"! .*MEMORY.md 已 1\d\d 行")
+
     def test_due_reminds_once_a_day_after_the_interval(self):
         log = self.tmp / "log.md"
         graph = str(self.tmp / "graph.yaml")
