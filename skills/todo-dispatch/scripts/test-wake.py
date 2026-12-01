@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Offline tests for wake.py: a throwaway git repo with a ledger, a fake board (dispatch.call
+patched) holding the dispatcher's card, and gh patched to a fixed list of closed issues and
+blocking edges. Each test checks one thing: what makes it type into the card, and what does not.
+
+Run:  python3 skills/todo-dispatch/scripts/test-wake.py   (exit 0 = all pass)
+"""
+import atexit
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)
+os.makedirs(os.path.join(TMP, "board", "scripts"))
+with open(os.path.join(TMP, "board", "scripts", "env.sh"), "w") as f:
+    f.write("PORT=1\nFLEET_API_TOKEN=t\n")
+os.environ.update(HUMANIZE_FLEET_CONFIG=os.path.join(TMP, "no-fleet.yaml"), CLAUDE_BOARD_DIR=os.path.join(TMP, "board"),
+                  CLAUDE_BOARD_URL="http://127.0.0.1:1")
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    sys.modules["yaml"] = types.ModuleType("yaml")
+sys.path.insert(0, HERE)
+import wake  # noqa: E402
+
+LEDGER = "# todo\n\n- [ ] **first**：do it\n- [ ] **second**：after first\n"
+
+
+class Board:
+    def __init__(self):
+        self.status = "idle"
+        self.present = True
+        self.sent: list[str] = []
+
+    def call(self, method, path, body=None):
+        if path == "/api/windows":
+            return {"windows": [{"key": "k1", "name": "proj-dispatcher", "session_id": "s1", "status": self.status}] if self.present else []}
+        if path == "/api/windows/k1/prompt":
+            self.sent.append(body["text"])
+            return {"ok": True}
+        raise AssertionError(path)
+
+
+class Wake(unittest.TestCase):
+    def setUp(self):
+        self.repo = tempfile.mkdtemp(dir=TMP)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        os.makedirs(os.path.join(self.repo, "docs"))
+        self.write(LEDGER)
+        self.state = os.path.join(self.repo, "wake.json")
+        self.board = Board()
+        self.closed: set[int] = {1}
+        self.blocking: dict[int, list[dict]] = {}
+
+    def write(self, text):
+        with open(os.path.join(self.repo, "docs", "todo.md"), "w") as f:
+            f.write(text)
+
+    def gh(self, top, *args):
+        if args[:2] == ("issue", "list"):
+            return [{"number": n} for n in self.closed]
+        return self.blocking.get(int(args[1].split("/")[-3]), [])
+
+    def tick(self, now=1000.0):
+        with mock.patch.object(wake.dispatch, "call", self.board.call), mock.patch.object(wake, "gh", self.gh):
+            return wake.tick("proj-dispatcher", [self.repo], "docs/todo.md", self.state, now)
+
+    def test_first_check_only_records(self):
+        self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+        self.assertEqual(self.tick(), "quiet")
+        self.assertEqual(self.board.sent, [])
+
+    def test_item_done_wakes_the_idle_dispatcher_once(self):
+        self.tick()
+        self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+        self.assertIn("sent", self.tick())
+        self.assertEqual(len(self.board.sent), 1)
+        self.assertTrue(self.board.sent[0].startswith("todo dispatch（做完「first」"), self.board.sent[0])
+        self.assertEqual(self.tick(), "quiet")
+        self.assertEqual(len(self.board.sent), 1)
+
+    def test_busy_dispatcher_holds_the_wake_for_the_next_check(self):
+        self.tick()
+        self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+        self.board.status = "busy"
+        self.assertTrue(self.tick().startswith("held"))
+        self.assertEqual(self.board.sent, [])
+        self.board.status = "idle"
+        self.assertIn("sent", self.tick())
+        self.assertEqual(len(self.board.sent), 1)
+
+    def test_nothing_left_open_means_no_wake(self):
+        self.tick()
+        self.write(LEDGER.replace("[ ]", "[x]"))
+        self.assertEqual(self.tick(), "quiet")
+        self.assertEqual(self.board.sent, [])
+
+    def test_closed_issue_that_blocks_an_open_one_wakes(self):
+        self.tick()
+        self.closed |= {7, 8}
+        self.blocking = {7: [{"number": 9, "state": "open"}], 8: [{"number": 10, "state": "closed"}]}
+        self.tick()
+        self.assertEqual(len(self.board.sent), 1)
+        self.assertIn("#7 关了，解锁 #9", self.board.sent[0])
+        self.assertNotIn("#8", self.board.sent[0])
+
+    def test_closed_issue_blocking_nothing_open_is_quiet(self):
+        self.tick()
+        self.closed |= {8}
+        self.blocking = {8: [{"number": 10, "state": "closed"}]}
+        self.assertEqual(self.tick(), "quiet")
+
+    def test_without_a_name_the_card_is_the_one_holding_this_session(self):
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="s1"), \
+                mock.patch.object(wake.dispatch, "call", self.board.call):
+            self.assertEqual(wake.card("")["key"], "k1")
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="other"), \
+                mock.patch.object(wake.dispatch, "call", self.board.call):
+            self.assertIsNone(wake.card(""))
+
+    def test_stops_once_the_card_is_gone_an_hour(self):
+        self.tick(now=1000.0)
+        self.board.present = False
+        self.assertEqual(self.tick(now=1000.0 + 60), "quiet")
+        self.assertEqual(self.tick(now=1000.0 + wake.GONE + 1), "gone")
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=2).result
+    failed = len(result.failures) + len(result.errors)
+    print(f"\nPassed: {result.testsRun - failed}, Failed: {failed}")
+    sys.exit(0 if result.wasSuccessful() else 1)
