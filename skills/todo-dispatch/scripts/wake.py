@@ -1,0 +1,153 @@
+"""Wake the dispatcher when something it waits on is done, instead of at the next /loop tick.
+
+    python3 wake.py [<repo> ...] [--card <name or key>] [--todo docs/todo.md] [--every 120] [--once]
+
+The /loop stays; this only adds a round between its ticks. Every --every seconds, with no model
+call, it checks each repo for
+- an item of the work-tree ledger that became done since the last check (read with scan.ledger),
+  while the ledger still has an open, unclaimed item (one that may have waited on it);
+- a GitHub issue that closed since the last check and blocks an issue that is still open.
+On either it types `todo dispatch（…）` into the dispatcher's card, the line the /loop sends, with
+what was done. Only into an idle card: a busy one is mid-round, so the events wait for the next
+check (the state is not advanced until the line went in). The card is --card, else the one
+holding $CLAUDE_CODE_SESSION_ID, i.e. the session that started it, so a rename does not lose it. Its
+own state is <first repo>/.humanize/dispatch-scan/wake.json, apart from scan.py's, so a wake never
+takes a change away from the round it starts. One copy runs per first repo (wake.pid there): a start
+replaces the copy already running. It exits by itself once the card has been off the board an hour.
+"""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import dispatch
+import scan
+
+GONE = 3600  # the dispatcher's card off the board this long: it was closed, stop waking it
+
+
+def gh(top: str, *args: str) -> list | None:
+    """A gh read in repo `top`, as JSON; None when gh could not answer (no GitHub remote, offline)."""
+    try:
+        r = subprocess.run(["gh", *args], cwd=top, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return json.loads(r.stdout or "[]") if r.returncode == 0 else None
+
+
+def closed_issues(top: str) -> set[int] | None:
+    """The numbers of the repo's most recently closed issues."""
+    got = gh(top, "issue", "list", "--state", "closed", "--limit", "50", "--json", "number")
+    return None if got is None else {i["number"] for i in got}
+
+
+def blocks_open(top: str, n: int) -> list[int]:
+    """The open issues issue `n` blocks."""
+    got = gh(top, "api", f"repos/{{owner}}/{{repo}}/issues/{n}/dependencies/blocking") or []
+    return [i["number"] for i in got if i.get("state") == "open"]
+
+
+def check(top: str, todo: str, last: dict, keep: dict) -> list[str]:
+    """What became done in `top` since `last`, as lines for the wake message; fills `keep`."""
+    try:
+        with open(os.path.join(top, todo), encoding="utf-8") as f:
+            items = scan.ledger(f.read())
+    except OSError:
+        items = {}
+    keep["done"] = sorted(t for t, it in items.items() if it["state"] == "x")
+    waiting = any(it["state"] == " " and not it["parent"] for it in items.values())
+    said = []
+    if "done" in last and waiting:
+        said += [f"做完「{scan.short(t, 40)}」" for t in keep["done"] if t not in set(last["done"])]
+    closed = closed_issues(top)
+    keep["closed"] = sorted(closed) if closed is not None else last.get("closed", [])
+    if closed is not None and "closed" in last:
+        for n in sorted(closed - set(last["closed"])):
+            if blocked := blocks_open(top, n):
+                said.append(f"#{n} 关了，解锁 " + "、".join(f"#{b}" for b in blocked))
+    return said
+
+
+def card(said: str) -> dict | None:
+    """The card named by key or session name; with `said` empty, the one holding this session."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return next((w for w in dispatch.call("GET", "/api/windows")["windows"]
+                 if ((w.get("name") == said or w["key"] == said) if said else sid and w.get("session_id") == sid)), None)
+
+
+def tick(name: str, tops: list[str], todo: str, state: str, now: float) -> str:
+    """One check; returns what it did, for the log."""
+    last = scan.state_of(state)
+    keep: dict = {"seen": last.get("seen", now), "repos": {}}
+    said = []
+    for top in tops:
+        keep["repos"][top] = {}
+        said += [f"[{os.path.basename(top)}] {x}" if len(tops) > 1 else x
+                 for x in check(top, todo, last.get("repos", {}).get(top, {}), keep["repos"][top])]
+    w = card(name)
+    if w:
+        keep["seen"] = now
+    elif now - keep["seen"] > GONE:
+        return "gone"
+    did = "quiet"
+    if said:
+        if not w or w.get("status") != "idle":
+            return f"held（{'卡不在' if not w else w.get('status')}）：{'；'.join(said)}"
+        r = dispatch.call("POST", f"/api/windows/{w['key']}/prompt",
+                          {"text": scan.short(f"todo dispatch（{'；'.join(said)}）", 600), "by": "todo-wake"})
+        if not r.get("ok"):
+            return f"NOT sent: {r.get('error')}"
+        did = "sent: " + "；".join(said)
+    with open(state + ".new", "w", encoding="utf-8") as f:
+        json.dump(keep, f, ensure_ascii=False, indent=1)
+    os.replace(state + ".new", state)
+    return did
+
+
+def running(pidfile: str) -> int:
+    try:
+        pid = int(open(pidfile).read().strip())
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return pid if b"wake.py" in f.read() else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("repos", nargs="*", help="the repos the dispatcher scans (default: the current checkout)")
+    ap.add_argument("--card", default="", help="the dispatcher's card, by session name or key "
+                                                "(default: the card holding $CLAUDE_CODE_SESSION_ID)")
+    ap.add_argument("--todo", default="docs/todo.md", help="the ledger, relative to each repo's top")
+    ap.add_argument("--every", type=float, default=120, help="seconds between checks")
+    ap.add_argument("--once", action="store_true", help="one check, then exit")
+    a = ap.parse_args()
+    tops = list(dict.fromkeys(scan.git("-C", r, "rev-parse", "--show-toplevel").strip() for r in a.repos or ["."]))
+    home = os.path.join(tops[0], ".humanize", "dispatch-scan")
+    os.makedirs(home, exist_ok=True)
+    if not os.path.exists(os.path.join(home, ".gitignore")):
+        with open(os.path.join(home, ".gitignore"), "w") as f:
+            f.write("*\n")
+    state, pidfile = os.path.join(home, "wake.json"), os.path.join(home, "wake.pid")
+    if not a.once:
+        if pid := running(pidfile):
+            os.kill(pid, signal.SIGTERM)
+            print(f"replaced pid {pid}", flush=True)
+        with open(pidfile, "w") as f:
+            f.write(str(os.getpid()))
+    while True:
+        try:
+            did = tick(a.card, tops, a.todo, state, time.time())
+        except Exception as e:  # the board not answering, or answering garbage: try again next check
+            did = f"skipped: {e!r}"
+        print(time.strftime("%m-%d %H:%M:%S"), did, flush=True)
+        if a.once or did == "gone":
+            return 0
+        time.sleep(a.every)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
