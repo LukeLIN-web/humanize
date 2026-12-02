@@ -52,6 +52,7 @@ def label(p: dict, names: dict[str, str], age: bool = True) -> str:
 def main() -> None:
     snap = dispatch.call("GET", "/api/windows")
     names = {w["key"]: w.get("name") or w["key"] for w in snap["windows"]}
+    free: dict[str, list[int]] = {}
     for h in snap.get("gpus", []):
         print(f'== {h["host"]}{"  STALE" if h["stale"] else ""}')
         for c in h["cards"]:
@@ -76,6 +77,25 @@ def main() -> None:
             waits[key] = waits.get(key, 0) + 1
         for key, k in waits.items():
             print(f'  WAIT {k} job{"s" if k > 1 else ""} {key}')
+        if not h["stale"]:
+            free[h["host"]] = free_cards(h)
+    # the free cards in one line: what a launch or a dispatch goes by, read at
+    # that moment, never copied from an earlier note of whose cards they are
+    print("FREE (no job, no claim)  " + (" | ".join(
+        f'{host}: {",".join(map(str, idx))}' for host, idx in free.items() if idx) or "none"))
+
+
+# the MPS daemons sit on every card of a box that runs MPS; they are not a job
+MPS = {"nvidia-cuda-mps-control", "nvidia-cuda-mps-server"}
+
+
+def free_cards(h: dict) -> list[int]:
+    """nvidia-smi indices of the cards with no job and no gpu_wait claim.
+    Claims are CUDA ordinals, which skip the cards CUDA can't see."""
+    visible = [c for c in h["cards"] if not any(p["pid"] is None for p in c["procs"] or [])]
+    claimed = {visible[i]["index"] for cl in h["claims"] for i in cl["cuda"] if i < len(visible)}
+    return [c["index"] for c in visible if c["index"] not in claimed and all(
+        os.path.basename((p["cmd"].split(" <- ")[-1].split() or [""])[0]) in MPS for p in c["procs"] or [])]
 
 
 if __name__ == "__main__":
