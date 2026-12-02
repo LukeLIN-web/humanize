@@ -562,6 +562,20 @@ def main() -> int:
         m = call("POST", f"/api/windows/{key}/model", {"model": model})
     except OSError as e:
         model, m = None, {"ok": False, "error": str(e)}
+    if model and not m.get("ok"):
+        # A failed switch can leave the /model menu open (a host whose plan lists no Fable),
+        # and then nothing typed reaches the composer: close the menu, fall back to Opus once.
+        call("POST", f"/api/windows/{key}/keys", {"keys": ["Escape"]})
+        time.sleep(1)
+        if model != "opus":
+            first = m.get("error")
+            m = call("POST", f"/api/windows/{key}/model", {"model": "opus"})
+            if m.get("ok"):
+                warning = "; ".join(filter(None, [warning, f"switch to {model} failed ({first}): runs Opus"]))
+                model = "opus"
+            else:
+                call("POST", f"/api/windows/{key}/keys", {"keys": ["Escape"]})
+                time.sleep(1)
     if not m.get("ok"):
         why = f"switch to {model} failed" if model else "Fable quota not read"
         warning = "; ".join(filter(None, [warning, f"{why} ({m.get('error')}): the card runs its default model"]))
