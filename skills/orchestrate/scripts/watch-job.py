@@ -12,7 +12,9 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
   matches --ignore; the same line of the same file only once; at most PER_FILE per file and
   ROUND_MAX per round;
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
-  (exit 2); --pid only sees processes on this host;
+  (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
+  stops it at once with NO_PID (exit 2), the usual cause being a job on another host (give
+  --alive there);
 - STALL once when the whole job shows no sign of life for --stall seconds; again only after
   something moves. A sign of life is any of: a --log file grew; a path matching --alive
   changed (its mtime; the files are never read; `**` recurses); the --pid processes with
@@ -46,6 +48,7 @@ import glob
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -217,6 +220,11 @@ def main():
         with open(a.state) as f:
             state = json.load(f)
     resumed = bool(state)
+    gone = [p for p in a.pid if not alive(p)]
+    if gone and not resumed:  # a job on another host is a pid this host does not have: say so, not EXITED
+        emit(f"NO_PID: {' '.join(map(str, gone))} not running on {socket.gethostname()} at start; "
+             "--pid sees only this host's processes, so for a job on another host drop --pid and give --alive")
+        sys.exit(2)
     offsets = state.get("offsets", {})
     seen = dict.fromkeys(state.get("seen", []))
     stalled = bool(state.get("stalled"))
