@@ -21,7 +21,7 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
    $T send-keys -t "$S" 'ssh <host>' Enter
    ```
    Never the default socket (inside a tmux-hosted agent a bare `tmux` lands there via `$TMUX`): tools that scan it, such as a session dashboard, open their own windows in your session, and your send-keys then land in another agent's input box.
-   If the task chain works on a GitHub issue, tag this session, and in step 4 the remote tmux layer, so CI can close both once the issue closes: `$T set-option -t "=$S:" @issue <tag>`, in the form the project's rules give (`N` or `<repo>#N`).
+   If the task chain works on a GitHub issue, tag this session, and in step 4 the remote tmux layer, so CI can close both once the issue closes: `$T set-option -t "=$S:" @issue <tag>`, in the form the project's rules give, `<repo>#N` unless they say otherwise: other repos' reapers on the same box also close sessions by `@issue`, and a bare `N` matches their issue N too.
 
 3. **Wait for login** with the shell-command helper (see "Sending"), bounded, never a fixed sleep:
    ```bash

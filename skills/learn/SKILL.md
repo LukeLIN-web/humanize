@@ -18,7 +18,7 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源> --show <行号> 
 ```
 
 来源：
-- **本会话**：session id，即本会话 scratchpad 目录的名字。goal 收尾就用它；事情在你的上下文里，只出头部和两节
+- **本会话**：session id，即环境变量 `$CLAUDE_CODE_SESSION_ID`（scratchpad 目录的名字不是它，digest 认不出）。goal 收尾就用它；事情在你的上下文里，只出头部和两节
   （`--only 'time per role' --only 'sent back'`），候选从上下文和这两节挑。
 - **派单卡**：它的 run 记录 `<checkout>/.humanize/runs/<UTC 时刻>-<卡名>/`（`python3 <todo-dispatch>/scripts/runs.py list` 列出），
   连旁观者会话一起读；`usage`（token，hmz 价目表有的模型才有钱数）在卡的会话结束时才写。
