@@ -46,7 +46,8 @@ class FakeBoard:
         self.get_fails_after_rename = False
         self.fable_used = 0
         self.models: list[tuple[str, str]] = []
-        self.refuse_model = False
+        self.refuse_model: set[str] = set()  # models whose switch the board refuses
+        self.keys: list[tuple[str, list[str]]] = []
         self.session: dict = {}  # what the board knows of a new card's session
         self.platforms: list[str] = []
         self.peers = [{"host": "h2", "online": True}]
@@ -97,8 +98,11 @@ class FakeBoard:
                 if self.path.endswith("/model"):
                     board.models.append((self.path.split("/")[3], body["model"]))
                     return self._reply({"ok": False, "error": "the /model dialog never opened"}
-                                       if board.refuse_model else {"ok": True})
+                                       if body["model"] in board.refuse_model else {"ok": True})
                 key = self.path.split("/")[3]
+                if self.path.endswith("/keys"):
+                    board.keys.append((key, body["keys"]))
+                    return self._reply({"ok": True})
                 if self.path.endswith("/close"):
                     board.closed.append(key)
                     return self._reply({"ok": True})
@@ -162,7 +166,7 @@ class DispatchNames(unittest.TestCase):
         BOARD.get_fails_after_rename = False
         BOARD.fable_used = 0
         BOARD.models.clear()
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         BOARD.add("h1:1", "proj-cc")          # the dispatcher's own card, on another host
         BOARD.add("h2:2", "other-cc")
 
@@ -237,7 +241,7 @@ class DispatchModel(unittest.TestCase):
         BOARD.honor_rename = True
         BOARD.refuse_rename = False
         BOARD.get_fails_after_rename = False
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         BOARD.new_name = "proj-3b"
 
     def test_fable_while_its_weekly_quota_lasts(self):
@@ -253,11 +257,21 @@ class DispatchModel(unittest.TestCase):
 
     def test_failed_switch_warns_and_still_sends_the_prompt(self):
         BOARD.fable_used = 0
-        BOARD.refuse_model = True
+        BOARD.refuse_model = {"fable", "opus"}
         rc, out = run()
         self.assertEqual(rc, 0)
         self.assertIsNone(out["model"])
         self.assertIn("switch to fable failed", out["warning"])
+        self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
+        self.assertEqual(BOARD.keys[-2:], [("h2:999", ["Escape"])] * 2)  # each failed switch closes the menu
+
+    def test_a_host_without_fable_falls_back_to_opus(self):
+        BOARD.fable_used = 0
+        BOARD.refuse_model = {"fable"}
+        rc, out = run()
+        BOARD.refuse_model = set()
+        self.assertEqual((rc, out["model"], BOARD.models[-2:]), (0, "opus", [("h2:999", "fable"), ("h2:999", "opus")]))
+        self.assertIn("runs Opus", out["warning"])
         self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
 
 
@@ -269,7 +283,7 @@ class DispatchRun(unittest.TestCase):
         BOARD.prompts.clear()
         BOARD.new_name = "proj-3b"
         BOARD.fable_used = 0
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         BOARD.models.clear()
         BOARD.platforms.clear()
         BOARD.session = {}
@@ -450,10 +464,17 @@ class DispatchRun(unittest.TestCase):
         self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
 
 
-def reading(week: int | None, fable: int = 0, session: int | None = None, resets: str = "Dec 2, 9pm (UTC)",
+def resets_in(hours: float) -> str:
+    """A `resets` as /api/usage writes it, `hours` from now (to the hour)."""
+    t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
+    return f"{t:%b} {t.day}, {t.hour % 12 or 12}{'am' if t.hour < 12 else 'pm'} (UTC)"
+
+
+def reading(week: int | None, fable: int = 0, session: int | None = None, resets: str | None = None,
             account: str = "") -> dict:
     """One host's /api/usage: weekly use (None: no weekly row), Fable weekly use, the 5-hour window."""
-    limits = ([] if session is None else [{"label": "Current session", "used": session, "resets": "6pm (UTC)"}]) + \
+    resets = resets or resets_in(48)
+    limits =([] if session is None else [{"label": "Current session", "used": session, "resets": "6pm (UTC)"}]) + \
         ([] if week is None else [{"label": "Current week (all models)", "used": week, "resets": resets}]) + \
         [{"label": "Current week (Fable)", "used": fable, "resets": resets}]
     return {"limits": limits, "account": {"email": account}} if account else {"limits": limits}
@@ -468,7 +489,7 @@ class DispatchAuto(unittest.TestCase):
         BOARD.models.clear()
         BOARD.new_name = "proj-3b"
         BOARD.honor_rename = True
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         BOARD.peers = [{"host": h, "online": True} for h in ("a", "b", "c")]
         self.addCleanup(setattr, BOARD, "peers", [{"host": "h2", "online": True}])
         self.addCleanup(BOARD.usage.clear)
@@ -483,12 +504,12 @@ class DispatchAuto(unittest.TestCase):
             rc = dispatch.main()
         return rc, json.loads(out.getvalue()) if out.getvalue() else {}, err.getvalue()
 
-    def test_the_account_using_least_of_its_weekly_quotas_gets_the_card(self):
+    def test_the_account_with_most_weekly_quota_left_per_hour_gets_the_card(self):
         BOARD.usage.update(a=reading(10, fable=90), b=reading(40, fable=40), c=reading(30, fable=70))
         rc, out, err = self.auto()
-        self.assertEqual((rc, out["host"], BOARD.windows["b:999"]["host"]), (0, "b", "b"))
+        self.assertEqual((rc, out["host"], BOARD.windows["a:999"]["host"], out["model"]), (0, "a", "a", "opus"))
         self.assertIn("账号 b：周 40%", err)
-        self.assertRegex(err, r"账号 b：.*；选中")
+        self.assertRegex(err, r"账号 a：.*每小时可用 1\.8[0-9]%.*；选中")
 
     def test_a_full_week_or_a_nearly_full_five_hour_window_is_skipped(self):
         BOARD.usage.update(a=reading(100), b=reading(5, session=85), c=reading(60, fable=60))
@@ -524,14 +545,18 @@ class DispatchAuto(unittest.TestCase):
         self.assertEqual(out["host"], "c")  # no plan read: its window is taken as read
         self.assertRegex(err, r"账号 c：[^\n]*5 小时窗 0%；")
 
-    def test_among_alike_accounts_the_earlier_reset_then_fewer_cards(self):
-        BOARD.usage.update(a=reading(30, resets="Dec 3, 9pm (UTC)"), b=reading(28, resets="Dec 1, 9pm (UTC)"),
-                           c=reading(20, resets="Dec 4, 9pm (UTC)"))
-        self.assertEqual(self.auto()[1]["host"], "b")  # within 10 points of c, and resets first
+    def test_quota_lost_at_a_near_reset_goes_first_fable_or_not(self):
+        BOARD.usage.update(a=reading(65, fable=99, resets=resets_in(20)), b=reading(6, fable=6, resets=resets_in(160)),
+                           c=reading(46, fable=76, resets=resets_in(124)))
+        self.assertEqual(self.auto()[1]["host"], "a")  # 35% gone in 20 hours outweighs 94% over 160
         BOARD.windows.clear()
-        BOARD.usage.update(b=reading(29, resets="Dec 3, 9pm (UTC)"))
+        BOARD.usage.update(a=reading(97, resets=resets_in(10)))
+        self.assertEqual(self.auto()[1]["host"], "b")  # the earliest reset, but nearly used up
+
+    def test_equal_pace_goes_to_the_account_with_fewer_cards(self):
+        BOARD.usage.update(a=reading(30), b=reading(30), c=reading(80))
         BOARD.add("a:1", "x")
-        self.assertEqual(self.auto()[1]["host"], "b")  # a and b alike, same reset; a has a card
+        self.assertEqual(self.auto()[1]["host"], "b")
 
     def test_a_rounds_cards_spread_over_accounts(self):
         BOARD.usage.update(a=reading(10), b=reading(50), c=reading(60))
@@ -550,6 +575,9 @@ class DispatchAuto(unittest.TestCase):
         rc, out, err = self.auto()
         self.assertEqual((out["host"], out["model"]), ("b", "opus"))
         self.assertIn("无周上限", err)
+        BOARD.windows.clear()
+        BOARD.usage.update(b=reading(100))
+        self.assertEqual(self.auto()[1]["host"], "a")  # the only account left
 
     def test_a_host_off_the_shared_disk_is_not_picked_and_no_account_left_opens_nothing(self):
         homes = os.path.join(TMP, "auto-homes")
@@ -630,12 +658,12 @@ class Cards(unittest.TestCase):
 
     def test_model_switches_the_card_and_says_why_it_could_not(self):
         BOARD.models.clear()
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         self.assertEqual((self.cli("model", "proj-w05", "opus")[0], BOARD.models), (0, [("h2:5", "opus")]))
-        BOARD.refuse_model = True
+        BOARD.refuse_model = {"fable", "opus"}
         BOARD.windows["h2:5"].update(status="waiting", waiting_for="AskUserQuestion")
         rc, out = self.cli("model", "proj-w05", "opus")
-        BOARD.refuse_model = False
+        BOARD.refuse_model = set()
         self.assertEqual(rc, 3)
         self.assertIn("the card sits on a dialog (AskUserQuestion)", out)
 
