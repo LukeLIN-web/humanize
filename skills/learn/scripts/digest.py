@@ -5,7 +5,7 @@
     digest.py [SOURCE] --show LINE [--log PATH] [--context K]
 
 SOURCE is one of:
-- a Claude Code session: its id (in a session, the name of its scratchpad directory), looked
+- a Claude Code session: its id (in a session, $CLAUDE_CODE_SESSION_ID; not the scratchpad's name), looked
   up as ~/.claude/projects/*/<id>.jsonl, or the path of that transcript. It is read as a run
   of one session, role `session`: task = the first thing the user typed, workspace = the
   transcript's `cwd`, wall time from its first record to its last.
