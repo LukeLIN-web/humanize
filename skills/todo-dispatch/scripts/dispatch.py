@@ -11,9 +11,10 @@ card's key, session name and host.
 use (all models) is at 100% or whose 5-hour window is at SESSION_FULL% or more is skipped; then
 the accounts whose 5-hour window is under SESSION_BUSY% come first; then the accounts that got no
 new card in the last RECENT seconds come first, so a round's cards
-spread over accounts; then the lowest of weekly and Fable weekly use (the busier of the two),
-and among the accounts within NEAR points of it the one whose week resets first, then the one
-with fewer cards. An account with no weekly row (no weekly cap) comes after the capped ones. The
+spread over accounts; then the account with the most weekly quota (all models) left per hour
+until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
+fewer cards. Fable use does not rank: past FABLE_FULL the card opens on Opus. An account with no
+weekly row (no weekly cap) comes after the capped ones. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
 as each account's own week is what has to be used up before it resets. A
@@ -155,7 +156,6 @@ SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen
                       # Max 5x account at 62% filled the window in 47 minutes and stopped all three
 PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
 RECENT = 15 * 60      # an account that got a card this recently (s) goes after the ones that did not
-NEAR = 10             # weekly use within this many points counts as alike: the earlier reset goes first
 
 
 def call(method: str, path: str, body: dict | None = None):
@@ -294,10 +294,11 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
         week, lim = row(a["limits"], "Current week (all models)"), a["limits"]
         scale = next(filter(None, map(plan_scale, a["hosts"])), None)
         used = (row(lim, "Current session") or {}).get("used", 0)
+        reset = reset_at(week and week.get("resets"), now)
         r = {"hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
              "fable": (row(lim, "Current week (Fable)") or {}).get("used", 0),
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
-             "reset": reset_at(week and week.get("resets"), now),
+             "reset": reset, "pace": (100 - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
              "cards": sum(cards[h] for h in a["hosts"]), "fresh": sum(fresh[h] for h in a["hosts"])}
         r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
@@ -310,13 +311,11 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
             return r["session"] >= SESSION_BUSY, r["fresh"], r["week"] is None
         first = min(map(tier, ok))
         pool = [r for r in ok if tier(r) == first]
-        low = min(max(r["week"] or 0, r["fable"]) for r in pool)
-        best = min((r for r in pool if max(r["week"] or 0, r["fable"]) <= low + NEAR),
-                   key=lambda r: (r["reset"], r["cards"]))
+        best = min(pool, key=lambda r: (-r["pace"], r["cards"]))
     for r in sorted(rows, key=lambda r: r["hosts"]):
         when = (datetime.datetime.fromtimestamp(r["reset"], datetime.timezone.utc).strftime("%m-%d %H:%M UTC 重置")
                 if r["reset"] != math.inf else "重置时刻没读出")
-        week = "无周上限" if r["week"] is None else f"周 {r['week']}%（{when}）"
+        week = "无周上限" if r["week"] is None else f"周 {r['week']}%（{when}，每小时可用 {r['pace']:.2f}%）"
         lines.append(f"账号 {'+'.join(r['hosts'])}：{week}、Fable {r['fable']}%、{r['window']}；"
                      f"卡 {r['cards']} 张，{RECENT // 60} 分钟内新开 {r['fresh']} 张"
                      + (f"；跳过：{r['skip']}" if r["skip"] else "；选中" if r is best else ""))
