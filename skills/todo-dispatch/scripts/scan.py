@@ -245,7 +245,9 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
 
     def timeline(w: dict) -> tuple[dict, list]:
         try:
-            return w, dispatch.call("GET", f"/api/windows/{w['key']}/timeline")["events"]
+            # A card that vanished between the snapshot and this call answers
+            # with an error body that has no "events": treat it like no timeline.
+            return w, dispatch.call("GET", f"/api/windows/{w['key']}/timeline").get("events", [])
         except OSError:
             return w, []
 
