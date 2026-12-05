@@ -8,7 +8,8 @@ the board's own label spawns locally, a peer label spawns on that peer. Prints t
 card's key, session name and host.
 
 <host> `auto` picks the host by the Claude account's usage (pick_host): an account whose weekly
-use (all models) is at 100% or whose 5-hour window is at SESSION_FULL% or more is skipped; then
+use (all models) is at WEEK_FULL% or more or whose 5-hour window is at SESSION_FULL% or more is
+skipped; then
 the accounts whose 5-hour window is under SESSION_BUSY% come first; then the accounts that got no
 new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
@@ -152,6 +153,10 @@ GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
+WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
+                      # Ranking by quota left per hour until the reset put 2% left an hour before the reset
+                      # first; two cards opened there at 98% and every card on the account stopped within
+                      # the hour (user 2026-12-05「为啥还在<host> 发」)
 SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen 2026-11-30, a third card on a
                       # Max 5x account at 62% filled the window in 47 minutes and stopped all three
 PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
@@ -302,7 +307,7 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
              "cards": sum(cards[h] for h in a["hosts"]), "fresh": sum(fresh[h] for h in a["hosts"])}
         r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
-        r["skip"] = ("周额度满" if (r["week"] or 0) >= 100 else r["window"] if r["session"] >= SESSION_FULL else None)
+        r["skip"] = (f"周额度到 {WEEK_FULL}%" if (r["week"] or 0) >= WEEK_FULL else r["window"] if r["session"] >= SESSION_FULL else None)
         rows.append(r)
     ok = [r for r in rows if not r["skip"]]
     best = None
