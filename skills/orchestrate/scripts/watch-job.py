@@ -42,6 +42,10 @@ under the lines that wake, none under the dropped ones; lines a healthy job prin
 itself over what the --log files already hold and, if any line there would wake, prints a
 short CHECK block (those kinds and the dropped ones), so an unchecked filter shows up when the
 watch is armed rather than one wake-up at a time.
+
+A `.log` file that matches --alive but no --log glob is a log nobody reads for failures (a
+per-worker or evaluator log the launcher writes next to its products): the first round that
+sees one prints NOT IN --log once per --state, and --check lists them.
 """
 import argparse
 import glob
@@ -165,6 +169,12 @@ def kind_lines(ranked, limit):
     return out
 
 
+def unread_logs(a):
+    """`.log` files under --alive that no --log glob reads."""
+    read = {p for g in a.log for p in files_of(g)}
+    return sorted({p for g in a.alive for p in glob.glob(g, recursive=True) if p.endswith(".log")} - read)
+
+
 def check(a, pattern, ignore):
     wake, dropped, globs_empty, n_files, n_lines = survey(a, pattern, ignore)
     print(f"CHECK: {n_files} files, {n_lines} lines, {len(wake)} kinds of line would wake you")
@@ -174,6 +184,9 @@ def check(a, pattern, ignore):
         print("\n".join(kind_lines(dropped, 20)))
     for g in globs_empty:
         print(f"NO FILES: {g}")
+    unread = unread_logs(a)
+    if unread:
+        print(f"NOT IN --log: {len(unread)} .log files under --alive, e.g. " + ", ".join(unread[:3]))
 
 
 def check_on_arm(a, pattern, ignore):
@@ -228,6 +241,7 @@ def main():
     offsets = state.get("offsets", {})
     seen = dict.fromkeys(state.get("seen", []))
     stalled = bool(state.get("stalled"))
+    unread_told = bool(state.get("unread_told"))
     start = time.time()
     cpu_at, cpu_used = state.get("cpu") or (start, None)
     cpu_moved = state.get("cpu_moved", start)   # a new watch gives the processes --stall seconds
@@ -270,6 +284,11 @@ def main():
                     held_files.add(path)
         if held:
             emit(f"(+{held} more lines in {len(held_files)} files)")
+        unread = [] if unread_told else unread_logs(a)
+        if unread:
+            emit(f"NOT IN --log: {len(unread)} .log files under --alive are not read for failures, e.g. "
+                 + ", ".join(unread[:3]) + "; add a --log glob for them, --check, and re-arm with the same --state")
+            unread_told = True
         now = time.time()
         signs = {"log": newest_mtime(p for g in a.log for p in files_of(g)),
                  "alive": newest_mtime(p for g in a.alive for p in glob.glob(g, recursive=True))}
@@ -294,7 +313,7 @@ def main():
             tmp = a.state + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": ["job"] * stalled,
-                           "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved}, f)
+                           "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved, "unread_told": unread_told}, f)
             os.replace(tmp, a.state)
         if a.done and subprocess.run(["bash", "-c", a.done], capture_output=True).returncode == 0:
             emit(f"DONE: {a.done}")
