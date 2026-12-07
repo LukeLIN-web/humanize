@@ -30,7 +30,15 @@ git, gh and the board are only read. What it compares with the last round:
   they stay out of the report;
 - (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
   lead's own included, at 95%: once it hits the limit it cannot switch);
-- (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule);
+- (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule). Whose a
+  GPU process, claim or gpu_wait is: the card of the session that started it, else, for one started
+  over ssh (it carries no session), every card whose tool calls name its working directory;
+- (a dispatcher) what the card's own turns show (see `turns`), each once per stretch: a card whose
+  replies ask the person to choose, with no answer in between, three in a row (a reply that carries
+  【等 user 定】 once, when the board shows the card working because a watch is armed); a card woken
+  only by watches that ran out and the like, three times or more, for 2 hours and again at 5 hours
+  (空等), with no GPU process, claim or queued gpu_wait of its own (one that has them is running a
+  job or queued, which the line above covers);
 - (the lead) per GPU host: free cards, gpu_wait claims (one per holder, its cards as spans) and the
   queue; any gpu_wait queued
   an hour on one host while another host has idle cards, once until it stops being so (a launcher
@@ -66,6 +74,28 @@ LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)
 CLOCK = re.compile(r"(?:(\d{1,2})-(\d{1,2}) )?\b([01]?\d|2[0-3]):([0-5]\d)\b(?![^，。；\n]*已)")
 STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (the 5-hour rule)
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
+IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
+AGAIN = 3  # replies in a row (or wakes in a row) before an unmarked ask (or 空等) counts as repeated
+ASK_MARK = "【等 user 定】"
+# A sentence that asks the person to choose. Words like 你选 also report a choice already made
+# (你选了、照你选的), so those forms are left out, and NOT_ASKING drops a sentence that says nothing is
+# asked; a report may still ask in passing, which is why an unmarked ask counts only AGAIN in a row.
+ASKING = re.compile(
+    r"your call|up to you|(?:choice|decision) (?:is|stays) (?:still )?(?:yours|open|with you)|still with you"
+    r"|choice for you|(?:waiting (?:on|for)|need) your (?:call|decision)|(?:do|would) you (?:want|like|prefer)"
+    r"|should I\b|want me to|tell me (?:to|whether|which|if)|let me know (?:whether|which|if)"
+    r"|(?<![照按依])你(?:来)?(?:定|选|决定)(?![了的过])|由 ?(?:你|user) ?(?:来)?(?:定|选|拍板|决定)"
+    r"|等 ?(?:你|user) ?(?:定|选|拍板|回|答|决定)|请 ?(?:你|user) ?(?:定|选|拍板)|(?:要|请|等)你拍板|要不要[^。\n]*[？?]",
+    re.I)
+NOT_ASKING = re.compile(r"没有[^。\n]{0,8}(?:你|user)|不用你|无需你|不必你|不需要(?:你)?拍板|nothing[^.\n]{0,20}for you"
+                        r"|no (?:decision|choice|question)", re.I)
+SENTENCE = re.compile(r"[^。！？!?\n]+?(?:[。！？!?]|\.(?=\s|$)|$)", re.M)
+# A background task's notice that brings nothing new: a watch that ran out or saw no sign of life,
+# or orchestrate's watch-job.py reporting on its own (re)arming. A finished task or a watched line
+# is news, and so is 「Goal check-in: background work still running」 (work of the card's own runs).
+NOTHING_NEW = re.compile(r"EXPIRED|expired after|no events delivered|STALL|no sign of life|CHECK on first arm"
+                         r"|NOT IN --log")
+SESSION_SAID = re.compile(r"Another Claude session sent a message")
 
 
 def git(*args: str, check: bool = True) -> str:
@@ -274,10 +304,11 @@ def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, ou
     return f"派单员 {len(there)}/{len(want)} 张"
 
 
-def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None) -> None:
+def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None) -> dict:
     """What reached each card's timeline since the last round. For a card of `outs` (key -> the
     lines it goes to): hitting a usage limit, Stop hook loops and what a person typed; with `outs`
-    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take."""
+    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take.
+    Returns the timelines of the cards of `outs`, key -> events, oldest first."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
 
     def timeline(w: dict) -> tuple[dict, list]:
@@ -306,6 +337,137 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
         if typed:
             mine.append(f"卡 {name} 收到 user 输入 {len(typed)} 条，最近一条（{typed[-1]['ts'][11:16]} UTC）："
                         f"「{short(typed[-1]['text'], 80)}」")
+    return {w["key"]: sorted(events, key=lambda e: e.get("ts") or "") for w, events in lines if outs}
+
+
+def started_by(e: dict) -> str | None:
+    """What a timeline line that starts a turn says about the turn: 'input' (a person typed it, or
+    another session sent it), 'idle' (nothing new: NOTHING_NEW, or a timer's prompt) or 'news' (a
+    finished task, a watched line); None for a line that starts nothing (a compaction's summary, a
+    skill's body, a system reminder)."""
+    text = (e.get("text") or "").lstrip()
+    if text.startswith("Stop hook"):
+        return "idle"
+    if SESSION_SAID.match(text) or not (e.get("extra") or {}).get("meta") and not text.startswith("<task-notification"):
+        return "input"
+    if text.startswith(("This session is being continued", "<system-reminder>", "Base directory for this skill",
+                        "(Re-invocation")):
+        return None
+    if text.startswith(("后台任务", "<task-notification", "Goal check-in: background")):
+        return "idle" if NOTHING_NEW.search(text) else "news"
+    return "idle"
+
+
+def turns(events: list[dict]) -> list[dict]:
+    """A card's turns, oldest first: when each started, by what (`started_by`; 'input' when anyone
+    typed into it mid-turn too) and the last thing it said."""
+    out: list[dict] = []
+    prev = ""
+    for e in events:
+        kind = e.get("kind")
+        if kind == "user_text" and (by := started_by(e)):
+            if not out or prev == "assistant_text":
+                out.append({"ts": e.get("ts") or "", "by": by, "said": ""})
+            elif by == "input":
+                out[-1]["by"] = "input"
+            prev = kind
+        elif kind == "assistant_text" and out and (e.get("text") or "").strip():
+            out[-1]["said"] = e["text"]
+            prev = kind
+        elif kind in ("tool_use", "tool_result"):
+            prev = kind
+    return out
+
+
+def asked(text: str) -> tuple[str, bool]:
+    """What `text` asks the person, and whether it says so with ASK_MARK: its line that starts with
+    the mark (as the board reads it; the line above, when the mark stands alone), else its first
+    sentence that asks (ASKING); ("", False) when none."""
+    above = ""
+    for line in text.splitlines():
+        line = line.strip().lstrip("*#>- ").strip()
+        if line.startswith(ASK_MARK):
+            return line[len(ASK_MARK):].strip(" ：:*") or above or ASK_MARK, True
+        above = line or above
+    return next((s.strip() for s in SENTENCE.findall(text) if ASKING.search(s) and not NOT_ASKING.search(s)), ""), False
+
+
+def epoch(ts: str) -> float:
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+
+
+def gpu_owners(snap: dict, events: dict[str, list]):
+    """Which of the cards of `events` (key -> timeline) a GPU process, claim or gpu_wait is for: the
+    board's answer (the card of the session that started it), else, for one started over ssh, which
+    carries no session, every card whose tool calls named its working directory by the time it
+    started (a launch comes before what it starts; a card looking into someone else's job names it
+    after). A directory less than four deep (a home, /tmp) or a card's own checkout names no one."""
+    checkouts = {os.path.realpath(w.get("cwd") or "/") for w in snap["windows"]}
+    calls = {k: [(epoch(e["ts"]), json.dumps(e.get("extra") or {}, ensure_ascii=False) + (e.get("text") or ""))
+                 for e in evs if e.get("kind") == "tool_use"] for k, evs in events.items()}
+    first: dict[str, dict[str, float]] = {}  # cwd -> card -> when its tool calls first named it
+
+    def owners(p: dict) -> set[str]:
+        if p.get("card"):
+            return {p["card"]} & calls.keys()
+        cwd = (p.get("cwd") or "").rstrip("/")
+        if cwd.count("/") < 4 or cwd in checkouts:
+            return set()
+        if cwd not in first:
+            named = re.compile(re.escape(cwd) + r"(?![\w.-])")
+            first[cwd] = {k: t for k, cs in calls.items()
+                          if (t := next((t for t, text in cs if named.search(text)), None)) is not None}
+        return {k for k, t in first[cwd].items() if t <= (p.get("started_at") or float("inf")) + 60}
+    return owners
+
+
+def scan_turns(snap: dict, cards: dict, events: dict, owners, last: dict, out: list[str], keep: dict,
+               now: float, again: bool) -> None:
+    """Per card of the repo, what its turns show, each once per stretch: replies that ask the person
+    with no answer since (AGAIN in a row, or one with ASK_MARK the board hides behind an armed
+    watch); turns woken with nothing new, AGAIN or more in a row, IDLE and then STILL long, on a card
+    with no GPU process, claim or gpu_wait of its own (空等). `again` (the day's first round) lists
+    a card still asking again."""
+    gpu = {k for h in snap.get("gpus", []) for p in [*(p for c in h["cards"] for p in c["procs"]),
+                                                     *h["claims"], *h["waiting"]] for k in owners(p)}
+    prev = last.get("turns", {})
+    keep["turns"] = state = {}
+    for key, evs in events.items():
+        card, p, s = cards[key], prev.get(key, {}), {}
+        ts = turns(evs)
+        k = next((i for i in range(len(ts) - 1, -1, -1) if ts[i]["by"] == "input"), 0)
+        asks = []
+        for t in reversed(ts[k:]):
+            q = asked(t["said"])
+            if not q[0]:
+                break
+            asks.append(q)
+        if asks and not card["class"].startswith(("在问", "等对话框")) and (asks[0][1] or len(asks) >= AGAIN):
+            # once per stretch with no answer, and per question when it carries the mark
+            s["ask"] = ts[k]["ts"] + ("|" + digest(asks[0][0]) if asks[0][1] else "")
+            why = ("带【等 user 定】，挂着监视器、board 显示在跑" if asks[0][1]
+                   else f"没带【等 user 定】，连着 {len(asks)} 次回话都在问、没人答")
+            line = f"卡 {card['name']} 在问 user（{why}）：「{short(asks[0][0], 110)}」"
+            if p.get("ask") != s["ask"]:
+                out.append(line)
+            elif again:
+                out.append(line + "（以前列过、还没答，今天重列一次）")
+            else:
+                keep["old_asks"] = keep.get("old_asks", 0) + 1
+        j = len(ts)
+        while j and ts[j - 1]["by"] == "idle":
+            j -= 1
+        run = ts[j:]
+        if len(run) >= AGAIN and key not in gpu and (hours := now - epoch(run[0]["ts"])) >= IDLE:
+            s["idle"] = [run[0]["ts"], STILL if hours >= STILL else IDLE]
+            if s["idle"][1] > (p["idle"][1] if p.get("idle", [""])[0] == s["idle"][0] else 0):
+                said = next((t["said"] for t in reversed(run) if t["said"]), "")
+                what = (f"{card['name']}（{card['host']}）{hours / 3600:.1f} 小时里只被到期的监视器、定时器这类叫醒 "
+                        f"{len(run)} 次，没人输入，名下没有在跑、在排的 GPU 作业；最近一句：「{short(said, 80)}」")
+                out.append(f"卡 空等 5 小时：{what}：在等卡（排队或机器不应答）就照 5 小时那条收尾" if s["idle"][1] == STILL
+                           else f"卡 空等：{what}：读它在等什么（第 7 步「空等」）")
+        if s:
+            state[key] = s
 
 
 def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
@@ -392,13 +554,14 @@ def scan_asks(plan: str, last: dict, out: list[str], keep: dict, again: bool) ->
             keep["old_asks"] = keep.get("old_asks", 0) + 1
 
 
-def scan_queued(snap: dict, ours: dict[str, str], last: dict, out: list[str], now: float) -> None:
-    """A card of the repo (`ours`: key -> name) whose gpu_wait has been queued 5 hours, once."""
+def scan_queued(snap: dict, ours: dict[str, str], owners, last: dict, out: list[str], now: float) -> None:
+    """A card of the repo (`ours`: key -> name) whose gpu_wait (whose: `gpu_owners`) has been
+    queued 5 hours, once."""
     queued: dict[str, list[tuple[float, str]]] = {}
     for h in snap.get("gpus", []):
-        for x in h["waiting"]:
-            if x.get("card") in ours and x.get("started_at"):
-                queued.setdefault(x["card"], []).append((x["started_at"], h["host"]))
+        for x in (x for x in h["waiting"] if x.get("started_at")):
+            for key in owners(x) & ours.keys():
+                queued.setdefault(key, []).append((x["started_at"], h["host"]))
     for key, xs in queued.items():
         t0 = min(t for t, _ in xs)
         if now - t0 >= STILL > last.get("now", 0) - t0:
@@ -530,8 +693,10 @@ def main() -> int:
         down = scan_hosts(snap, last, [], keep)  # only to tell a card gone from its host not answering
         cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
         summary.append(f"本仓 {len(cards)} 张卡")
-        scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
-        scan_queued(snap, {k: c["name"] for k, c in cards.items()}, last, out, now)
+        events = scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
+        owners = gpu_owners(snap, events)
+        scan_queued(snap, {k: c["name"] for k, c in cards.items()}, owners, last, out, now)
+        scan_turns(snap, cards, events, owners, last, out, keep, now, again)
     tail = "，".join(filter(None, summary)) + (f"（{'；'.join(notes)}）" if notes else "")
     if out:
         print(f"要处理 {len(out)} 项：")

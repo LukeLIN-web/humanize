@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -47,6 +48,46 @@ LEDGER = """# todo
 
 def git(cwd: str, *args: str) -> str:
     return subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True).stdout
+
+
+def at(t: float, kind: str, text: str, **extra) -> dict:
+    """A timeline line at epoch `t`."""
+    return {"ts": dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "kind": kind,
+            "text": text, "extra": extra}
+
+
+def timeline(t0: float, steps: list[tuple[int, str, str]]) -> list[dict]:
+    """A card's timeline from (minute after t0, what woke it, what it said): a background task's
+    notice (后台任务…) is the harness's, anything else a message from the dispatcher."""
+    return [e for m, woke, said in steps for e in (
+        at(t0 + m * 60, "user_text", woke, **({"meta": True} if woke.startswith("后台任务") else {"by": "dispatcher"})),
+        at(t0 + m * 60 + 30, "assistant_text", said))]
+
+
+# The regression case: a card waiting on a host whose card check hangs, which the scan missed for
+# twenty-odd rounds. It answers the dispatcher, then is woken only by watches that run out, every
+# half hour, for nine hours, and asks the person to choose again and again without 【等 user 定】;
+# the board shows it working all along, since a watch is always armed.
+RAN_OUT = ('后台任务 failed：Monitor "training on <host>: waiting for a card, then the chain" script failed (exit 1) — '
+           'EXPIRED after 29 min (+1 log lines, last sign of life 27 min ago)')
+NO_EVENTS = ('后台任务：Monitor event: "<host>: card check resumes" — [Monitor expired after 30m with no events '
+             'delivered. Re-arm it if you still need the watch]')
+STUCK = ([(0, "我是 proj-dispatcher。另一台机空着三张卡，你在 <host> 等卡已经几小时：能不能换过去训？",
+           "不能：那类卡上反向跑不起来。不放开的话我就一直等。")]
+         + [(m, RAN_OUT, "Training is still waiting for a card on <host>. Whether to allow one of cards 1, 3, 4 or 6 "
+                         "is still up to the dispatcher. I've restarted the watch.") for m in range(10, 340, 29)]
+         + [(361, '后台任务：Monitor event: "<host>: wake when the card check resumes" — CHECK on first arm (3 files, '
+                  '442 lines already in --log; shown once per --state)', "Nothing new: the card check is still stuck."),
+            (364, '后台任务：Monitor event: "<host>: wake when the card check resumes" — STALL: no sign of life for 31 min',
+             "No job can start a GPU process on <host> until its GPU-sharing service recovers.")]
+         + [(m, NO_EVENTS, said) for m, said in (
+             (420, "<host> is still stuck. I've set the watch again."),
+             (450, "If you want the dispatcher to find a card on another machine, say so."),
+             (480, "It's still with you whether to wait for <host> to recover or have the dispatcher find a card "
+                   "on another machine."),
+             (510, "I'm waiting until you choose, or you tell me to have the dispatcher find a card on another machine."),
+             (540, "There's still a choice for you: wait for <host> to recover, or have the dispatcher find a card "
+                   "on another machine."))])
 
 
 class Board:
@@ -328,6 +369,89 @@ class Scan(unittest.TestCase):
         self.assertIn("GPU 排队 5 小时：proj-w01（g、h，排了 5.0 小时）：照 5 小时那条收尾", out)
         self.assertNotIn("other-x", out)
         self.assertQuiet(self.scan())
+
+    def rounds(self, t0: float, events: list[dict], minutes, name: str = "proj-w80") -> list[tuple[int, str]]:
+        """Scan rounds at these minutes after t0, card h:1's timeline so far each time: the
+        lines about `name`, by minute."""
+        seen = []
+        for m in minutes:
+            now = t0 + m * 60
+            self.board.events["h:1"] = [e for e in events if scan.epoch(e["ts"]) <= now]
+            with mock.patch.object(scan, "time", types.SimpleNamespace(time=lambda: now)):
+                out = self.scan()
+            seen += [(m, x[2:]) for x in out.splitlines() if name in x]
+        return seen
+
+    def test_a_card_waiting_on_a_stuck_host_is_listed(self):
+        t0 = time.time() - 12 * 3600
+        self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w80", "triage": "working"}]
+        seen = self.rounds(t0, timeline(t0, STUCK), range(0, 601, 30))
+        self.assertEqual([m for m, _ in seen], [150, 330, 570], seen)
+        self.assertRegex(seen[0][1], r"^卡 空等：proj-w80（h）2\.3 小时里只被到期的监视器、定时器这类叫醒 5 次，没人输入，"
+                                     r"名下没有在跑、在排的 GPU 作业；最近一句：「Training is still waiting.*：读它在等什么")
+        self.assertRegex(seen[1][1], r"^卡 空等 5 小时：proj-w80（h）5\.3 小时里.* 12 次.*：在等卡（排队或机器不应答）"
+                                     r"就照 5 小时那条收尾$")
+        self.assertTrue(seen[2][1].startswith("卡 proj-w80 在问 user（没带【等 user 定】，连着 3 次回话都在问、没人答）："
+                                              "「There's still a choice for you: wait for <host> to recover"), seen)
+        self.edit_state(date="2000-01-01")
+        seen = self.rounds(t0, timeline(t0, STUCK), [600])
+        self.assertEqual(len(seen), 1)  # the next day: still asking, listed again; still idle, not
+        self.assertTrue(seen[0][1].endswith("（以前列过、还没答，今天重列一次）"), seen)
+        steps = STUCK + [(570, "好，等它恢复。", "OK, I'll keep waiting for <host>.")]
+        self.assertEqual(self.rounds(t0, timeline(t0, steps), [600, 630, 660, 690]), [])  # answered
+
+    def test_a_card_with_a_job_of_its_own_is_not_idle(self):
+        t0 = time.time() - 12 * 3600
+        self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w80", "triage": "working"}]
+        run = "/w/runs/proj/job-a"
+        events = timeline(t0, STUCK) + [at(t0 + 5, "tool_use", "", command=f"cd {self.repo} && ssh g 'cd {run}/ && "
+                                                                       f"setsid ./go.sh > /tmp/go.log'"),
+                                         at(t0 + 7, "tool_use", "", command="ssh g 'ls /w/runs/other/job-b'")]
+        proc = {"card": "h:1", "cwd": "/w/runs/proj/elsewhere", "started_at": t0 + 60}
+        host = {"host": "g", "stale": False, "cards": [{"index": 0, "procs": [proc]}], "claims": [], "waiting": []}
+        self.board.gpus = [host]
+        idle = [0, 150, 330]  # the rounds that list a card with nothing of its own
+        self.assertEqual(self.rounds(t0, events, idle), [])  # its own process, by the board's session
+        proc.update(card="", cwd=run)
+        self.assertEqual(self.rounds(t0, events, idle), [])  # started over ssh: its tool calls name the directory
+        # a prefix of it; too shallow; a card's checkout; someone else's job, named after it started
+        for cwd, start in (("/w/runs/proj/job", t0 + 60), ("/tmp", t0 + 60), (self.repo, t0 + 60),
+                           ("/w/runs/other/job-b", t0 - 3600)):
+            proc.update(cwd=cwd, started_at=start)
+            self.edit_state(turns={})
+            self.assertEqual(len(self.rounds(t0, events, [150])), 1, cwd)
+        host["cards"][0]["procs"] = []
+        host["waiting"] = [{"card": "", "cwd": run, "cmd": "gpu_wait --num-gpus 1 -- x", "started_at": t0 + 600}]
+        self.edit_state(turns={}, now=t0)
+        seen = self.rounds(t0, events, [150, 330, 570])
+        self.assertEqual([x for _, x in seen if "空等" in x], [])  # queued: the 5-hour rule's line instead
+        self.assertEqual([(m, x[:33]) for m, x in seen if "排队" in x], [(330, "GPU 排队 5 小时：proj-w80（g，排了 5.3 小时）")])
+
+    def test_a_card_whose_watch_brings_news_is_not_idle(self):
+        t0 = time.time() - 8 * 3600
+        steps = [(0, "我是 proj-dispatcher。派你跑整场评测。", "Launched; a watch is on it.")]
+        for m in range(30, 420, 30):
+            steps.append((m, RAN_OUT, "No faults in the last half hour; the watch is back on.") if m % 90 else
+                         (m, '后台任务：Monitor event: "full run: finished tasks" — done: task_3 0 1', "Task 3 finished."))
+        self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w80", "triage": "working"}]
+        self.assertEqual(self.rounds(t0, timeline(t0, steps), range(0, 450, 30)), [])
+
+    def test_asking_cards_the_board_does_not_show(self):
+        t0 = time.time() - 8 * 3600
+        card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w80", "triage": "working"}
+        self.board.windows = [card]
+        made = [(0, "我是 proj-dispatcher。照 user 选的 A 做。", "你选了 A，已写进 todo。")] + [
+            (m, NO_EVENTS, "照你选的 A 在跑；你选了 A，不用你再定，没有要你定的事。") for m in (30, 45, 60, 75)]
+        self.assertEqual(self.rounds(t0, timeline(t0, made), [80]), [])  # a choice made is not a question
+        marked = made + [(90, NO_EVENTS, "停在第 2 步。\n\n【等 user 定】换 A 还是 B？"),
+                         (100, NO_EVENTS, "还在等。\n\n【等 user 定】换 A 还是 B？")]
+        seen = self.rounds(t0, timeline(t0, marked), [95, 105])
+        self.assertEqual(seen, [(95, "卡 proj-w80 在问 user（带【等 user 定】，挂着监视器、board 显示在跑）：「换 A 还是 B？」")])
+        alone = marked + [(110, NO_EVENTS, "要换成 C 吗\n【等 user 定】")]
+        self.assertTrue(self.rounds(t0, timeline(t0, alone), [115])[0][1].endswith("：「要换成 C 吗」"))  # a new question
+        card.update(status="idle", triage="completed", triage_reason="在问：要换成 C 吗")
+        seen = self.rounds(t0, timeline(t0, alone), [120])
+        self.assertEqual(seen, [(120, "卡 proj-w80：在问：要换成 C 吗")])  # the board shows it: scan_cards' line
 
     def test_the_lead_watches_each_repos_dispatcher(self):
         side = os.path.join(self.root, "side")
