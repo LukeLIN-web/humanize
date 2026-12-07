@@ -36,17 +36,17 @@ mkdir -p "$STATE_DIR" "$TEST_DIR/tmux"
 # hook EVENT [JQ-ARGS…] — run the hook on a payload for EVENT; extra fields come
 # from jq --arg pairs named prompt / notification_type. Prints what it would do.
 # REVIEW_HOSTS, when set (even empty), stands in for GOAL_MONITOR_CODEX_REVIEW_HOSTS;
-# FLEET, when set, for HUMANIZE_FLEET_CONFIG. Unset, neither reaches the hook.
+# FLEET, when set, for HUMANIZE_FLEET_CONFIG. Unset, the hook reads no fleet config.
 hook() {
   local event="$1"; shift
   jq -n --arg ev "$event" --arg sid "$SID" --arg tp "$TRANSCRIPT" --arg cwd "$TEST_DIR" "$@" \
     '{hook_event_name: $ev, session_id: $sid, transcript_path: $tp, cwd: $cwd}
      + ($ARGS.named | del(.ev, .sid, .tp, .cwd))' \
   | env -u TMUX -u TMUX_PANE -u CLAUDE_GOAL_MONITOR \
-      -u GOAL_MONITOR_CODEX_REVIEW_HOSTS -u HUMANIZE_FLEET_CONFIG \
+      -u GOAL_MONITOR_CODEX_REVIEW_HOSTS \
       TMPDIR="$TEST_DIR" TMUX_TMPDIR="$TEST_DIR/tmux" GOAL_MONITOR_DRYRUN=1 \
       ${REVIEW_HOSTS+"GOAL_MONITOR_CODEX_REVIEW_HOSTS=$REVIEW_HOSTS"} \
-      ${FLEET+"HUMANIZE_FLEET_CONFIG=$FLEET"} \
+      HUMANIZE_FLEET_CONFIG="${FLEET-$TEST_DIR/no-fleet.yaml}" \
       GOAL_MONITOR_CLAUDE_BIN=/bin/true GOAL_MONITOR_CODEX_BIN=/bin/true \
       "$HOOK" 2>&1
 }
@@ -247,7 +247,7 @@ TMX=(tmux -S "$SOCK" -f /dev/null)
 live() {
   jq -n --arg sid "$1" --arg cwd "$TEST_DIR" \
     '{hook_event_name: "UserPromptSubmit", session_id: $sid, cwd: $cwd, prompt: "goal x"}' \
-  | env -u CLAUDE_GOAL_MONITOR -u HUMANIZE_FLEET_CONFIG TMUX="$SOCK,0,0" TMUX_PANE="$TPANE" \
+  | env -u CLAUDE_GOAL_MONITOR HUMANIZE_FLEET_CONFIG="$TEST_DIR/no-fleet.yaml" TMUX="$SOCK,0,0" TMUX_PANE="$TPANE" \
       TMPDIR="$TEST_DIR" GOAL_MONITOR_CODEX_BIN="$FAKE/codex" GOAL_MONITOR_CADENCE=2s \
       GOAL_MONITOR_CODEX_HOSTS="$2" ${TICKS+"GOAL_MONITOR_SESSION_TICKS=$TICKS"} \
       PATH="$FAKE:$PATH" "$HOOK" >/dev/null 2>&1

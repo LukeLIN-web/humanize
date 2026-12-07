@@ -64,7 +64,7 @@ user 也会在两轮之间直接点卡，例如「某台你释放两个卡给同
 
 ### 1. 读占卡
 
-`python3 <本 skill>/scripts/board_gpus.py` 把它印成一台一段。只看几台就把主机名（或名字里的一段）写在后面；只要 `CLAIM`、`WAIT`、`FREE` 行加 `--brief`，不自己接 `grep`、`sed`。它从当前仓库顶层的 `.humanize/fleet.yaml`（或 `$HUMANIZE_FLEET_CONFIG`）读 board 和各台主机（没读到时报错里写着怎么办）：
+`python3 <本 skill>/scripts/board_gpus.py` 把它印成一台一段。只看几台就把主机名（或名字里的一段）写在后面；只要 `CLAIM`、`WAIT`、`FREE` 行加 `--brief`，不自己接 `grep`、`sed`。它从 fleet 配置（`~/.humanize/fleet.yaml`，或 `$HUMANIZE_FLEET_CONFIG`）读 board 和各台主机（没读到时报错里写着怎么办）：
 
 - 每张卡上的进程：有 board 卡名的是那张卡片的会话起的（进程带 `CLAUDE_CODE_SESSION_ID`）；没有的是从 cwd、命令里认出的项目目录。另有命令、起了多久，`ssh<主机>` 是起它的 shell 从哪台 ssh 进来（反查不到名字的留 IP，多半是集群外的人）。
 - `CLAIM` 行：gpu_wait 占着哪几张卡（CUDA 序号；一张卡占了 k 个 slot 就重复 k 次）。卡上没进程但还有 CLAIM，就是批尾空占。盒上有 CUDA 看不到的卡（表里显示 `(another container)`、利用率 `-`）时，CUDA 序号和上面的 nvidia-smi 序号错位：例如 smi 3 是别的容器的卡，gpu_wait 的 CUDA 3–6 就是 smi 4–7。

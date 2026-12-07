@@ -2,8 +2,8 @@
 
     python3 weekly.py <cwd> [--dry-run]
 
-<cwd> is the checkout the card opens in. Its .humanize/fleet.yaml (or $HUMANIZE_FLEET_CONFIG)
-wires the board, as for todo-dispatch.
+<cwd> is the checkout the card opens in. The fleet config (~/.humanize/fleet.yaml, or
+$HUMANIZE_FLEET_CONFIG) wires the board, as for todo-dispatch.
 
 Choosing the host:
 - Candidates are the online `dispatch.card_hosts` whose home under `dispatch.homes` this machine

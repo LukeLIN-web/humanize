@@ -4,7 +4,7 @@ has to act on. When nothing did, it prints one line starting 「无变化」 and
     python3 scan.py [<repo>] [--todo docs/todo.md] [--state <file>]     # a repo's dispatcher
     python3 scan.py --lead [<repo> ...] [--state <file>]                # the lead
 
-The fleet config read is $HUMANIZE_FLEET_CONFIG, else the checkout's .humanize/fleet.yaml. A repo's
+The fleet config read is $HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml. A repo's
 dispatcher scans its repo (default: the current checkout): the ledger, git, CI, the repo's cards and
 their GPU queue. The lead scans the board-wide part: board hosts, Fable, GPUs, the GPU plan, and
 each repo's dispatcher card (`<repo dir>-dispatcher`; repos default to `dispatch.repos` of the

@@ -102,11 +102,8 @@ import runs
 
 def fleet() -> dict:
     """This fleet's wiring (hosts, paths, accounts), kept out of this public repo:
-    $HUMANIZE_FLEET_CONFIG, else .humanize/fleet.yaml at the top of the current checkout."""
-    path = os.environ.get("HUMANIZE_FLEET_CONFIG")
-    if not path:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-        path = os.path.join(top or ".", ".humanize", "fleet.yaml")
+    one file for the whole fleet, $HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml."""
+    path = os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
     try:
         with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
@@ -125,8 +122,8 @@ def board_config() -> tuple[str, str]:
     board = FLEET.get("board", {})
     root = os.environ.get("CLAUDE_BOARD_DIR") or board.get("dir")
     if not root:
-        sys.exit("no board checkout: no fleet config with board.dir was read (this checkout has no .humanize/fleet.yaml?). Set HUMANIZE_FLEET_CONFIG to the "
-                 "fleet config (the one copy that names board.dir and the hosts) and run again; CLAUDE_BOARD_DIR "
+        sys.exit("no board checkout: no fleet config with board.dir was read (no ~/.humanize/fleet.yaml on this host?). Link it to the "
+                 "fleet's one config, or set HUMANIZE_FLEET_CONFIG to it, and run again; CLAUDE_BOARD_DIR "
                  "alone lists only this host unless its board has peers.")
     root = os.path.expanduser(root)
     # FLEET_PEERS unset first: a tmux server can carry a stale one from the board that spawned it

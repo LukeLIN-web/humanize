@@ -90,8 +90,8 @@
 #   GOAL_MONITOR_CODEX_REVIEW_HOSTS (space-separated short hostnames whose Claude
 #                             overseer also runs a Codex review each tick (--codex-review);
 #                             default goal_monitor.codex_review_hosts of the fleet config,
-#                             $HUMANIZE_FLEET_CONFIG else .humanize/fleet.yaml at the top of
-#                             the target's checkout; none = off; set empty to turn it off
+#                             $HUMANIZE_FLEET_CONFIG else ~/.humanize/fleet.yaml (one file
+#                             for the whole fleet); none = off; set empty to turn it off
 #                             everywhere. A Codex overseer never does: it already is Codex)
 #   GOAL_MONITOR_CODEX_REVIEW_MODEL (default gpt-6.1-sol:high — MODEL:EFFORT)
 #   GOAL_MONITOR_CODEX_HOSTS  (space-separated short hostnames a Codex overseer moves to,
@@ -296,7 +296,7 @@ spawn() {
   # Host lists: goal_monitor.KEY of the fleet config, unless the env var is set — `-`
   # rather than `:-`, so an explicitly empty one means none, everywhere.
   local fleet
-  fleet="${HUMANIZE_FLEET_CONFIG:-$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)/.humanize/fleet.yaml}"
+  fleet="${HUMANIZE_FLEET_CONFIG:-$HOME/.humanize/fleet.yaml}"
   fleet_hosts() {
     python3 -c 'import sys, yaml
 d = yaml.safe_load(open(sys.argv[1])) or {}

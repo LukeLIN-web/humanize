@@ -34,7 +34,7 @@ turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in
 
 Homes: `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts`, then ~ here (so a
 transcript reachable both ways is written with the path every host can open), from the
-fleet config ($HUMANIZE_FLEET_CONFIG, else .humanize/fleet.yaml at the top of the current checkout,
+fleet config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml,
 as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see, or that do not answer within 8 s (a dead NFS mount), are skipped. Transcripts are
 <home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read go to stderr, with a warning
 when no fleet config was found (only this host is read then).
@@ -55,11 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def fleet_path() -> str:
-    path = os.environ.get("HUMANIZE_FLEET_CONFIG")
-    if not path:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-        path = os.path.join(top or ".", ".humanize", "fleet.yaml")
-    return path
+    return os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
 
 
 def fleet() -> dict:

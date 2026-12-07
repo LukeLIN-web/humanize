@@ -23,7 +23,7 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name")
 
 `nameSource` 是 `derived` 的，照常跑，每轮汇报第一句请 user 打 `/rename <名>`，每轮再查，查到改好为止。
 
-**fleet 配置**只有一份正本（见「目标仓库的接线」）；仓库里没有 `.humanize/fleet.yaml` 的派单员，本 skill 的脚本都带 `HUMANIZE_FLEET_CONFIG=<正本路径>` 跑（主派单员开卡时写进派单）。
+**fleet 配置**整个集群只有一份（见「目标仓库的接线」），各机经 `~/.humanize/fleet.yaml` 读到它，脚本不用另带路径。
 
 **前置一做完就叫醒你，定时照旧**（派单员）：会话开头和每天第一轮（续定时那时）在自己仓库根跑一次 `setsid -f python3 <本 skill>/scripts/wake.py >> .humanize/dispatch-scan/wake.log 2>&1 < /dev/null`；再起一次会替掉旧的那份，不会跑两份。它在两轮之间往你这张卡打一行 `todo dispatch（做完了什么）`，你照常跑一轮；`/loop` 不撤。
 
@@ -34,7 +34,7 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name")
 
 ## 每轮开头：扫描
 
-派单员在自己仓库根跑 `python3 <本 skill>/scripts/scan.py`（台账不在 `docs/todo.md` 就加 `--todo <路径>`），主派单员在 fleet 配置所在的仓库根跑 `python3 <本 skill>/scripts/scan.py --lead`（扫 `dispatch.repos` 里各仓的派单员卡和全 board 的段）。它和上一轮比（状态在 `.humanize/dispatch-scan/`，不入库），列出这一轮要处理的事；比哪些见脚本开头的说明。
+派单员在自己仓库根跑 `python3 <本 skill>/scripts/scan.py`（台账不在 `docs/todo.md` 就加 `--todo <路径>`），主派单员在自己的仓库根跑 `python3 <本 skill>/scripts/scan.py --lead`（扫 `dispatch.repos` 里各仓的派单员卡和全 board 的段）。它和上一轮比（状态在 `.humanize/dispatch-scan/`，不入库），列出这一轮要处理的事；比哪些见脚本开头的说明。
 
 - 打印「无变化：…。这一轮到此收尾。」：汇报就回这一行，这一轮结束：不推、不读卡、不走 GPU 排程、不重列等 user 的条目。只有上一轮第 5 步退出 3 时，先再跑一次第 5 步。
 - 否则只处理它列出的事，步骤里和它们无关的跳过。
@@ -149,4 +149,4 @@ user 已经裁定过的事不再问。不用 AskUserQuestion。
 
 ## 目标仓库的接线
 
-本仓库公开：主机、路径、端口、账号这类接线一律写在目标仓库的 fleet 配置里，不写进本仓库。fleet 配置是 `$HUMANIZE_FLEET_CONFIG`，没设就是当前 git checkout 根下的 `.humanize/fleet.yaml`；`scripts/dispatch.py` 的 `fleet()` 读它，`board.dir`（board 的 checkout）、`board.aggregator` 和 `board.tunnel_port`（`board.tunnel_port`：别的主机到聚合 board 的隧道在本机这一头的端口；`board.aggregator`：隧道那头的主机，只用在印出的 ssh 命令里）、`dispatch.card_hosts`（能开新卡的主机，dispatch.py 拒绝别的）、`dispatch.repos`（各有一张派单员卡的仓库，`scan.py --lead` 按它找派单员）、`dispatch.shared_accounts`（同账号的主机，scan.py 按它合算 Fable 用量）和 `gpu.plan`（排程文件，scan.py 读它「接下来」里到点的行）由代码用，其余键（不开卡的主机和原因、用量命令）开卡前读一遍照做。台账、认领工具、门禁、推送规则照目标仓库的 `CLAUDE.md`、`CONTRIBUTING.md`。
+本仓库公开：主机、路径、端口、账号这类接线一律写在 fleet 配置里，不写进本仓库。fleet 配置整个集群一份，不按仓库分（user 2026-12-07「集群配置应该放在 gpu plan 一样的地方吧, 不应该每个 repo 一个」）：读的是 `$HUMANIZE_FLEET_CONFIG`，没设就是 `~/.humanize/fleet.yaml`，各机那一份是指到同一个文件的软链，新机接入时补这条链；`scripts/dispatch.py` 的 `fleet()` 读它，`board.dir`（board 的 checkout）、`board.aggregator` 和 `board.tunnel_port`（`board.tunnel_port`：别的主机到聚合 board 的隧道在本机这一头的端口；`board.aggregator`：隧道那头的主机，只用在印出的 ssh 命令里）、`dispatch.card_hosts`（能开新卡的主机，dispatch.py 拒绝别的）、`dispatch.repos`（各有一张派单员卡的仓库，`scan.py --lead` 按它找派单员）、`dispatch.shared_accounts`（同账号的主机，scan.py 按它合算 Fable 用量）和 `gpu.plan`（排程文件，scan.py 读它「接下来」里到点的行）由代码用，其余键（不开卡的主机和原因、用量命令）开卡前读一遍照做。台账、认领工具、门禁、推送规则照目标仓库的 `CLAUDE.md`、`CONTRIBUTING.md`。
