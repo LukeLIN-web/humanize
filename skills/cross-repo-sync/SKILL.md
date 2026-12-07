@@ -88,6 +88,7 @@ hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下�
 
 一个仓库刚加进图，或第一次跑这个 skill，碎片和分叉的副本可能上百条，一轮做不完就分批：
 
+- 只接一个新仓库、不跑整轮：在 `graph.yaml` 的 `repos` 加它（`path`、`store`、`subscribes`、`kits`）→ `memsync.py status` 看它那几行 → `memsync.py apply`（没有按仓库的参数：别的仓库的 `+` 也一起修，照它打印的每个 checkout 提交；`!` 的项它只报不动）→ `kitsync.py apply <仓库>`。规则文件、脚本、CI 照 new-project-repo。
 - 动手前把各机碎片目录打包进 hub 的 `.backup/`（gitignored）。
 - 先合并分叉的副本（定 topic 正本），再并碎片：碎片里讲通用事实的，要拿去和已经定下的正本比。
 - 并行派 agent 时按 topic 分批，每批只写正本、拆残余、删副本，**不碰任何 `MEMORY.md`**（会话和别的 agent 同时在写）；索引行写进报告，由你汇总写进 topic 的 `MEMORY.md` 和仓库的索引。
@@ -98,5 +99,5 @@ hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下�
 
 - 不改仓库根的 `CLAUDE.md`、代码、结果页——只动 memory store（含 store 里的 `CLAUDE.md`）和 `graph.yaml`。
 - 不删 topic 里的 memory，除非它整条不再成立（和 memory 体检的判据一样）。
-- 不推送，不改写历史，不提交别人的改动。
+- 不推送，不改写历史。memory store 里别的会话没提交的改动随这一轮一起提交：这一轮动过的文件里夹着的整份交，hub 的 store 里留着没提交的第 4 步读过后一起交（user 2026-12-06：这些要不要和别人没提交的行一起整体提交，「要」）；store 以外别人的改动不提交。
 - 图上没有的仓库不碰；要加进图的，汇报里提出来由 user 定。
