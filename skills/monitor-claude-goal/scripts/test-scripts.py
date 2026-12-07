@@ -235,6 +235,14 @@ def test_checkpoint(tmp):
                 "[2026-01-02T03:04:05Z] CHECKPOINT offset=30 mtime_ns=7 head=cc skill=s3\n2026-01-02T03:04:06Z clean\n")
     cp = ts.last_checkpoint("stamped")
     check("tick-state: a CHECKPOINT line behind a timestamp is found", cp["fields"] == {"offset": "30", "mtime_ns": "7", "head": "cc", "skill": "s3"}, cp)
+    # What a fresh overseer session starts from: the log the sessions before it wrote.
+    with open(os.path.join(tmp, "fresh.findings.log"), "w") as f:
+        f.write("2026-01-02T03:00:00Z VERDICT clean\nCHECKPOINT offset=10 mtime_ns=5 head=aa skill=s1 time=2026-01-02T03:00:00Z\n"
+                "[2026-01-02T04:00:00Z] FINDING drift\n  injected: stop and rerun\n"
+                "CHECKPOINT offset=40 mtime_ns=8 head=dd skill=s1 time=2026-01-02T04:00:00Z\n2026-01-02T04:00:00Z VERDICT steered\n")
+    cp = ts.last_checkpoint("fresh")
+    check("tick-state: a new session gets the last tick's checkpoint, whatever was logged around it",
+          cp["fields"] == {"offset": "40", "mtime_ns": "8", "head": "dd", "skill": "s1", "time": "2026-01-02T04:00:00Z"}, cp)
     with open(os.path.join(tmp, "old.findings.log"), "w") as f:
         f.write("Checkpoint: audited_byte_offset=3759902; git_HEAD=3a3c; skill_sha256=f8d3.\n")
     cp = ts.last_checkpoint("old")

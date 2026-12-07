@@ -12,6 +12,8 @@
 #                        overseer spawned for it, and only that one
 #   the overseer         Codex CLI by default, with its tick driver; Claude Code on
 #                        request, with the Codex review leg only it takes
+#   the tick driver      moves a Codex overseer to another host on a usage limit, and
+#                        starts a fresh session in its place after its ticks
 #
 
 set -euo pipefail
@@ -155,6 +157,11 @@ expect "model, effort and cadence are tunable" "$out" "'-m' 'gpt-6.1-sol' '-c' '
 expect "the driver ticks at the cadence" "$out" "--drive '$MON' 1800 "
 expect "a cadence the driver can't keep is refused" \
   "$(GOAL_MONITOR_CADENCE=1h30m hook UserPromptSubmit --arg prompt 'goal x')" "wants Ns, Nm or Nh"
+expect "a session runs 6 ticks by default" "$out" "^GOAL_MONITOR_SESSION_TICKS=6 bash '"
+expect "  tunable" "$(GOAL_MONITOR_SESSION_TICKS=4 hook UserPromptSubmit --arg prompt 'goal x')" \
+  "^GOAL_MONITOR_SESSION_TICKS=4 bash '.*' --drive '$MON' 3600 "
+expect "  a count that is no number is refused" \
+  "$(GOAL_MONITOR_SESSION_TICKS=six hook UserPromptSubmit --arg prompt 'goal x')" "want a number of ticks"
 expect "an unknown overseer is refused" \
   "$(GOAL_MONITOR_OVERSEER=gemini hook UserPromptSubmit --arg prompt 'goal x')" "want codex or claude"
 
@@ -205,7 +212,9 @@ expect "an overseer's own session never spawns one" "$out" ""
 
 echo "== a usage limit moves the overseer (a real tmux server; codex and ssh are fakes)"
 # ssh [-opts] HOST CMD: runs CMD here, as if on HOST. codex: records the host it ran
-# on and its prompt, and is out of quota on the hosts in $FAKE_LIMITED.
+# on and its prompt, and is out of quota on the hosts in $FAKE_LIMITED. With
+# $FAKE_DIR/turns present it runs a 1 s turn on every line typed into it, and that
+# file names the hosts out of quota.
 FAKE="$TEST_DIR/fake"
 mkdir -p "$FAKE"
 cat > "$FAKE/ssh" <<'EOF'
@@ -217,24 +226,31 @@ cat > "$FAKE/codex" <<'EOF'
 #!/usr/bin/env bash
 h="${FAKE_HOST:-origin}"
 printf '%s\n' "${@: -1}" > "$FAKE_DIR/prompt.$h"
+echo launched >> "$FAKE_DIR/launches.$h"
+[ -e "$FAKE_DIR/turns" ] && FAKE_LIMITED="$(cat "$FAKE_DIR/turns")"
 printf '%s\n' "${FLEET_PASSIVE-unset}" > "$FAKE_DIR/passive.$h"
 case " $FAKE_LIMITED " in
   *" $h "*) echo "■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 20th, 2026 11:15 AM." ;;
 esac
-exec sleep 300
+[ -e "$FAKE_DIR/turns" ] || exec sleep 300
+# Not a shell loop: the driver takes a pane whose command is a shell for an overseer that exited.
+exec python3 -c 'import sys, time
+for line in sys.stdin:
+    print("working (esc to interrupt)", flush=True); time.sleep(1); print("\033[H\033[2J", end="", flush=True)'
 EOF
 chmod +x "$FAKE/ssh" "$FAKE/codex"
 SOCK="$TEST_DIR/tmux/live.sock"
 TMX=(tmux -S "$SOCK" -f /dev/null)
 # live SID HOSTS — spawn a real overseer for SID on the test server (2 s cadence) and
-# print its tmux session name. tmux gives a new pane the PATH of the client that made
+# print its tmux session name. TICKS, when set, stands in for GOAL_MONITOR_SESSION_TICKS. tmux gives a new pane the PATH of the client that made
 # it, so the fakes go on the hook's.
 live() {
   jq -n --arg sid "$1" --arg cwd "$TEST_DIR" \
     '{hook_event_name: "UserPromptSubmit", session_id: $sid, cwd: $cwd, prompt: "goal x"}' \
   | env -u CLAUDE_GOAL_MONITOR -u HUMANIZE_FLEET_CONFIG TMUX="$SOCK,0,0" TMUX_PANE="$TPANE" \
       TMPDIR="$TEST_DIR" GOAL_MONITOR_CODEX_BIN="$FAKE/codex" GOAL_MONITOR_CADENCE=2s \
-      GOAL_MONITOR_CODEX_HOSTS="$2" PATH="$FAKE:$PATH" "$HOOK" >/dev/null 2>&1
+      GOAL_MONITOR_CODEX_HOSTS="$2" ${TICKS+"GOAL_MONITOR_SESSION_TICKS=$TICKS"} \
+      PATH="$FAKE:$PATH" "$HOOK" >/dev/null 2>&1
   echo "mon-${1:0:8}"
 }
 # settle LOG PATTERN — wait up to 30 s for the drive log to match.
@@ -263,6 +279,45 @@ if command -v tmux >/dev/null 2>&1; then
   log="$STATE_DIR/$m.drive.log"
   settle "$log" "no host left" || true
   expect "with no host to move to it stays" "$(cat "$log")" "usage limit on $ORIGIN, no host left to move to"
+
+  echo "== a session that ran its ticks is replaced by a fresh one"
+  : > "$TEST_DIR/turns"
+  rm -f "$TEST_DIR"/launches.*
+  m="$(TICKS=2 live 7e57bee3-0000-4000-8000-000000000001 "h2")"
+  log="$STATE_DIR/$m.drive.log"
+  settle "$log" "fresh session" || true
+  expect "the first session is typed one tick, two with its opening one" "$(sed '/fresh session/q' "$log")" \
+    "tick sent$"
+  if [ "$(sed '/fresh session/q' "$log" | grep -c 'tick sent$')" = 1 ]; then pass "  and no more"; else fail "  and no more" "1 tick sent" "$(cat "$log")"; fi
+  expect "then the driver starts a fresh one on the same host" "$(cat "$log")" "fresh session after 2 ticks, on $ORIGIN$"
+  for _ in $(seq 10); do [ "$(wc -l < "$TEST_DIR/launches.origin" 2>/dev/null)" = 2 ] && break; sleep 0.5; done
+  expect "Codex was started a second time, here" "$(wc -l < "$TEST_DIR/launches.origin")" "^2$"
+  if [ -e "$TEST_DIR/launches.h2" ]; then fail "  not on a host kept for usage limits"; else pass "  not on a host kept for usage limits"; fi
+  expect "the fresh session gets the same prompt" "$(cat "$TEST_DIR/prompt.origin")" "^You are the read-only third-party overseer"
+  expect "  and is sent to the last checkpoint" "$(cat "$TEST_DIR/prompt.origin")" \
+    "^FRESH SESSION: .* Start from the last checkpoint that tick-state.py returns"
+  if grep -q "^MOVED:" "$TEST_DIR/prompt.origin"; then fail "  with no move note"; else pass "  with no move note"; fi
+  for _ in $(seq 30); do sed '1,/fresh session/d' "$log" | grep -q 'tick sent$' && break; sleep 1; done
+  expect "the fresh session is ticked like the first" "$(sed '1,/fresh session/d' "$log")" "tick sent$"
+  expect "  in the same window 0" "$("${TMX[@]}" display-message -p -t "=$m:0.0" '#{pane_current_command}')" "^python3?$"
+
+  echo origin > "$TEST_DIR/turns"
+  rm -f "$TEST_DIR"/launches.* "$TEST_DIR"/prompt.*
+  m="$(TICKS=2 live 7e57bee5-0000-4000-8000-000000000001 "h2")"
+  log="$STATE_DIR/$m.drive.log"
+  settle "$log" "fresh session" || true
+  expect "a moved overseer gets its fresh session on the host it moved to" "$(cat "$log")" "fresh session after 2 ticks, on h2$"
+  for _ in $(seq 10); do [ "$(wc -l < "$TEST_DIR/launches.h2" 2>/dev/null)" = 2 ] && break; sleep 0.5; done
+  expect "  where it is still told where the target is" "$(cat "$TEST_DIR/prompt.h2")" "^MOVED: "
+  expect "  and to start from the last checkpoint" "$(cat "$TEST_DIR/prompt.h2")" "^FRESH SESSION: "
+
+  : > "$TEST_DIR/turns"
+  rm -f "$TEST_DIR"/launches.*
+  m="$(TICKS=0 live 7e57bee4-0000-4000-8000-000000000001 "")"
+  log="$STATE_DIR/$m.drive.log"
+  for _ in $(seq 30); do [ "$(grep -c 'tick sent$' "$log" 2>/dev/null || true)" -ge 3 ] 2>/dev/null && break; sleep 1; done
+  expect "GOAL_MONITOR_SESSION_TICKS=0 keeps one session" "$(wc -l < "$TEST_DIR/launches.origin")" "^1$"
+  if grep -q "fresh session" "$log"; then fail "  through every tick"; else pass "  through every tick"; fi
   "${TMX[@]}" kill-server 2>/dev/null
 else
   skip "tmux not installed"

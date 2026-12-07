@@ -76,6 +76,8 @@
 #   GOAL_MONITOR_DISABLE      (1 = hook off)
 #   GOAL_MONITOR_OVERSEER     (default codex — Codex CLI; claude = Claude Code)
 #   GOAL_MONITOR_CADENCE      (default 1h — overseer tick interval; Ns, Nm or Nh)
+#   GOAL_MONITOR_SESSION_TICKS (default 6 — ticks one Codex overseer session runs before
+#                             the tick driver starts a fresh one in its place; 0 = never)
 #   GOAL_MONITOR_SKILL_ARGS   (default --approve-safe-destructive)
 #   GOAL_MONITOR_CODEX_BIN    (default: `codex` on PATH, else ~/.local/bin/codex)
 #   GOAL_MONITOR_CODEX_MODEL  (default gpt-6-astra:high — MODEL:EFFORT of a Codex overseer)
@@ -123,11 +125,16 @@ fi
 # usage limit, the driver moves the overseer to the first of HOSTS it has not run on
 # yet (another host is another Codex login, so another quota): it names that host in
 # DIR/MON.move and stops Codex, and the pane's wrapper (DIR/MON.run) starts it again
-# there. It lives and dies with the session (the overseer's self-teardown kills both
-# windows) and leaves by itself once window 0 is back at a shell. Every send and move
-# is logged to DIR/MON.drive.log.
+# there. An overseer's context grows with every tick, so after GOAL_MONITOR_SESSION_TICKS
+# ticks (the session's opening one included) the next tick is a fresh session instead:
+# the same restart, on the host it already runs on, and the wrapper adds a note that
+# sends the new session to the last checkpoint in the findings log. It lives and dies
+# with the session (the overseer's self-teardown kills both windows) and leaves by
+# itself once window 0 is back at a shell. Every send, move and fresh session is logged
+# to DIR/MON.drive.log.
 drive() {
   local mon="$1" every="$2" dir="$3" hosts="$4" pane step due waited cur tried="" stuck=""
+  local fresh="${GOAL_MONITOR_SESSION_TICKS:-6}" ticks=1
   pane="$("${TM[@]}" display-message -p -t "=$mon:0.0" '#{pane_id}' 2>/dev/null)" || exit 1
   say() { printf '%s %s\n' "$(date '+%F %T %Z')" "$*" >> "$dir/$mon.drive.log"; }
   # The capture is padded with blank rows to the pane's height, so they go first.
@@ -147,8 +154,17 @@ drive() {
       ""|bash|sh|zsh|dash) return 1 ;;
     esac
   }
+  # restart HOST — name HOST for the wrapper and stop the Codex in the pane.
+  restart() {
+    local pg
+    printf '%s\n' "$1" > "$dir/$mon.move"
+    # Codex is the pane's foreground job: the wrapper runs it under `set -m`.
+    pg="$(ps -o tpgid= -p "$("${TM[@]}" display-message -p -t "$pane" '#{pane_pid}')" | tr -d ' ')"
+    kill -TERM -- "-$pg" 2>/dev/null && return 0
+    rm -f "$dir/$mon.move"; return 1
+  }
   move() {
-    local h next="" pg
+    local h next=""
     tried="$tried $cur"
     for h in $hosts; do
       case " $tried " in *" $h "*) ;; *) next="$h"; break ;; esac
@@ -157,14 +173,11 @@ drive() {
       say "usage limit on $cur, no host left to move to (tried:$tried); staying"
       stuck=1; return 1
     fi
-    printf '%s\n' "$next" > "$dir/$mon.move"
-    # Codex is the pane's foreground job: the wrapper runs it under `set -m`.
-    pg="$(ps -o tpgid= -p "$("${TM[@]}" display-message -p -t "$pane" '#{pane_pid}')" | tr -d ' ')"
-    if ! kill -TERM -- "-$pg" 2>/dev/null; then
-      rm -f "$dir/$mon.move"; say "usage limit on $cur, but Codex could not be stopped"; stuck=1; return 1
+    if ! restart "$next"; then
+      say "usage limit on $cur, but Codex could not be stopped"; stuck=1; return 1
     fi
     say "usage limit on $cur: overseer moved to $next"
-    cur="$next"
+    cur="$next"; ticks=1
   }
   cur="$(hostname -s 2>/dev/null)"
   step=$(( every < 60 ? every : 60 ))
@@ -178,12 +191,18 @@ drive() {
     if busy && [ "$SECONDS" -lt $(( due + every )) ]; then continue; fi
     waited=$(( SECONDS - due )); due=$(( SECONDS + every ))
     if busy; then say "overseer still busy after ${waited}s, tick skipped"; continue; fi
+    # Like a moved one, a fresh session starts with a tick of its own.
+    if [ "$fresh" -gt 0 ] && [ "$ticks" -ge "$fresh" ]; then
+      if restart "$cur"; then say "fresh session after $ticks ticks, on $cur"; ticks=1; continue; fi
+      say "fresh session due after $ticks ticks, but Codex could not be stopped"
+    fi
     if ! { "${TM[@]}" load-buffer -b "$mon-tick" "$dir/$mon.tick" \
            && "${TM[@]}" paste-buffer -p -d -b "$mon-tick" -t "$pane"; }; then
       say "tick paste failed"; continue
     fi
     # Enter goes on its own once the paste has landed, so Codex can't take it as part
     # of the paste; a second one only if no turn started.
+    ticks=$(( ticks + 1 ))
     sleep 1; "${TM[@]}" send-keys -t "$pane" Enter
     if started || { "${TM[@]}" send-keys -t "$pane" Enter; started; }; then
       say "tick sent"
@@ -213,6 +232,7 @@ command -v tmux >/dev/null 2>&1 || die "tmux not on PATH ($PATH)"
 
 OVERSEER="${GOAL_MONITOR_OVERSEER:-codex}"
 CADENCE="${GOAL_MONITOR_CADENCE:-1h}"
+SESSION_TICKS="${GOAL_MONITOR_SESSION_TICKS:-6}"
 SKILL_ARGS="${GOAL_MONITOR_SKILL_ARGS:---approve-safe-destructive}"
 CODEX_MODEL="${GOAL_MONITOR_CODEX_MODEL:-gpt-6-astra:high}"
 CODEX_ARGS="${GOAL_MONITOR_CODEX_ARGS:---dangerously-bypass-approvals-and-sandbox}"
@@ -327,6 +347,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     [ "$model" = "$CODEX_MODEL" ] || effort="${CODEX_MODEL#*:}"
 
     [[ "$CADENCE" =~ ^[1-9][0-9]*[hms]?$ ]] || die "GOAL_MONITOR_CADENCE=$CADENCE: the tick driver wants Ns, Nm or Nh"
+    [[ "$SESSION_TICKS" =~ ^[0-9]+$ ]] || die "GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS: want a number of ticks, 0 for never"
     case "$CADENCE" in
       *h) secs=$(( ${CADENCE%h} * 3600 )) ;;
       *m) secs=$(( ${CADENCE%m} * 60 )) ;;
@@ -401,7 +422,8 @@ which closes YOUR OWN tmux session ($closes). That is self-teardown of the watch
 EOF
 
   # What window 0 runs, written to $rfile: the overseer, started again on the host the
-  # tick driver names in $mfile. On a clean exit (the human quit the overseer) the
+  # tick driver names in $mfile — another host after a usage limit, the same one for a
+  # fresh session. On a clean exit (the human quit the overseer) the
   # cron is dead anyway, so the pane is closed too. On a crash (rc≠0) the pane is
   # kept: the exit code and scrollback stay inspectable instead of the tmux session
   # vanishing.
@@ -424,7 +446,7 @@ EOF
     read -ra extra <<< "$CODEX_ARGS"
     opts+=("${extra[@]}")
     who="Codex $model${effort:+ $effort}"
-    driver="bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
+    driver="GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
   else
     bin="$claude_bin"
     path_pre=""
@@ -457,6 +479,14 @@ MOVED: the Codex that ran this overseer hit its usage limit, so the tick driver 
 Start from the last checkpoint in the findings log, and record the move in it.
 NOTE
 }
+# What a Codex started in place of one that ran its ticks reads after its prompt.
+fresh() {
+  cat <<NOTE
+
+
+FRESH SESSION: the tick driver starts the overseer again with an empty context every few ticks, and you replace one that has already audited this run, so this is not its first tick. Start from the last checkpoint that tick-state.py returns, and read the end of the findings log (§2.1.1) for the earlier verdicts and anything that was injected.
+NOTE
+}
 # Codex on another host, in the same working tree when that path exists there.
 remote='cd "$1" 2>/dev/null; c=$2; sid=$3; shift 3
 [ -x "$c" ] || c=$(command -v codex) || c=$HOME/.local/bin/codex
@@ -464,19 +494,22 @@ PATH=$(dirname "$(readlink -f "$c")"):$HOME/.local/bin:$PATH FLEET_PASSIVE=1 COD
 launch() {
   if [ "$overseer" = claude ]; then
     CLAUDE_GOAL_MONITOR=$sid "$bin" "${opts[@]}" "$(cat "$pfile")"
-  elif [ -z "$1" ]; then
-    PATH="$path_pre:$PATH" CODEX_GOAL_MONITOR=1 CLAUDE_GOAL_MONITOR=$sid "$bin" "${opts[@]}" "$(cat "$pfile")"
+  elif [ "$1" = "$origin" ]; then
+    PATH="$path_pre:$PATH" CODEX_GOAL_MONITOR=1 CLAUDE_GOAL_MONITOR=$sid "$bin" "${opts[@]}" "$(cat "$pfile")$2"
   else
     ssh -t -o BatchMode=yes -o ConnectTimeout=15 "$1" \
-      "$(printf '%q ' bash -c "$remote" _ "$cwd" "$bin" "$sid" "${opts[@]}" "$(cat "$pfile")$(moved "$1")")"
+      "$(printf '%q ' bash -c "$remote" _ "$cwd" "$bin" "$sid" "${opts[@]}" "$(cat "$pfile")$(moved "$1")$2")"
   fi
 }
-host=
+host=$origin note=
 while :; do
-  launch "$host"
+  launch "$host" "$note"
   rc=$?
   [ -s "$move" ] || break
-  host=$(cat "$move"); rm -f "$move"
+  next=$(cat "$move"); rm -f "$move"
+  # The same host again is a fresh session; another one is a move.
+  note=; [ "$next" = "$host" ] && note=$(fresh)
+  host=$next
   # The old usage-limit line must not be read off the next Codex's screen.
   stty sane 2>/dev/null; printf '\033[H\033[2J\033[3J'
 done
