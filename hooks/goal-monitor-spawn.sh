@@ -88,7 +88,7 @@
 #   GOAL_MONITOR_CLAUDE_ARGS  (default --permission-mode bypassPermissions)
 #   GOAL_MONITOR_CLAUDE_BIN   (default: `claude` on PATH)
 #   GOAL_MONITOR_CODEX_REVIEW_HOSTS (space-separated short hostnames whose Claude
-#                             overseer also runs a Codex review each tick, SKILL.md §4.1;
+#                             overseer also runs a Codex review each tick (--codex-review);
 #                             default goal_monitor.codex_review_hosts of the fleet config,
 #                             $HUMANIZE_FLEET_CONFIG else .humanize/fleet.yaml at the top of
 #                             the target's checkout; none = off; set empty to turn it off

@@ -1,6 +1,6 @@
 # Codex review leg (`--codex-review`)
 
-Read by `monitor-claude-goal` §4.1 only when `--codex-review <MODEL:EFFORT>` was passed. Section numbers below refer to that skill's SKILL.md.
+Read by `monitor-claude-goal` (through `references/flags-and-hosts.md`) only when `--codex-review <MODEL:EFFORT>` was passed. Section numbers below refer to that skill's SKILL.md.
 
 A second model reading the same delta catches what one reviewer's blind spots miss — a fabricated number, a stub dressed as a result, a metric computed on the wrong split. Codex is a **reviewer here, not a judge**: it never decides an injection.
 
