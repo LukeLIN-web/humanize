@@ -1,15 +1,16 @@
 """The start of every dispatcher round: what changed since the last round, which is all the round
 has to act on. When nothing did, it prints one line starting 「无变化」 and the round ends there.
 
-    python3 scan.py [<repo> ...] [--todo docs/todo.md] [--state <file>]
+    python3 scan.py [<repo>] [--todo docs/todo.md] [--state <file>]     # a repo's dispatcher
+    python3 scan.py --lead [<repo> ...] [--state <file>]                # the lead
 
-Run in the dispatcher's own repo: its fleet config is the one read. With no <repo> it scans the
-current checkout; given several, each repo's part is scanned in that repo and its lines start with
-`[<repo dir>]`, and the board-wide part (round, day, board hosts, usage limits, Fable, GPUs) comes
-once. It writes nothing but its state files (default <repo>/.humanize/dispatch-scan/state.json in
-each repo, in a directory that git-ignores itself; --state replaces the first one); each holds its
-repo's part and the board-wide part, which is compared with the first file's. git, gh and the board
-are only read. What it compares with the last round:
+The fleet config read is $HUMANIZE_FLEET_CONFIG, else the checkout's .humanize/fleet.yaml. A repo's
+dispatcher scans its repo (default: the current checkout): the ledger, git, CI, the repo's cards and
+their GPU queue. The lead scans the board-wide part: board hosts, Fable, GPUs, the GPU plan, and
+each repo's dispatcher card (`<repo dir>-dispatcher`; repos default to `dispatch.repos` of the
+fleet config). It writes nothing but its state file (default .humanize/dispatch-scan/state.json in
+the repo, lead.json in the current checkout for the lead, in a directory that git-ignores itself).
+git, gh and the board are only read. What it compares with the last round:
 
 - the ledger in the work tree: open items with no claim that are new or edited, items done since
   (a queued item may be free now); an item whose work-tree line differs from HEAD is being edited
@@ -17,19 +18,23 @@ are only read. What it compares with the last round:
 - the default branch against origin (ls-remote), listed again only once HEAD or origin moved,
   and the commits since last round that look like friction: a revert, someone else's merge of origin;
 - the newest run of each CI workflow on the default branch, when it newly failed;
-- each repo's cards (cwd in the repo, or named `<repo dir>-…`): appeared, gone, asking (a turn
-  ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing into one (one line
-  per card), Stop hook feedback looping one; any card on the board hitting a usage limit;
+- the repo's cards (cwd in the repo, or named `<repo dir>-…`; not the lead, `…-lead`): appeared,
+  gone, asking (a turn ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing
+  into one (one line per card), Stop hook feedback looping one, one hitting a usage limit; the
+  lead: the same for each dispatcher card, one that is not on the board, any card hitting the Fable
+  limit;
 - what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
   「待 user 拍板」 when it is new or edited; the first round of a day lists again every card still
   asking and every row, so the report's 等 user part is this output and nothing kept in mind;
-- cards still on Fable whose account's Fable week is used up (the dispatcher's own card at 95%);
-- per GPU host: free cards, gpu_wait claims (one per holder, its cards as spans) and the queue; a
-  scanned repo's card whose gpu_wait has been queued 5 hours (the 5-hour rule); any gpu_wait queued
+- (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
+  lead's own included, at 95%: once it hits the limit it cannot switch);
+- (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule);
+- (the lead) per GPU host: free cards, gpu_wait claims (one per holder, its cards as spans) and the
+  queue; any gpu_wait queued
   an hour on one host while another host has idle cards, once until it stops being so (a launcher
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
   whose time came;
-- todo-dispatch's or gpu-priority's SKILL.md edited since (the line names the file to load again
+- todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
   in full, since a diff of it does not replace the body a compaction brings back); the first
   round of a local day.
 """
@@ -213,16 +218,25 @@ def scan_hosts(snap: dict, last: dict, out: list[str], keep: dict) -> set[str]:
     return down
 
 
-def scan_cards(snap: dict, top: str, down: set[str], last: dict, out: list[str], keep: dict, again: bool) -> str:
-    """The repo's cards: appeared, gone, or now doing something the dispatcher acts on; with
-    `again` (the day's first round) also the ones still asking the user what they asked before."""
+def in_repo(top: str):
+    """A repo's cards: cwd in the repo or named `<repo dir>-…`; not this session's, not the lead's."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     base = os.path.basename(top) + "-"
+
+    def pick(w: dict) -> bool:
+        name = w.get("name") or ""
+        return w.get("session_id") != me and not name.endswith("-lead") and (
+            os.path.realpath(w.get("cwd") or "/").startswith(top) or name.startswith(base))
+    return pick
+
+
+def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], keep: dict, again: bool) -> dict:
+    """The cards `pick` takes: appeared, gone, or now doing something the dispatcher acts on; with
+    `again` (the day's first round) also the ones still asking the user what they asked before."""
     prev = last.get("cards", {})
     keep["cards"] = cards = {}
     for w in snap["windows"]:
-        if w.get("session_id") == me or w.get("hidden") or not (
-                os.path.realpath(w.get("cwd") or "/").startswith(top) or (w.get("name") or "").startswith(base)):
+        if w.get("hidden") or not pick(w):
             continue
         cls, p = card_class(w), prev.get(w["key"])
         name = w.get("name") or w["key"]
@@ -237,13 +251,27 @@ def scan_cards(snap: dict, top: str, down: set[str], last: dict, out: list[str],
     for key, p in prev.items():
         if key not in cards and p.get("host") not in down:
             out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
-    return f"本仓 {len(cards)} 张卡"
+    return cards
 
 
-def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str]) -> None:
-    """What reached each card's timeline since the last round. Any card hitting a usage limit goes
-    to `out` (a card outside the scanned repos only for the Fable limit); for a scanned repo's card
-    (a key of `outs`, whose value is its repo's lines) Stop hook loops and what a person typed."""
+def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, out: list[str], keep: dict,
+                     again: bool) -> str:
+    """The lead's view of each repo's dispatcher card: what scan_cards reports, and one not on the
+    board (unless its host stopped answering), every round until it is."""
+    want = {os.path.basename(t) + "-dispatcher": t for t in tops}
+    cards = scan_cards(snap, lambda w: w.get("name") in want, down, last, out, keep, again)
+    there = {c["name"] for c in cards.values()}
+    hidden = {p["name"] for p in last.get("cards", {}).values() if p.get("host") in down}
+    for name, top in want.items():
+        if name not in there | hidden:
+            out.append(f"派单员不在：{name}（{top}）：照「主派单员」开一张")
+    return f"派单员 {len(there)}/{len(want)} 张"
+
+
+def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None) -> None:
+    """What reached each card's timeline since the last round. For a card of `outs` (key -> the
+    lines it goes to): hitting a usage limit, Stop hook loops and what a person typed; with `outs`
+    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
 
     def timeline(w: dict) -> tuple[dict, list]:
@@ -255,12 +283,13 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
             return w, []
 
     with ThreadPoolExecutor(8) as pool:
-        lines = list(pool.map(timeline, [w for w in snap["windows"] if w.get("session_id") != me]))
+        lines = list(pool.map(timeline, [w for w in snap["windows"] if w.get("session_id") != me
+                                         and (outs and w["key"] in outs or not outs and not (skip and skip(w)))]))
     for w, events in lines:
         name, mine = w.get("name") or w["key"], outs.get(w["key"])
         fresh = sorted((e for e in events if since_iso and (e.get("ts") or "") > since_iso), key=lambda e: e["ts"])
         hit = next((e for e in reversed(fresh) if LIMIT.search(e.get("text") or "")), None)
-        if hit and (mine is not None or "fable limit" in hit["text"].lower()):
+        if hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
             out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(LIMIT.search(hit['text'])[0], 50)}」")
         if mine is None:
             continue
@@ -296,11 +325,14 @@ def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
         pct = reads[acct]
         if pct is None:
             continue
-        switch = [w for w in ws if pct >= 100 or (w.get("session_id") == me and pct >= 95)]
+        def own(w: dict) -> str:
+            return "（自己）" if w.get("session_id") == me else "（派单员）" if (
+                w.get("name") or "").endswith("-dispatcher") else ""
+
+        switch = [w for w in ws if pct >= 100 or (own(w) and pct >= 95)]
         if switch:
             out.append(f"Fable 周额度 {pct:.0f}%（{acct} 的账号）：切 Opus " +
-                       "、".join(f"{w.get('name') or w['key']}{'（自己）' if w.get('session_id') == me else ''}"
-                                for w in switch))
+                       "、".join(f"{w.get('name') or w['key']}{own(w)}" for w in switch))
 
 
 def spans(ids: set[int]) -> str:
@@ -352,10 +384,23 @@ def scan_asks(plan: str, last: dict, out: list[str], keep: dict, again: bool) ->
             out.append(f"待 user 拍板（以前列过、还没答，今天重列一次）：{row}")
 
 
-def scan_gpus(snap: dict, plan: str, ours: dict[str, str], last: dict, out: list[str], keep: dict,
-              now: float) -> str:
-    """Per GPU host what changed; a card of the scanned repos (`ours`: key -> name) whose gpu_wait
-    has been queued 5 hours, once; the rows of the plan (its text) whose time came."""
+def scan_queued(snap: dict, ours: dict[str, str], last: dict, out: list[str], now: float) -> None:
+    """A card of the repo (`ours`: key -> name) whose gpu_wait has been queued 5 hours, once."""
+    queued: dict[str, list[tuple[float, str]]] = {}
+    for h in snap.get("gpus", []):
+        for x in h["waiting"]:
+            if x.get("card") in ours and x.get("started_at"):
+                queued.setdefault(x["card"], []).append((x["started_at"], h["host"]))
+    for key, xs in queued.items():
+        t0 = min(t for t, _ in xs)
+        if now - t0 >= STILL > last.get("now", 0) - t0:
+            out.append(f"GPU 排队 5 小时：{ours[key]}（{'、'.join(sorted({h for _, h in xs}))}，"
+                       f"排了 {(now - t0) / 3600:.1f} 小时）：照 5 小时那条收尾")
+
+
+def scan_gpus(snap: dict, plan: str, last: dict, out: list[str], keep: dict, now: float) -> str:
+    """Per GPU host what changed; a gpu_wait queued an hour while another host has idle cards,
+    once; the rows of the plan (its text) whose time came."""
     keep["gpus"] = cur = gpu_state(snap)
     prev, before = last.get("gpus"), len(out)
     for host, g in cur.items():
@@ -378,16 +423,7 @@ def scan_gpus(snap: dict, plan: str, ours: dict[str, str], last: dict, out: list
                  else f"锁 {n} cuda {was[n]} → {held[n]}" for n in sorted(was | held) if was.get(n) != held.get(n)]
         bits += [f"排队 +{x}" for x in g["waits"] if x not in p["waits"]] + [f"排队 -{x}" for x in p["waits"] if x not in g["waits"]]
         out.append(f"GPU {host}：" + "；".join(bits))
-    queued: dict[str, list[tuple[float, str]]] = {}
-    for h in snap.get("gpus", []):
-        for x in h["waiting"]:
-            if x.get("card") in ours and x.get("started_at"):
-                queued.setdefault(x["card"], []).append((x["started_at"], h["host"]))
-    for key, xs in queued.items():
-        t0 = min(t for t, _ in xs)
-        if now - t0 >= STILL > last.get("now", 0) - t0:
-            out.append(f"GPU 排队 5 小时：{ours[key]}（{'、'.join(sorted({h for _, h in xs}))}，"
-                       f"排了 {(now - t0) / 3600:.1f} 小时）：照 5 小时那条收尾")
+    names = {w["key"]: w.get("name") for w in snap["windows"]}
     free = {h["host"]: [c for c in h["cards"] if not c["procs"]] for h in snap.get("gpus", []) if not h["stale"]}
     keep["elsewhere"] = []
     for h in snap.get("gpus", []):
@@ -398,8 +434,8 @@ def scan_gpus(snap: dict, plan: str, ours: dict[str, str], last: dict, out: list
                     for o, cs in free.items() if o != h["host"] and cs]
             if not idle:
                 continue
-            who = " ".join([ours.get(x.get("card")) or dict((w["key"], w.get("name")) for w in snap["windows"]).get(
-                x.get("card")) or os.path.basename((x.get("cwd") or "?").rstrip("/")), *NEED.findall(x["cmd"])])
+            who = " ".join([names.get(x.get("card")) or os.path.basename((x.get("cwd") or "?").rstrip("/")),
+                            *NEED.findall(x["cmd"])])
             key = digest(f"{h['host']} {who}")
             keep["elsewhere"].append(key)
             if key not in last.get("elsewhere", []):
@@ -429,85 +465,79 @@ def state_of(path: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("repos", nargs="*", help="the repos to scan (default: the current checkout)")
-    ap.add_argument("--todo", default="docs/todo.md", help="the ledger, relative to each repo's top")
-    ap.add_argument("--state", help="the first repo's state file, whose board-wide part is the one compared "
-                                    "(default <repo>/.humanize/dispatch-scan/state.json)")
+    ap.add_argument("repos", nargs="*", help="the repo to scan (default: the current checkout); with --lead, the repos "
+                                             "whose dispatchers the lead watches (default: dispatch.repos)")
+    ap.add_argument("--lead", action="store_true", help="the lead's round: the board-wide part and the dispatchers")
+    ap.add_argument("--todo", default="docs/todo.md", help="the ledger, relative to the repo's top")
+    ap.add_argument("--state", help="the state file (default <repo>/.humanize/dispatch-scan/state.json, "
+                                    "for the lead lead.json in the current checkout)")
     a = ap.parse_args()
-    tops = list(dict.fromkeys(git("-C", r, "rev-parse", "--show-toplevel").strip() for r in a.repos or ["."]))
-    paths = [os.path.abspath(a.state) if a.state and i == 0 else os.path.join(t, ".humanize", "dispatch-scan", "state.json")
-             for i, t in enumerate(tops)]
-    lasts = [state_of(p) for p in paths]
-    last = lasts[0]
+    if len(a.repos) > 1 and not a.lead:
+        ap.error("a dispatcher scans one repo; the lead (--lead) watches several")
+    repos = a.repos or (dispatch.FLEET.get("dispatch", {}).get("repos", []) if a.lead else ["."])
+    tops = list(dict.fromkeys(git("-C", os.path.expanduser(r), "rev-parse", "--show-toplevel").strip() for r in repos))
+    home = git("rev-parse", "--show-toplevel").strip() if a.lead else tops[0]
+    path = os.path.abspath(a.state) if a.state else os.path.join(
+        home, ".humanize", "dispatch-scan", "lead.json" if a.lead else "state.json")
+    last = state_of(path)
     now = time.time()
     keep: dict = {"ts": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="milliseconds")[:-6] + "Z",
                   "now": now,
                   "date": dt.date.today().isoformat()}
-    head: list[str] = []
     out: list[str] = []
     notes: list[str] = []
     again = last.get("date") != keep["date"]
     if again:
-        head.append(f"今天第一轮（{keep['date']}）：续定时，台账所有 open 条目从头分类")
-    keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items()}
+        out.append(f"今天第一轮（{keep['date']}）：续定时" + ("" if a.lead else "，台账所有 open 条目从头分类"))
+    keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items() if a.lead or k == "todo-dispatch"}
     for k, m in keep["skills"].items():
         if last.get("skills", {}).get(k) not in (None, m):
-            head.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}，整篇读完再往下走"
-                        f"（没有 Skill 工具就用 Read 整篇读 {os.path.realpath(SKILLS[k])}）；不是读 git diff："
-                        "压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 旧正文会回来")
-    repos = []
-    for top, rlast in zip(tops, lasts):
-        os.chdir(top)
-        r = {"top": top, "last": rlast, "keep": {}, "out": [], "notes": []}
+            out.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}，整篇读完再往下走"
+                       f"（没有 Skill 工具就用 Read 整篇读 {os.path.realpath(SKILLS[k])}）；不是读 git diff："
+                       "压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 旧正文会回来")
+    if not a.lead:
+        os.chdir(tops[0])
         branch = git("symbolic-ref", "--short", "HEAD").strip()
-        r["summary"] = [scan_todo(a.todo, rlast, r["out"], r["keep"]),
-                        scan_git(branch, rlast, r["out"], r["keep"], r["notes"])]
-        scan_ci(branch, rlast, r["out"], r["keep"], r["notes"])
-        repos.append(r)
+        summary = [scan_todo(a.todo, last, out, keep), scan_git(branch, last, out, keep, notes)]
+        scan_ci(branch, last, out, keep, notes)
     try:
         snap = dispatch.call("GET", "/api/windows")
     except OSError as e:
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
-    down = scan_hosts(snap, last, out, keep)
-    for r in repos:
-        r["summary"].append(scan_cards(snap, r["top"], down, r["last"], r["out"], r["keep"], again))
-    scan_timelines(snap, last.get("ts", ""), {k: r["out"] for r in repos for k in r["keep"]["cards"]}, out)
-    scan_fable(snap, out, notes)
-    ours = {k: c["name"] for r in repos for k, c in r["keep"]["cards"].items()}
-    try:
-        with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
-            plan = f.read()
-    except OSError:
-        plan = ""
-    scan_asks(plan, last, out, keep, again)
-    gpus = scan_gpus(snap, plan, ours, last, out, keep, now)
-
-    def said(xs: list[str]) -> str:
-        return f"（{'；'.join(xs)}）" if xs else ""
-
-    if len(repos) == 1:
-        r = repos[0]
-        found = head + r["out"] + out
-        tail = "，".join(filter(None, r["summary"] + [gpus])) + said(r["notes"] + notes)
+    if a.lead:
+        down = scan_hosts(snap, last, out, keep)
+        summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
+        repo_of = [in_repo(t) for t in tops]
+        scan_timelines(snap, last.get("ts", ""), {}, out, lambda w: any(p(w) for p in repo_of))
+        scan_fable(snap, out, notes)
+        try:
+            with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
+                plan = f.read()
+        except OSError:
+            plan = ""
+        scan_asks(plan, last, out, keep, again)
+        summary.append(scan_gpus(snap, plan, last, out, keep, now))
     else:
-        found = head + [f"[{os.path.basename(r['top'])}] {x}" for r in repos for x in r["out"]] + out
-        tail = "；".join([f"{os.path.basename(r['top'])}：{'，'.join(filter(None, r['summary']))}{said(r['notes'])}"
-                         for r in repos] + [gpus + said(notes)])
-    if found:
-        print(f"要处理 {len(found)} 项：")
-        print("\n".join(f"- {x}" for x in found))
+        down = scan_hosts(snap, last, [], keep)  # only to tell a card gone from its host not answering
+        cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
+        summary.append(f"本仓 {len(cards)} 张卡")
+        scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
+        scan_queued(snap, {k: c["name"] for k, c in cards.items()}, last, out, now)
+    tail = "，".join(filter(None, summary)) + (f"（{'；'.join(notes)}）" if notes else "")
+    if out:
+        print(f"要处理 {len(out)} 项：")
+        print("\n".join(f"- {x}" for x in out))
         print(f"其余：{tail}")
     else:
         print(f"无变化：{tail}。这一轮到此收尾。")
-    for i, (r, path) in enumerate(zip(repos, paths)):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        ignore = os.path.join(os.path.dirname(path), ".gitignore")
-        if not (a.state and i == 0) and not os.path.exists(ignore):
-            with open(ignore, "w") as f:
-                f.write("*\n")
-        with open(path + ".new", "w", encoding="utf-8") as f:
-            json.dump({**keep, **r["keep"]}, f, ensure_ascii=False, indent=1)
-        os.replace(path + ".new", path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ignore = os.path.join(os.path.dirname(path), ".gitignore")
+    if not a.state and not os.path.exists(ignore):
+        with open(ignore, "w") as f:
+            f.write("*\n")
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(keep, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".new", path)
     return 0
 
 

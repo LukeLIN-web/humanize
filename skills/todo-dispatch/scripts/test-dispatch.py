@@ -206,6 +206,18 @@ class DispatchNames(unittest.TestCase):
         self.assertEqual(BOARD.prompts[0], ("h2:999", "/rename proj-w5e"))
         self.assertEqual(out["name"], "proj-w5e")
 
+    def test_a_given_name_is_taken(self):
+        BOARD.new_name = "proj-3b"
+        rc, out = run("--name", "proj-dispatcher")
+        self.assertEqual((rc, out["name"], BOARD.prompts[0][1]), (0, "proj-dispatcher", "/rename proj-dispatcher"))
+
+    def test_a_given_name_another_card_has_is_not_taken(self):
+        BOARD.new_name = "proj-3b"
+        rc, out = run("--name", "other-cc")
+        self.assertEqual((rc, out["name"]), (0, "proj-3b"))
+        self.assertIn("'other-cc' is another card's name", out["warning"])
+        self.assertEqual([t for _, t in BOARD.prompts], ["do the item"])
+
     def test_rename_that_never_shows_warns_and_still_sends_the_prompt(self):
         BOARD.new_name = "proj-cc"
         BOARD.honor_rename = False

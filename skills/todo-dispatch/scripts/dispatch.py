@@ -1,7 +1,7 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
 read one's timeline, close one that has handed over.
 
-    python3 dispatch.py <host> <cwd> <prompt-file>
+    python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>]
 
 <host> is the board's label for the machine (the `host` field of /api/windows, e.g. "box1");
 the board's own label spawns locally, a peer label spawns on that peer. Prints the new
@@ -31,8 +31,9 @@ The session name is the card's address (todo claims, issue start comments, SendM
 Claude Code derives it as `<project dir>-<2 hex>`: 256 values, never checked for clashes, so any
 session started later in the same dir can come up with the card's name. Every new card is renamed
 (`/rename`) before the prompt goes in, to a name no other card on the board has and Claude Code
-never derives: `<project dir>-w<2 hex>`. If the board never shows the new name, the prompt still
-goes in and the printed JSON carries a `warning`.
+never derives: `<project dir>-w<2 hex>`, or the --name given (a repo's dispatcher is opened as
+`<project dir>-dispatcher`; a name another card has is not taken). If the board never shows the new
+name, the prompt still goes in and the printed JSON carries a `warning`.
 
 Each new card then switches, for that session only, to Fable while the host's Claude account
 has used under FABLE_FULL% of its Fable weekly quota, else to Opus (user 2026-11-11), and the JSON prints the `model` it
@@ -189,15 +190,17 @@ def type_in(key: str, text: str) -> dict:
     return call("POST", f"/api/windows/{key}/prompt", {"text": text, "by": me()})
 
 
-def claim_unique_name(key: str, cwd: str) -> tuple[str | None, str | None]:
-    """`/rename` card `key` to a `<basename of cwd>-w<2 hex>` no other card on the board has.
-    Returns (name, warning); the warning says the card still has its derived name because the
-    board never showed the new one."""
+def claim_unique_name(key: str, cwd: str, want: str | None = None) -> tuple[str | None, str | None]:
+    """`/rename` card `key` to `want`, by default a `<basename of cwd>-w<2 hex>`, that no other
+    card on the board has. Returns (name, warning); the warning says the card still has its
+    derived name because the board never showed the new one, or `want` was taken."""
     now = cards()
     name = now.get(key, {}).get("name")
     taken = {w.get("name") for k, w in now.items() if k != key}
+    if want in taken:
+        return name, f"{want!r} is another card's name: the card keeps {name!r}"
     base = os.path.basename(cwd)
-    want = random.choice([n for n in (f"{base}-w{i:02x}" for i in range(256)) if n not in taken])
+    want = want or random.choice([n for n in (f"{base}-w{i:02x}" for i in range(256)) if n not in taken])
     r = type_in(key, f"/rename {want}")
     if r.get("ok"):
         for _ in range(15):
@@ -483,6 +486,7 @@ def main() -> int:
         return verbs[sys.argv[1]](sys.argv[2:])
     host, cwd, prompt_file = sys.argv[1:4]
     flow = sys.argv[5] if sys.argv[4:5] == ["--hmz"] else None
+    want = sys.argv[5] if sys.argv[4:5] == ["--name"] else None
     with open(prompt_file, encoding="utf-8") as f:
         text = f.read().strip()
     if text.startswith("/goal ") and len(text) >= GOAL_MAX_CHARS:
@@ -558,7 +562,7 @@ def main() -> int:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if r.get("ok") or epic else 3
     try:
-        name, warning = claim_unique_name(key, cwd)
+        name, warning = claim_unique_name(key, cwd, want)
     except OSError as e:
         name, warning = None, f"session name not checked ({e}): claims and messages by name can reach the wrong card"
     try:

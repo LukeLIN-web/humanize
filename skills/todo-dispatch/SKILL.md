@@ -1,7 +1,7 @@
 ---
 name: todo-dispatch
 description: >-
-  One tick of the todo dispatcher loop (`/loop 30m todo dispatch`) — open a claude-board card for every unclaimed open todo item, fix collaboration friction between the parallel sessions in the process (merge queue, SemVer, CI/CD), push the shared default branch through the gate, and run one gpu-priority round. Triggers: 看 todo 派活、没人做的开 session 去做、todo 派单循环、观察协作摩擦、dispatcher loop.
+  One tick of a repo's todo dispatcher loop (`/loop 30m todo dispatch`) — open a claude-board card for every unclaimed open todo item of its repo, fix collaboration friction between the parallel sessions in the process (merge queue, SemVer, CI/CD), push the shared default branch through the gate — or of the lead loop above the repos' dispatchers (`todo lead`): start and watch one dispatcher card per repo, relay what they ask the user, switch Fable cards to Opus, and run one gpu-priority round. Triggers: 看 todo 派活、没人做的开 session 去做、todo 派单循环、观察协作摩擦、dispatcher loop.
 argument-hint: "[可选：只看 todo 的哪一节]"
 ---
 
@@ -10,35 +10,39 @@ argument-hint: "[可选：只看 todo 的哪一节]"
 user 的原话（2026-10-14）：「你的任务就是看 todo，然后把没人做的，你新建 claude board card claude session 去做，没别的了，
 他们做完应该自己标注 todo done。你要研究的是观察协作摩擦、在流程上解决，考虑 merge queue、SemVer、CI/CD。」
 
-定时跑：`/loop 30m todo dispatch`，写纯文本，不写 `/todo-dispatch`：斜杠形式每轮把整篇正文重新注入一次，上下文涨到撑爆为止。本 skill 在会话开头用 Skill 调一次（插件装法下叫 `humanize:todo-dispatch`），之后何时重读见「每轮开头：扫描」。每轮按扫描和下面七步走完再停，不在两轮之间常驻。`/loop` 起的定时 7 天到期，末次触发后自己删掉、不报错，之后一轮都不跑：每天第一轮（本地 0 点那个小时）`CronList` 找到这条，`CronDelete` 掉再 `CronCreate` 一条同样的，7 天就到不了。
+**两层**（user 2026-12-06「感觉要分开， 你应该作为主 领导， 下面分每个repo card 分别loop， 这样层级」）：每个仓库一张**派单员**卡（会话名 `<仓库目录名>-dispatcher`，cwd 在那个仓库），只管自己仓库：台账、派卡、摩擦、推送、自己仓库卡的收尾和撞限换卡，正文是下面的「一轮七步」。上面一张**主派单员**卡（会话名 `<fleet 配置所在仓库的目录名>-lead`），不派条目：管全 board 的事——各仓派单员在不在、它们问 user 的转给 user、Fable 切 Opus、GPU 排程，正文是文末的「主派单员（一轮）」。要派的仓库列在 fleet 配置的 `dispatch.repos`，user 说「你也派 X 的 todo」就是往这里加一行。
 
-**派单员的会话名要手起**：会话名是别的会话找你的地址（派单里的「我是…」、issue 评论、SendMessage）。自动起的名会和同目录的会话撞。起循环的会话用 `claude -n <目录名>-dispatcher` 开，已经在跑的由 user 打 `/rename <目录名>-dispatcher`。会话起头查一次自己的名：
+定时跑：派单员 `/loop 30m todo dispatch`，主派单员 `/loop 30m todo lead`，写纯文本，不写 `/todo-dispatch`：斜杠形式每轮把整篇正文重新注入一次，上下文涨到撑爆为止。本 skill 在会话开头用 Skill 调一次（插件装法下叫 `humanize:todo-dispatch`），之后何时重读见「每轮开头：扫描」。每轮按扫描和那一层的步骤走完再停，不在两轮之间常驻。`/loop` 起的定时 7 天到期，末次触发后自己删掉、不报错，之后一轮都不跑：每天第一轮（本地 0 点那个小时）`CronList` 找到这条，`CronDelete` 掉再 `CronCreate` 一条同样的，7 天就到不了。没有 `/loop` 可打的（被主派单员开出来的卡）直接 `CronCreate`，分钟错开别的派单员。
+
+**会话名要手起**：会话名是别的会话找你的地址（派单里的「我是…」、issue 评论、SendMessage），也是主派单员认派单员的依据。自动起的名会和同目录的会话撞。主派单员开的派单员卡由 `dispatch.py --name` 起好名；手起的用 `claude -n <名>` 开，已经在跑的由 user 打 `/rename <名>`。会话起头查一次自己的名：
 
 ```bash
 p=$$; while [ "$p" -gt 1 ] && [ ! -f ~/.claude/sessions/$p.json ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name"), d.get("nameSource"))' ~/.claude/sessions/$p.json
 ```
 
-`nameSource` 是 `derived` 的，照常跑，每轮汇报第一句请 user 打 `/rename <目录名>-dispatcher`，每轮再查，查到改好为止。
+`nameSource` 是 `derived` 的，照常跑，每轮汇报第一句请 user 打 `/rename <名>`，每轮再查，查到改好为止。
 
-**前置一做完就叫醒你，定时照旧**：会话开头和每天第一轮（续定时那时）在 fleet 配置所在的仓库里跑一次 `setsid -f python3 <本 skill>/scripts/wake.py [<仓库>…] >> .humanize/dispatch-scan/wake.log 2>&1 < /dev/null`（仓库同扫描）。它不调模型，每两分钟看一次：台账里有条目刚做完、还有没认领的 open 条目，或者刚关掉的 issue 挡着还开着的 issue，就往你这张卡打一行 `todo dispatch（做完了什么）`，你照常跑一轮。你在忙它就等下一次再打；再起一次会替掉旧的那份，不会跑两份。`/loop` 不撤，它只在两轮之间多叫一轮。
+**fleet 配置**只有一份正本（见「目标仓库的接线」）；仓库里没有 `.humanize/fleet.yaml` 的派单员，本 skill 的脚本都带 `HUMANIZE_FLEET_CONFIG=<正本路径>` 跑（主派单员开卡时写进派单）。
+
+**前置一做完就叫醒你，定时照旧**（派单员）：会话开头和每天第一轮（续定时那时）在自己仓库根跑一次 `setsid -f python3 <本 skill>/scripts/wake.py >> .humanize/dispatch-scan/wake.log 2>&1 < /dev/null`。它不调模型，每两分钟看一次：台账里有条目刚做完、还有没认领的 open 条目，或者刚关掉的 issue 挡着还开着的 issue，就往你这张卡打一行 `todo dispatch（做完了什么）`，你照常跑一轮。你在忙它就等下一次再打；再起一次会替掉旧的那份，不会跑两份。`/loop` 不撤，它只在两轮之间多叫一轮。
 
 ## 角色
 
-你是派单员和流程维护者，**不做条目本身的活**。五件事：派活、看摩擦、修流程、推共享默认分支、照 GPU 排程转达和核对。
-条目的认领、进度、做完都由派出去的会话自己写；你只读台账、不替它们改条目。
+派单员是自己仓库的派单员和流程维护者，**不做条目本身的活**。四件事：派活、看摩擦、修流程、推共享默认分支。
+条目的认领、进度、做完都由派出去的会话自己写；你只读台账、不替它们改条目。GPU 排程和 Fable 切换归主派单员，派单员不做。
 
 ## 每轮开头：扫描
 
-在 fleet 配置所在的仓库里跑 `python3 <本 skill>/scripts/scan.py [<仓库>…]`：不带仓库只扫当前这个；要派活的仓库不止一个就都列上，各仓的行以 `[<目录名>]` 开头，全 board 的段只出一次（台账不在 `docs/todo.md` 就加 `--todo <路径>`）。它和上一轮比（状态在各仓的 `.humanize/dispatch-scan/`，不入库），列出这一轮要处理的事；比哪些见脚本开头的说明。
+派单员在自己仓库根跑 `python3 <本 skill>/scripts/scan.py`（台账不在 `docs/todo.md` 就加 `--todo <路径>`），主派单员在 fleet 配置所在的仓库根跑 `python3 <本 skill>/scripts/scan.py --lead`（扫 `dispatch.repos` 里各仓的派单员卡和全 board 的段）。它和上一轮比（状态在 `.humanize/dispatch-scan/`，不入库），列出这一轮要处理的事；比哪些见脚本开头的说明。
 
 - 打印「无变化：…。这一轮到此收尾。」：汇报就回这一行，这一轮结束：不推、不读卡、不走 GPU 排程、不重列等 user 的条目。只有上一轮第 5 步退出 3 时，先再跑一次第 5 步。
-- 否则只处理它列出的事，七步里和它们无关的跳过。
-- 「今天第一轮」：续定时（见上），台账的 open 条目全部重新分类，等 user 的条目在汇报里重列一次（还在问的卡、「待 user 拍板」的行，扫描在这一轮重新打印）。
+- 否则只处理它列出的事，步骤里和它们无关的跳过。
+- 「今天第一轮」：续定时（见上）；派单员把台账的 open 条目全部重新分类，等 user 的条目在汇报里重列一次（还在问的卡、「待 user 拍板」的行，扫描在这一轮重新打印）。
 - 「重读 skill」：用 Skill 工具把那一行点名的 skill 重新调一次、整篇读完再往下走。不是读 `git diff`：压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 的话旧正文会回来。其余轮次照会话里已有的正文做。
 - 目标仓库根的 `CLAUDE.md` 自动加载；`CONTRIBUTING.md`（台账在哪、认领规则和工具、门禁、提交与推送）会话开头读一次，`git log` 里它改过再重读。摩擦台账（目标仓库的 `docs/collab-friction.md`，没有就建）要记一行或核「待核」的修补时才读。
 
-## 一轮七步
+## 派单员：一轮七步
 
 ### 1. 分类台账里的 open 条目
 
@@ -104,14 +108,15 @@ bash <本 skill>/scripts/push-shared-main.sh            # 在「推送」那行�
 | 6 | 推被拒，origin 刚前进 | 下一轮重跑；永远不 `--force` |
 | 2 | 推失败但不是因为 origin 前进（例如分支保护） | 看报错，告诉 user |
 
-### 6. GPU 排程
+### 6. GPU：归主派单员
 
-扫描列出 GPU 行或「排程到点」时，照 gpu-priority 的「在 todo-dispatch 的循环里」一节走一轮（user 2026-10-23「让 todo dispatch 自动调用一下这个 skill.」）；没列就只写「GPU 照排程」。gpu-priority 的正文在会话开头用 Skill 读一次（插件装法下 `humanize:gpu-priority`），重读的时机同本 skill。它只提醒 user 拍过板、已经到点的那几步，核对放卡和领卡；要新拍板的写进排程文件的「待 user 拍板」，由第 7 步转给 user。不管条目是不是你派的，全集群的卡都看。
+派单员不走 GPU 排程，也不转达放卡、领卡。要 GPU 的条目派单前读排程文件（第 2 步「选机器」）；扫描列出的「GPU 排队 5 小时」照第 7 步收卡。
 
 ### 7. 汇报
 
-一段短的：这一轮派了谁（卡、会话名、条目）、等 user 的事、新记的摩擦和修补进度、推送结果、GPU（提醒了谁接哪几张卡）。
-**等 user 的事只写扫描这一轮列出的**：新在问或停在对话框的卡、「待 user 拍板 新增」的行（原样列出）、这一轮分类成等 user 的条目，每条一句为什么。扫描这一轮没列的一个字不写：不写「其余还等你定：…」这种带名字的清单，也不写「和上次相同」。以前列过、还没答的由扫描在今天第一轮重新打印一次，只在那一轮重列。
+一段短的，写在自己卡里：这一轮派了谁（卡、会话名、条目）、等 user 的事、新记的摩擦和修补进度、推送结果。
+有要 user 定的事，汇报的最后一行写 `【等 user 定】`：主派单员的扫描据此把你列成「在问」、转给 user；user 的答复由主派单员连原话打进你的卡，照原话办（原话在主派单员卡的 timeline 里核得到）。
+**等 user 的事只写扫描这一轮列出的**：新在问或停在对话框的卡、这一轮分类成等 user 的条目，每条一句为什么。扫描这一轮没列的一个字不写：不写「其余还等你定：…」这种带名字的清单，也不写「和上次相同」。以前列过、还没答的由扫描在今天第一轮重新打印一次，只在那一轮重列。
 **派出去的会话问 user 的话只落在它自己的 pane 里**，user 多半看不到：扫描列出在问、等对话框、停住、一轮结束的卡，读它最近的输出
 （`python3 <本 skill>/scripts/dispatch.py last <key 或会话名>` 印它最近写的三段全文，要连工具调用和输入一起看用 `tl`；跨机的卡由 board 转发；`dispatch.py cards` 一卡一行列出全部卡），在等 user 定的问题连同它给的选项和建议原样转给 user，
 并说明它停着占了什么（卡、服务）。转述台账里等 user 的条目前，当场重读那一条的现行文字，别用早先读到的（条目常被别的会话改过）。
@@ -119,9 +124,20 @@ user 已经裁定过的事不再问。不用 AskUserQuestion。
 
 **等卡 5 小时以上的卡收尾、关掉**（user 2026-11-03「以后如果一个 agent 要等 5 个小时以上卡, 你就让他 grace 结束, 把 card 关了, 到时候再开, 这样节省 token.」）：扫描列出「GPU 排队 5 小时」或 GPU 排队里多了某张卡时，看它是不是在等 GPU（最近几条输出是「等卡」「监视已重挂」这类、名下没有在跑的作业），是就按排程文件估它的领卡时刻：已经空等了 5 小时，或离领卡还有 5 小时以上，而且它手上没有不用卡的活，就用 `dispatch.py say` 让它收尾——在跑的作业和已登记的 gpu_wait 不停，做到哪、发射件、下一步写进 issue 或条目，会话内的 Monitor 和定时器撤掉，写一句「交接已写完，可以关卡」。下一轮核到交接写进了 issue 或条目，用 `python3 <本 skill>/scripts/dispatch.py close <key>` 关卡：它重读 timeline，没有这句、或这句之后它收到过 user 的输入（Stop hook、后台通知不算）或又动了手，就不关、印出原因（退出 5），照原因处理，不绕过它直接关——用 `/goal` 起的卡不能留到下一轮：目标没达成，goal 钩子不让它停，它写完交接后会每几秒被打回一次、回一句「还在等卡」，一直空转；这种卡发完收尾消息后在同一轮里跑 `dispatch.py close <key> --wait 900`，这句一落下就关（收尾消息让它先写交接、再写这句）。扫描列出「空转」的卡就是这种，核到交接写进了 issue 就关。关卡后在排程文件「没排的」记一行「等 <主机> <卡> 约 HH:MM → 重开卡续 <条目>」；领卡前约 30 分钟开新卡，派单里写「接着做 <条目>，先读 #N 最后的交接」。你自己给一件活定「排在后面、最早今晚」的那一刻就照这条判，不等它空转几轮。**只剩等 user 拍板的 `/goal` 卡清掉目标、卡留着**（user 2026-11-27「你能不能把stop hook关了」：名下没有在跑的作业、目标只差 user 的选择时，goal 钩子每几秒把它打回一次，它每次重答一遍同样的问题）：`dispatch.py say <key> '/goal clear'`，过一分钟重读 timeline，没有新的 `Stop hook feedback` 才算清掉；卡不关，user 在它卡里直接答。转它的【等 user 定】的那一轮就清，扫描列出「空转」的也当轮清，不等 user 来说。清不掉的才让它把选项、建议和下一步写进 issue，核到就关（user 2026-11-18「可以」），排程文件「没排的」记「等 user 定 <哪件> → 重开卡续 <条目>」，user 答了再开卡，派单里写 user 的答复原话和「先读 #N 最后的交接」。空着的卡、做完的要卡条目的卡照旧不关（只用 CPU 的条目做完就关，见第 2 步「只用 CPU 的条目」）；在跑作业、等批尾、盯长作业的卡也不收（user 2026-11-26「不收卡、维持现状」）。
 
-**Fable 周额度满了的账号，卡切成 Opus**（user 2026-11-13；2026-11-16「dispatch skill 还要负责一个事情, 就是把 fable 满了的切换到 opus.」）：扫描按账号读「Current week (Fable)」，列出要切的卡：到 100% 的账号上 `model` 还是 Fable 的卡，用 `dispatch.py model <key> opus` 切成 Opus，不等它撞限：全 board 的卡都切，不只这个仓库的、不只你派的；派单员自己那张也切（user 2026-11-16「让我到 100% 时自己切成 Opus 接着跑」）：撞限之后自己就停住、切不了，所以自己那个账号到 95% 扫描就列出它，那一轮切，汇报里说一句。扫描列出「撞限」的卡已经停住、后台通知也不会处理：切完再用 `dispatch.py say` 打一句让它接着做，并列出停着这段它没处理的后台通知（timeline 里撞限之后的 `user_text`）。汇报里说切了哪几张、哪个账号、撞限的停了多久。不等 user 来切；到那个账号的 `resets` 之前不切回 Fable。`dispatch.py model` 报卡停在对话框上的，是那张卡在等 user 选：不切，汇报里说一句。各账号的读数用 `dispatch.py usage` 看。
+**撞了 Fable 周额度的卡切 Opus 接着做**：扫描列出本仓的卡「撞限」、撞的是 Fable 的，用 `dispatch.py model <key> opus` 切成 Opus，再用 `dispatch.py say` 打一句让它接着做，并列出停着这段它没处理的后台通知（timeline 里撞限之后的 `user_text`）；`model` 报卡停在对话框上的，是它在等 user 选：不切，汇报里说一句。没撞限就先切的事归主派单员。
 
 **撞限停住的卡，当轮换个账号开新卡接着做**（user 2026-11-30「一张卡撞限停了 你换个卡发啊.」）：扫描列出「撞限」、撞的是 5 小时窗或全模型周额度（切 Opus 没用）的卡，不等它重置，也不只报一句「停着」。先用 `dispatch.py last <key>` 和条目读出它做到哪、哪些产物已经落盘，当轮用 host `auto` 另开一张卡（`auto` 会跳过撞限的账号），派单里写明接的是哪张卡的活、已有的进度和产物在哪、从哪一步接着做，以及「原卡重置后要是又动起来，先读它的对话再动手」。原卡不关、不碰。
+
+## 主派单员（一轮）
+
+主派单员不分类、不派条目、不推送，扫描（`scan.py --lead`）列出什么就做什么，四件事：
+
+1. **派单员在不在**：扫描列出「派单员不在：<名>（<仓库>）」，开一张：派单写进 scratchpad 的文件，`HUMANIZE_FLEET_CONFIG=<正本> python3 <本 skill>/scripts/dispatch.py auto <仓库> <文件> --name <名>`，单段：「我是 <你的会话名>（<主机>），主派单员。你是 <仓库目录名> 的派单员：用 Skill 调 humanize:todo-dispatch 整篇读完，照「派单员」那层做；脚本都带 HUMANIZE_FLEET_CONFIG=<正本>。起手：CronCreate 每 30 分钟（分钟错开 <别的派单员的分钟>）、prompt `todo dispatch`、recurring；在仓库根起 wake.py；然后跑第一轮。GPU 排程和没撞限的 Fable 切换归我；要 user 定的事汇报末行写【等 user 定】，我转给 user。」输出带 `warning`（名字被占、没改成）就汇报里报出来。派单员卡不见了也照这条重开；它所在主机不应答时不开（扫描不列）。
+2. **转 user 的话**：扫描列出某个派单员「在问」「等对话框」「停住」，`dispatch.py last <名>` 读它最后的汇报，把要 user 定的连选项和建议原样转给 user（照第 7 步的转法）。user 在你卡里答了，用 `dispatch.py say <名>` 把 user 原话连时间打给那个派单员，不改写、不替它定。派单员问的是 GPU 怎么分，按 gpu-priority 答它，不转 user。
+3. **Fable 切 Opus**（user 2026-11-13；2026-11-16「dispatch skill 还要负责一个事情, 就是把 fable 满了的切换到 opus.」）：扫描按账号读「Current week (Fable)」，列出要切的卡：到 100% 的账号上 `model` 还是 Fable 的卡，用 `dispatch.py model <key> opus` 切成 Opus，不等它撞限：全 board 的卡都切，不只你开的。派单员和你自己那张到 95% 就切（user 2026-11-16「让我到 100% 时自己切成 Opus 接着跑」）：撞限之后自己就停住、切不了。扫描列出不属于任何派单员仓库的卡撞了 Fable 限，切完再 `dispatch.py say` 让它接着做。不等 user 来切；到那个账号的 `resets` 之前不切回 Fable。`dispatch.py model` 报卡停在对话框上的，是那张卡在等 user 选：不切，汇报里说一句。
+4. **GPU 排程**：扫描列出 GPU 行、「GPU 别处有空卡」「排程到点」「待 user 拍板」时，照 gpu-priority 的「在 todo-dispatch 的循环里」一节走一轮（user 2026-10-23「让 todo dispatch 自动调用一下这个 skill.」）；没列就只写「GPU 照排程」。gpu-priority 的正文在会话开头用 Skill 读一次，重读的时机同本 skill。全集群的卡都看，不管是哪个仓库的活。
+
+汇报：一段短的，写派单员开了谁、转了谁的什么话、切了哪几张卡、GPU（提醒了谁接哪几张卡、「待 user 拍板 新增」的行原样列出）。等 user 的事只写扫描这一轮列出的，规矩同第 7 步。每天第一轮续定时；主派单员不起 wake.py（叫醒它的事都在扫描里）。
 
 ## 不做
 
@@ -131,4 +147,4 @@ user 已经裁定过的事不再问。不用 AskUserQuestion。
 
 ## 目标仓库的接线
 
-本仓库公开：主机、路径、端口、账号这类接线一律写在目标仓库的 fleet 配置里，不写进本仓库。fleet 配置是 `$HUMANIZE_FLEET_CONFIG`，没设就是当前 git checkout 根下的 `.humanize/fleet.yaml`；`scripts/dispatch.py` 的 `fleet()` 读它，`board.dir`（board 的 checkout）、`board.aggregator` 和 `board.tunnel_port`（`board.tunnel_port`：别的主机到聚合 board 的隧道在本机这一头的端口；`board.aggregator`：隧道那头的主机，只用在印出的 ssh 命令里）、`dispatch.card_hosts`（能开新卡的主机，dispatch.py 拒绝别的）、`dispatch.shared_accounts`（同账号的主机，scan.py 按它合算 Fable 用量）和 `gpu.plan`（排程文件，scan.py 读它「接下来」里到点的行）由代码用，其余键（不开卡的主机和原因、用量命令）开卡前读一遍照做。台账、认领工具、门禁、推送规则照目标仓库的 `CLAUDE.md`、`CONTRIBUTING.md`。
+本仓库公开：主机、路径、端口、账号这类接线一律写在目标仓库的 fleet 配置里，不写进本仓库。fleet 配置是 `$HUMANIZE_FLEET_CONFIG`，没设就是当前 git checkout 根下的 `.humanize/fleet.yaml`；`scripts/dispatch.py` 的 `fleet()` 读它，`board.dir`（board 的 checkout）、`board.aggregator` 和 `board.tunnel_port`（`board.tunnel_port`：别的主机到聚合 board 的隧道在本机这一头的端口；`board.aggregator`：隧道那头的主机，只用在印出的 ssh 命令里）、`dispatch.card_hosts`（能开新卡的主机，dispatch.py 拒绝别的）、`dispatch.repos`（各有一张派单员卡的仓库，`scan.py --lead` 按它找派单员）、`dispatch.shared_accounts`（同账号的主机，scan.py 按它合算 Fable 用量）和 `gpu.plan`（排程文件，scan.py 读它「接下来」里到点的行）由代码用，其余键（不开卡的主机和原因、用量命令）开卡前读一遍照做。台账、认领工具、门禁、推送规则照目标仓库的 `CLAUDE.md`、`CONTRIBUTING.md`。

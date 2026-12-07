@@ -109,11 +109,15 @@ class Scan(unittest.TestCase):
             os.chdir(cwd)
         return out.getvalue()
 
-    def edit_state(self, **fields):
-        with open(self.state) as f:
+    def lead(self, *repos: str) -> str:
+        return self.scan("--lead", *(repos or [self.repo]), "--state", self.state + ".lead")
+
+    def edit_state(self, path: str = "", **fields):
+        path = path or self.state
+        with open(path) as f:
             s = json.load(f)
         s.update(fields)
-        with open(self.state, "w") as f:
+        with open(path, "w") as f:
             json.dump(s, f)
 
     def assertQuiet(self, out: str):
@@ -188,7 +192,8 @@ class Scan(unittest.TestCase):
         other = {"key": "h:2", "host": "h", "cwd": "/elsewhere", "name": "other-x", "status": "idle",
                  "triage": "asking", "triage_reason": "在问：which?"}
         self.board.windows = [card, other, {"key": "h:0", "host": "h", "cwd": self.repo,
-                                            "session_id": "me", "triage": "asking"}]
+                                            "session_id": "me", "triage": "asking"},
+                              {"key": "h:9", "host": "h", "cwd": self.repo, "name": "proj-lead", "triage": "asking"}]
         self.scan()
         card["triage_reason"] = "editing scan.py"  # still working: no news
         self.assertQuiet(self.scan())
@@ -203,6 +208,7 @@ class Scan(unittest.TestCase):
         other = {"key": "g:1", "host": "g", "cwd": "/elsewhere", "name": "other-x", "triage": "working"}
         self.board.windows = [card, other]
         self.scan()
+        self.lead()
 
         def line(text: str, by=None, kind="user_text"):
             return {"ts": dt.datetime.now(dt.timezone.utc).isoformat()[:23] + "Z", "kind": kind,
@@ -218,38 +224,50 @@ class Scan(unittest.TestCase):
         self.assertRegex(out, r"卡 proj-w01 收到 user 输入 2 条，最近一条（\d\d:\d\d UTC）：「先别跑，等我看完」")
         self.assertNotIn("派你做 A", out)
         self.assertIn("空转：proj-w01", out)
-        self.assertIn("撞限：other-x", out)
+        self.assertNotIn("other-x", out)  # a Fable limit outside the repo is the lead's
         self.assertQuiet(self.scan())  # the same lines are not news again
+        self.board.events["g:1"].append(line("You've hit your Fable limit · resets 4am", kind="assistant_text"))
+        self.board.events["h:1"].append(line("You've hit your Fable limit · resets 4am", kind="assistant_text"))
+        out = self.lead()
+        self.assertIn("撞限：other-x", out)
+        self.assertNotIn("proj-w01", out)  # a repo's card is its dispatcher's
+        self.assertIn("撞限：proj-w01", self.scan())
 
     def test_fable_cards_on_a_used_up_account(self):
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": "/x", "name": "a", "model": "claude-fable-5-2"},
                               {"key": "g:1", "host": "g", "cwd": "/x", "name": "b", "model": "claude-fable-5-2"},
                               {"key": "g:2", "host": "g", "cwd": "/x", "name": "me", "session_id": "me",
+                               "model": "claude-fable-5-2"},
+                              {"key": "g:3", "host": "g", "cwd": "/x", "name": "x-dispatcher",
                                "model": "claude-fable-5-2"}]
         self.board.fable = {"h": 100, "g": 96}
-        out = self.scan()
+        self.assertNotIn("Fable", self.scan())  # the lead switches them
+        out = self.lead()
         self.assertIn("Fable 周额度 100%（h 的账号）：切 Opus a", out)
-        self.assertIn("Fable 周额度 96%（g 的账号）：切 Opus me（自己）", out)
+        self.assertIn("Fable 周额度 96%（g 的账号）：切 Opus me（自己）、x-dispatcher（派单员）", out)
         self.assertNotIn("Opus b", out)
 
     def test_gpu_rows_and_plan_times(self):
         host = {"host": "h", "stale": False, "cards": [{"index": 0, "procs": []}, {"index": 1, "procs": [{}]}],
                 "claims": [], "waiting": []}
         self.board.gpus = [host]
+        self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-dispatcher"}]
+        self.lead()
+        self.assertQuiet(self.lead())
         self.scan()
-        self.assertQuiet(self.scan())
         host["cards"][0]["procs"] = [{}]
         host["waiting"] = [{"card": "", "cwd": "/w/job", "cmd": "gpu_wait --need-gb 40 --num-gpus 2 -- x"}]
-        out = self.scan()
+        self.assertNotIn("GPU", self.scan())  # GPUs are the lead's
+        out = self.lead()
         self.assertIn("GPU h：被占 smi 0；排队 +job --need-gb 40 --num-gpus 2", out)
         plan = os.path.join(self.root, "plan.md")
         soon = dt.datetime.now() - dt.timedelta(minutes=1)
         with open(plan, "w") as f:
             f.write(f"## 现在\n- 00:00 x\n## 接下来\n- 约 {soon:%H:%M} 放 0-3 给 job\n"
                     f"- {soon:%H:%M} 已提醒 job\n## 没排的\n")
-        self.edit_state(now=soon.timestamp() - 60)
+        self.edit_state(self.state + ".lead", now=soon.timestamp() - 60)
         with mock.patch.dict(scan.dispatch.FLEET, {"gpu": {"plan": plan}}):
-            out = self.scan()
+            out = self.lead()
         self.assertIn(f"GPU 排程到点（{soon:%H:%M}）：约 {soon:%H:%M} 放 0-3 给 job", out)
         self.assertNotIn("已提醒", out)
 
@@ -257,11 +275,11 @@ class Scan(unittest.TestCase):
         host = {"host": "h", "stale": False, "cards": [], "waiting": [],
                 "claims": [{"card": "", "cwd": "/w/eval", "cuda": [i]} for i in (0, 1, 2, 4)]}
         self.board.gpus = [host]
-        self.scan()
+        self.lead()
         host["claims"] += [{"card": "", "cwd": "/w/train", "cuda": [5, 6]}]
-        self.assertIn("GPU h：锁 +train cuda 5–6\n", self.scan())
+        self.assertIn("GPU h：锁 +train cuda 5–6\n", self.lead())
         host["claims"] = host["claims"][1:4]
-        self.assertIn("GPU h：锁 eval cuda 0–2,4 → 1–2,4；锁 -train cuda 5–6\n", self.scan())
+        self.assertIn("GPU h：锁 eval cuda 0–2,4 → 1–2,4；锁 -train cuda 5–6\n", self.lead())
 
     def test_what_waits_on_the_user_is_listed_once_and_again_on_a_new_day(self):
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "status": "idle",
@@ -271,17 +289,19 @@ class Scan(unittest.TestCase):
         with open(plan, "w") as f:
             f.write("## 接下来\n## 待 user 拍板\n- 给 job 两张\n")
         with mock.patch.dict(scan.dispatch.FLEET, {"gpu": {"plan": plan}}):
-            self.assertIn("待 user 拍板 新增：给 job 两张", self.scan())
+            self.scan()
+            self.assertIn("待 user 拍板 新增：给 job 两张", self.lead())
             self.assertQuiet(self.scan())
+            self.assertNotIn("给 job", self.lead())
             with open(plan, "a") as f:
                 f.write("- 给 eval 一台\n")
-            out = self.scan()
+            out = self.lead()
             self.assertIn("待 user 拍板 新增：给 eval 一台", out)
             self.assertNotIn("给 job 两张", out)
             self.edit_state(date="2000-01-01")
-            out = self.scan()
-            self.assertIn("卡 proj-w01：在问：A 还是 B？（以前列过、还没答，今天重列一次）", out)
-            self.assertIn("待 user 拍板（以前列过、还没答，今天重列一次）：给 job 两张", out)
+            self.edit_state(self.state + ".lead", date="2000-01-01")
+            self.assertIn("卡 proj-w01：在问：A 还是 B？（以前列过、还没答，今天重列一次）", self.scan())
+            self.assertIn("待 user 拍板（以前列过、还没答，今天重列一次）：给 job 两张", self.lead())
             self.assertQuiet(self.scan())
 
     def test_a_card_queued_five_hours_for_gpus_is_reported_once(self):
@@ -302,45 +322,30 @@ class Scan(unittest.TestCase):
         self.assertNotIn("other-x", out)
         self.assertQuiet(self.scan())
 
-    def test_several_repos_in_one_scan(self):
+    def test_the_lead_watches_each_repos_dispatcher(self):
         side = os.path.join(self.root, "side")
-        git(self.root, "init", "-q", "--bare", "-b", "main", side + ".git")
         git(self.root, "init", "-q", "-b", "main", side)
-        git(side, "remote", "add", "origin", side + ".git")
-        git(side, "config", "user.email", "t@t")
-        git(side, "config", "user.name", "t")
-        os.makedirs(os.path.join(side, "docs"))
-        with open(os.path.join(side, "docs", "todo.md"), "w") as f:
-            f.write("- [ ] **side item S**\n")
-        git(side, "add", "-A")
-        git(side, "commit", "-q", "-m", "start")
-        git(side, "push", "-q", "origin", "main")
-        card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "working"}
-        other = {"key": "h:2", "host": "h", "cwd": "/w", "name": "side-w02", "triage": "working"}
-        self.board.windows = [card, other]
-        self.board.gpus = [{"host": "h", "stale": False, "cards": [{"index": 0, "procs": []}], "claims": [],
-                            "waiting": []}]
-        # the two scans the dispatcher ran one at a time, the second from an older scan.py ("since" per card)
-        self.scan("--todo", "docs/todo.md")
-        self.scan(side)
-        with open(os.path.join(side, ".humanize", "dispatch-scan", "state.json")) as f:
-            s = json.load(f)
-        s["cards"]["h:2"]["since"] = 0
-        with open(os.path.join(side, ".humanize", "dispatch-scan", "state.json"), "w") as f:
-            json.dump(s, f)
-        out = self.scan(self.repo, side)
-        self.assertQuiet(out)
-        self.assertRegex(out, r"^无变化：proj：未认领 2 条，main 与 origin 一致，本仓 1 张卡；side：未认领 1 条，.*本仓 1 张卡；GPU 1 台")
-        card.update(triage="asking", triage_reason="在问：A？")
-        other.update(triage="asking", triage_reason="在问：S？")
-        self.board.gpus[0]["cards"][0]["procs"] = [{}]
-        out = self.scan(self.repo, side)
-        self.assertIn("- [proj] 卡 proj-w01：在问：A？", out)
-        self.assertIn("- [side] 卡 side-w02：在问：S？", out)
-        self.assertEqual(out.count("GPU h："), 1)
-        self.assertQuiet(self.scan(self.repo, side))
-        for repo in (self.repo, side):
-            self.assertEqual(git(repo, "status", "--porcelain"), "")
+        mine = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-dispatcher", "triage": "working"}
+        worker = {"key": "h:2", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "asking",
+                  "triage_reason": "在问：A？"}
+        self.board.windows = [mine, worker]
+        self.lead(self.repo, side)
+        out = self.lead(self.repo, side)
+        self.assertIn(f"派单员不在：side-dispatcher（{side}）", out)  # every round until it is opened
+        self.assertNotIn("proj-w01", out)  # a repo's other cards are its dispatcher's
+        self.board.windows.append({"key": "g:1", "host": "g", "cwd": side, "name": "side-dispatcher",
+                                   "triage": "working"})
+        self.assertIn("卡 新出现：side-dispatcher", self.lead(self.repo, side))
+        mine.update(triage="asking", triage_reason="在问：L12 做不做？")
+        out = self.lead(self.repo, side)
+        self.assertIn("卡 proj-dispatcher：在问：L12 做不做？", out)
+        self.assertRegex(out, r"其余：派单员 2/2 张")
+        with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"repos": [self.repo, side]}}):
+            self.assertQuiet(self.scan("--lead", "--state", self.state + ".lead"))
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.scan(self.repo, side)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
     def test_a_newly_failed_ci_run_is_reported_once(self):
         runs = [{"databaseId": 2, "name": "ci", "status": "completed", "conclusion": "failure",
