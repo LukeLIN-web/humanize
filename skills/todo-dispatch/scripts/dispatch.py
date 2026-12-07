@@ -75,7 +75,8 @@ input a person typed (person_typed) and made no tool call; else it closes nothin
 and exits 5. `--wait` polls the timeline every 20 s up to that long for the HANDOFF line (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
-did not land. Every line this script types shows on the card's timeline as sent by the card it
+did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
+permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).
 """
 import datetime
@@ -445,6 +446,10 @@ def show_usage(said: list[str]) -> int:
 
 def say(said: list[str]) -> int:
     w = find_card(said[0])
+    if w.get("status") == "waiting":
+        print(f"NOT sent to {w['key']} ({w.get('name')}): the card sits on a dialog ({w.get('waiting_for') or '?'}); "
+              "text typed now answers or dismisses it, so the person answers it first")
+        return 3
     r = type_in(w["key"], " ".join(said[1:]))
     print(f"{'sent to' if r.get('ok') else 'NOT sent to'} {w['key']} ({w.get('name')})"
           + ("" if r.get("ok") else f": {r.get('error')}"))

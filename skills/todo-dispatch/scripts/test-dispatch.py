@@ -647,6 +647,12 @@ class Cards(unittest.TestCase):
             rc, out = self.cli("say", "proj-w05", "收尾吧", "然后写交接")
         self.assertEqual((rc, BOARD.prompts, BOARD.senders), (0, [("h2:5", "收尾吧 然后写交接")], ["other-w06"]))
         self.assertIn("sent to h2:5", out)
+        BOARD.prompts.clear()
+        BOARD.windows["h2:5"].update(status="waiting", waiting_for="AskUserQuestion")
+        rc, out = self.cli("say", "proj-w05", "/goal clear")
+        BOARD.windows["h2:5"].update(status="idle", waiting_for=None)
+        self.assertEqual((rc, BOARD.prompts), (3, []))
+        self.assertIn("sits on a dialog (AskUserQuestion)", out)
 
     def test_cards_one_line_each_and_a_filter(self):
         rc, out = self.cli("cards")
