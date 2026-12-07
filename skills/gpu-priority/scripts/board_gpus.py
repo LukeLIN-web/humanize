@@ -3,8 +3,12 @@ name, else project and command), the gpu_wait claims, and who is still queued
 for a card. Reads the `gpus` rows of the board's /api/windows (claude-board
 core/gpus.py), the same data the board's GPUs panel draws.
 
-    python3 board_gpus.py
+    python3 board_gpus.py [host ...] [--brief]
+
+A host argument keeps the hosts whose name contains it. --brief leaves out the
+per-card rows: only the host headers and the CLAIM, WAIT and FREE lines.
 """
+import argparse
 import functools
 import os
 import re
@@ -50,12 +54,18 @@ def label(p: dict, names: dict[str, str], age: bool = True) -> str:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("hosts", nargs="*", help="only the hosts whose name contains one of these")
+    ap.add_argument("--brief", action="store_true", help="no per-card rows")
+    args = ap.parse_args()
     snap = dispatch.call("GET", "/api/windows")
     names = {w["key"]: w.get("name") or w["key"] for w in snap["windows"]}
     free: dict[str, list[int]] = {}
     for h in snap.get("gpus", []):
+        if args.hosts and not any(a in h["host"] for a in args.hosts):
+            continue
         print(f'== {h["host"]}{"  STALE" if h["stale"] else ""}')
-        for c in h["cards"]:
+        for c in [] if args.brief else h["cards"]:
             used = f'{c["used_mb"] / 1024:5.1f}/{c["total_mb"] / 1024:.0f}G' if c["total_mb"] else "  N/A"
             util = c["util"] if c["util"] is not None else "-"
             for k, p in enumerate(c["procs"] or [None]):
