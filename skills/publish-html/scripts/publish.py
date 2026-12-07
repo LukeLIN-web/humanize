@@ -10,13 +10,13 @@ publish unchanged pages again. Run from the repo root.
     python3 publish.py --mark PAGE  # after publishing PAGE: record what is now live
 
 Each item carries, beside its url, the account the session publishes as (the login email before the @): a URL of
-another account reads as "artifact not found", and the account name says whose page it is. skip_accounts and
+another account reads as "artifact not found", and the account name says whose page it is. allow_accounts and
 accounts are keyed by that name, since what a host can publish to follows its login, which can change.
 
 publish.json:
     {"title_prefix": "Proj_",                  # every page's <title> starts with it
      "leak": "node\\d+|/shared/|outputs/",      # regex a page read outside the lab must not match
-     "skip_accounts": ["accountA"],             # claude.ai accounts that cannot reach these URLs
+     "allow_accounts": ["accountA", "accountB"], # the only claude.ai accounts that publish; omit to let any publish
      "accounts": {"accountB": {"docs/html/idea.html": "https://claude.ai/artifact/…"}},
                                                 # an account that keeps its own copies: only these pages, to these URLs
      "pages": {"docs/html/idea.html": {"url": "https://claude.ai/artifact/…"},
@@ -110,11 +110,12 @@ def account():
 
 def target(cfg, who):
     """the pages account `who` publishes, with its URLs, and the suffix its cache entries carry"""
+    allow = cfg.get("allow_accounts")
+    if allow is not None and who not in allow:
+        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发；换台登录这些账号的机器发")
     own = cfg.get("accounts", {}).get(who)
     if own is not None:
         return {page: {**cfg["pages"][page], "url": url} for page, url in own.items()}, "@" + who
-    if who in cfg.get("skip_accounts", []):
-        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 看不到这些 URL，换台登录别的账号的机器发")
     return cfg["pages"], ""
 
 
