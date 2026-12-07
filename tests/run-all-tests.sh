@@ -56,87 +56,20 @@ echo "========================================"
 echo "Parallel jobs: $MAX_JOBS"
 echo ""
 
-# Test suites to run
-TEST_SUITES=(
-    "test-template-loader.sh"
-    "test-bash-validator-patterns.sh"
-    "test-todo-checker.sh"
-    "test-plan-file-validation.sh"
-    "test-template-references.sh"
-    "test-state-exit-naming.sh"
-    "test-stop-gate.sh"
-    "test-templates-comprehensive.sh"
-    "test-plan-file-hooks.sh"
-    "test-stop-hook-legacy-compat.sh"
-    "test-stop-hook-bg-allow.sh"
-    "test-goal-monitor-spawn.sh"
-    "test-error-scenarios.sh"
-    "test-ansi-parsing.sh"
-    "test-allowlist-validators.sh"
-    "test-finalize-phase.sh"
-    "test-codex-review-merge.sh"
-    "test-cancel-signal-file.sh"
-    "test-humanize-escape.sh"
-    "test-zsh-monitor-safety.sh"
-    "test-monitor-runtime.sh"
-    "test-monitor-e2e-deletion.sh"
-    "test-monitor-e2e-sigint.sh"
-    "test-gen-plan.sh"
-    "test-refine-plan.sh"
-    "test-task-tag-routing.sh"
-    "test-config-merge.sh"
-    "test-config-error-handling.sh"
-    "test-codex-hook-install.sh"
-    "test-unified-codex-config.sh"
-    "test-disable-nested-codex-hooks.sh"
-    # Session ID and Agent Teams tests
-    "test-session-id.sh"
-    "test-wiki-index.sh"
-    "test-agent-teams.sh"
-    # Ask Codex tests
-    "test-ask-codex.sh"
-    # Bitlesson tests
-    "test-bitlesson-select-routing.sh"
-    "test-bitlesson-validate-delta.sh"
-    "test-bitlesson-staleness.sh"
-    # Provider routing tests
-    "test-model-router.sh"
-    # Skill monitor tests
-    "test-skill-monitor.sh"
-    # Viz dashboard tests
-    "test-viz.sh"
-    "test-viz-isolation.sh"
-    "test-streaming.sh"
-    "test-app-auth.sh"
-    "test-app-routes-live.sh"
-    "test-cancel-session.sh"
-    "test-frontend-migration.sh"
-    "test-rlcr-sources.sh"
-    "test-style-compliance.sh"
-    # orchestrate skill scripts
-    "../skills/orchestrate/scripts/test-milestone-scripts.sh"
-    # todo-dispatch skill scripts
-    "../skills/todo-dispatch/scripts/test-dispatch.py"
-    "../skills/todo-dispatch/scripts/test-scan.py"
-    "../skills/todo-dispatch/scripts/test-wake.py"
-    # Robustness tests
-    "robustness/test-state-file-robustness.sh"
-    "robustness/test-session-robustness.sh"
-    "robustness/test-goal-tracker-robustness.sh"
-    "robustness/test-path-validation-robustness.sh"
-    "robustness/test-git-operations-robustness.sh"
-    "robustness/test-hook-input-robustness.sh"
-    "robustness/test-template-stress-robustness.sh"
-    "robustness/test-plan-file-robustness.sh"
-    "robustness/test-cancel-security-robustness.sh"
-    "robustness/test-timeout-robustness.sh"
-    "robustness/test-base-branch-detection.sh"
-    "robustness/test-setup-scripts-robustness.sh"
-    "robustness/test-concurrent-state-robustness.sh"
-    "robustness/test-hook-system-robustness.sh"
-    "robustness/test-template-error-robustness.sh"
-    "robustness/test-state-transition-robustness.sh"
-)
+# Test suites to run: every test-* the globs find, minus the skip table below.
+TEST_SUITES=()
+for suite_path in "$SCRIPT_DIR"/test-*.sh "$SCRIPT_DIR"/robustness/test-*.sh "$SCRIPT_DIR"/../skills/*/scripts/test-*; do
+    [[ -f "$suite_path" ]] && TEST_SUITES+=("${suite_path#"$SCRIPT_DIR"/}")
+done
+
+# Files the globs find that are not suites to run on their own, each with the reason.
+skip_reason() {
+    case "$1" in
+        test-helpers.sh) echo "helpers sourced by the suites" ;;
+        test-monitor-e2e-real.sh) echo "sourced and run by test-monitor-e2e-deletion.sh and test-monitor-e2e-sigint.sh" ;;
+        *) return 1 ;;
+    esac
+}
 
 # Tests that must be run with zsh (not bash)
 ZSH_TESTS=(
@@ -297,8 +230,8 @@ for suite in "${TEST_SUITES[@]}"; do
     exit_file="$OUTPUT_DIR/${safe_name}.exit"
     time_file="$OUTPUT_DIR/${safe_name}.time"
 
-    if [[ ! -f "$suite_path" ]]; then
-        echo "not found" > "$OUTPUT_DIR/${safe_name}.skip"
+    if reason=$(skip_reason "$suite"); then
+        echo "$reason" > "$OUTPUT_DIR/${safe_name}.skip"
         continue
     fi
 

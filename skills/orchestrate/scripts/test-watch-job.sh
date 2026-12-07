@@ -121,8 +121,11 @@ touch done.flag
 out=$($WJ --log 'logs/*.log' --done 'test -f done.flag' --every 0.2 --for 5); eq "done: exit 0" "$?" 0
 eq "done: DONE line and nothing else" "$out" "DONE: test -f done.flag"
 SP=$(python3 -c 'import os; print(os.getpid())')   # a pid that is already gone
-out=$($WJ --log 'logs/*.log' --pid $SP --every 0.2 --for 5); eq "pid gone: exit 2" "$?" 2
-has "pid gone: EXITED line" "$out" "EXITED: pid $SP gone"
+out=$($WJ --log 'logs/*.log' --pid $SP --every 0.2 --for 5); eq "pid gone at start: exit 2" "$?" 2
+has "pid gone at start: NO_PID line" "$out" "NO_PID: $SP not running on"
+sleep 1 & SP=$!   # a pid alive at the first arm that goes during the watch
+out=$($WJ --log 'logs/*.log' --pid $SP --every 0.2 --for 5); eq "pid gone later: exit 2" "$?" 2
+has "pid gone later: EXITED line" "$out" "EXITED: pid $SP gone"
 
 # ---------------------------------------------------------------- caps
 $WJ --log 'logs/*.log' --every 0.2 --for 0 --state st5.json >/dev/null 2>&1   # all of it lands in one round below
