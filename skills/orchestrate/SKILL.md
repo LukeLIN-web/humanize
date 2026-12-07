@@ -49,7 +49,7 @@ description: Run a multi-step engineering/research task as an orchestrator that 
 1. **摄入。** 读每一个被引用的文件（审计、计划、上一个 agent 的产出、当前分支状态）。`git status` 看未提交改动。
    共享工作树上别的会话的未提交改动先当别人的活（见 `parallel-session-commit-discipline`）；
    要改的文件正被别人改，用新文件 + import 绕开。
-2. **规划。** 把整个工作面写进 scratchpad 的 `orchestrate-todo.md`：按阶段排序，阶段内列出可并行的单元，
+2. **规划。** 工作面有两个以上阶段时，把它写进 scratchpad 的 `orchestrate-todo.md`（只有一个阶段的，仓库的 todo 条目和 issue 就是这份记录）：按阶段排序，阶段内列出可并行的单元，
    每个单元标出目标文件集，并确认阶段内各单元文件集两两不相交。计划随时改：user 的每次裁定、换口径、
    砍掉一项都当场写进 todo（砍掉的标「user 撤回」或 `[blocked]`，不悄悄消失）；user 中途问的问题也记一条，收尾逐条答。
 3. **派活 → 验收 → 提交**：照规则 3、5、6，一阶段一轮。
