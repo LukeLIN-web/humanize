@@ -156,7 +156,7 @@ SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full o
 WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
                       # Ranking by quota left per hour until the reset put 2% left an hour before the reset
                       # first; two cards opened there at 98% and every card on the account stopped within
-                      # the hour (user 2026-12-05「为啥还在<host> 发」)
+                      # the hour (user 2026-12-05「为啥还在[那台]发」)
 SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen 2026-11-30, a third card on a
                       # Max 5x account at 62% filled the window in 47 minutes and stopped all three
 PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
