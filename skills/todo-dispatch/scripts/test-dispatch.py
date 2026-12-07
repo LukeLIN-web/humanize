@@ -509,13 +509,13 @@ class DispatchAuto(unittest.TestCase):
         rc, out, err = self.auto()
         self.assertEqual((rc, out["host"], BOARD.windows["a:999"]["host"], out["model"]), (0, "a", "a", "opus"))
         self.assertIn("账号 b：周 40%", err)
-        self.assertRegex(err, r"账号 a：.*每小时可用 1\.8[0-9]%.*；选中")
+        self.assertRegex(err, r"账号 a：.*每小时可用 1\.(8[7-9]|9[01])%.*；选中")  # 90% over 47–48 h: the reset is to the hour
 
     def test_a_full_week_or_a_nearly_full_five_hour_window_is_skipped(self):
         BOARD.usage.update(a=reading(100), b=reading(5, session=85), c=reading(60, fable=60))
         rc, out, err = self.auto()
         self.assertEqual(out["host"], "c")
-        self.assertIn("跳过：周额度满", err)
+        self.assertIn("跳过：周额度到 95%", err)
         self.assertIn("跳过：5 小时窗 85%", err)
 
     def test_a_half_used_five_hour_window_goes_after_the_emptier_ones(self):
