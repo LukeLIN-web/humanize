@@ -1,6 +1,7 @@
 ---
 name: cross-repo-sync
-description: 跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 14 天一轮（SessionStart 钩子到期提醒）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
+description: >-
+  跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 14 天一轮（SessionStart 钩子到期提醒）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
 argument-hint: "[可选：只看哪个仓库或 topic]"
 ---
 

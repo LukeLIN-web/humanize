@@ -1,6 +1,7 @@
 ---
 name: gpu-priority
-description: 协调整个 claude-board 的 GPU 先后（跨项目、跨主机）——从 board 读全集群每张卡上是谁、谁在排队，把每张卡对回 board 上的卡片和 todo 条目，按「推迟它的代价 ÷ 它还要的卡时」排先后，按每件活的有用并行度上限依次分卡，出一份排程给 user 拍板，拍板后经 board 把各自那一段转给对应会话。Triggers: 协调 GPU、GPU 优先级、谁先用卡、卡不够分、整个 board 的优先级、一个 issue 用所有 GPU 还是分开、让某个项目先跑完、放几张卡给同学、这几张卡空着给别的活.
+description: >-
+  协调整个 claude-board 的 GPU 先后（跨项目、跨主机）——从 board 读全集群每张卡上是谁、谁在排队，把每张卡对回 board 上的卡片和 todo 条目，按「推迟它的代价 ÷ 它还要的卡时」排先后，按每件活的有用并行度上限依次分卡，出一份排程给 user 拍板，拍板后经 board 把各自那一段转给对应会话。Triggers: 协调 GPU、GPU 优先级、谁先用卡、卡不够分、整个 board 的优先级、一个 issue 用所有 GPU 还是分开、让某个项目先跑完、放几张卡给同学、这几张卡空着给别的活.
 argument-hint: "[可选：只排哪几台机器，或 user 刚给的先后]"
 ---
 

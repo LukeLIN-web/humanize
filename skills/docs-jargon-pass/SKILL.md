@@ -1,6 +1,7 @@
 ---
 name: docs-jargon-pass
-description: Use when docs read fine to the author but not to anyone else — 文档术语审查/把只有作者懂的词换成领域通用说法/新人读不懂文档/统一术语/jargon audit. Interactive sessions do not invoke it on their own, not even before a doc or HTML page is published or sent out: CI runs it, or the user names it. Catches made-up words, terms used before they are defined, one word with several meanings, internal names an outside reader cannot resolve (machines, local paths, run / checkpoint / dataset names, lineage modifiers like 「补跑的那份」), and 废话. Two passes — blind read first, then verify against the repo and rewrite.
+description: >-
+  Use when docs read fine to the author but not to anyone else — 文档术语审查/把只有作者懂的词换成领域通用说法/新人读不懂文档/统一术语/jargon audit. Interactive sessions do not invoke it on their own, not even before a doc or HTML page is published or sent out: CI runs it, or the user names it. Catches made-up words, terms used before they are defined, one word with several meanings, internal names an outside reader cannot resolve (machines, local paths, run / checkpoint / dataset names, lineage modifiers like 「补跑的那份」), and 废话. Two passes — blind read first, then verify against the repo and rewrite.
 argument-hint: "[docs 目录或文件列表,默认 docs/]"
 ---
 

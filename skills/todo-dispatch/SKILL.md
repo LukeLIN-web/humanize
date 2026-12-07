@@ -1,6 +1,7 @@
 ---
 name: todo-dispatch
-description: One tick of the todo dispatcher loop (`/loop 30m todo dispatch`) — open a claude-board card for every unclaimed open todo item, fix collaboration friction between the parallel sessions in the process (merge queue, SemVer, CI/CD), push the shared default branch through the gate, and run one gpu-priority round. Triggers: 看 todo 派活、没人做的开 session 去做、todo 派单循环、观察协作摩擦、dispatcher loop.
+description: >-
+  One tick of the todo dispatcher loop (`/loop 30m todo dispatch`) — open a claude-board card for every unclaimed open todo item, fix collaboration friction between the parallel sessions in the process (merge queue, SemVer, CI/CD), push the shared default branch through the gate, and run one gpu-priority round. Triggers: 看 todo 派活、没人做的开 session 去做、todo 派单循环、观察协作摩擦、dispatcher loop.
 argument-hint: "[可选：只看 todo 的哪一节]"
 ---
 

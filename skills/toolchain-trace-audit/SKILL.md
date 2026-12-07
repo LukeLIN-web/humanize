@@ -1,6 +1,7 @@
 ---
 name: toolchain-trace-audit
-description: Trace-first audit of our own agent tooling (CLI invocations, API call sites, hooks, plugins). Use when the user asks to review or improve "our CLI and API", 根据使用的 trace 看看钩子、CLI、API 有没有能改进的地方, 工具链体检, "audit our hooks/plugins", or after a tool-chain incident (hook wedge, silent review skip, runaway overseer). A skill's own text: skill-trace-review; one session's retro: learn.
+description: >-
+  Trace-first audit of our own agent tooling (CLI invocations, API call sites, hooks, plugins). Use when the user asks to review or improve "our CLI and API", 根据使用的 trace 看看钩子、CLI、API 有没有能改进的地方, 工具链体检, "audit our hooks/plugins", or after a tool-chain incident (hook wedge, silent review skip, runaway overseer). A skill's own text: skill-trace-review; one session's retro: learn.
 ---
 
 # Toolchain Trace Audit
