@@ -25,8 +25,10 @@ are only read. What it compares with the last round:
   asking and every row, so the report's 等 user part is this output and nothing kept in mind;
 - cards still on Fable whose account's Fable week is used up (the dispatcher's own card at 95%);
 - per GPU host: free cards, gpu_wait claims (one per holder, its cards as spans) and the queue; a
-  scanned repo's card whose gpu_wait has been queued 5 hours (the 5-hour rule); the rows of the
-  GPU plan's 「接下来」 whose time came;
+  scanned repo's card whose gpu_wait has been queued 5 hours (the 5-hour rule); any gpu_wait queued
+  an hour on one host while another host has idle cards, once until it stops being so (a launcher
+  that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
+  whose time came;
 - todo-dispatch's or gpu-priority's SKILL.md edited since (the line names the file to load again
   in full, since a diff of it does not replace the body a compaction brings back); the first
   round of a local day.
@@ -55,6 +57,7 @@ LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)
 # a time in a row of the plan's 「接下来」; one whose clause says 已 (已放、已提醒) is a past fact
 CLOCK = re.compile(r"(?:(\d{1,2})-(\d{1,2}) )?\b([01]?\d|2[0-3]):([0-5]\d)\b(?![^，。；\n]*已)")
 STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (the 5-hour rule)
+ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 
 
 def git(*args: str, check: bool = True) -> str:
@@ -385,6 +388,23 @@ def scan_gpus(snap: dict, plan: str, ours: dict[str, str], last: dict, out: list
         if now - t0 >= STILL > last.get("now", 0) - t0:
             out.append(f"GPU 排队 5 小时：{ours[key]}（{'、'.join(sorted({h for _, h in xs}))}，"
                        f"排了 {(now - t0) / 3600:.1f} 小时）：照 5 小时那条收尾")
+    free = {h["host"]: [c for c in h["cards"] if not c["procs"]] for h in snap.get("gpus", []) if not h["stale"]}
+    keep["elsewhere"] = []
+    for h in snap.get("gpus", []):
+        for x in h["waiting"]:
+            if not x.get("started_at") or now - x["started_at"] < ELSEWHERE:
+                continue
+            idle = [f"{o} smi {','.join(str(c['index']) for c in cs)}（{cs[0]['total_mb'] // 1024}G）"
+                    for o, cs in free.items() if o != h["host"] and cs]
+            if not idle:
+                continue
+            who = " ".join([ours.get(x.get("card")) or dict((w["key"], w.get("name")) for w in snap["windows"]).get(
+                x.get("card")) or os.path.basename((x.get("cwd") or "?").rstrip("/")), *NEED.findall(x["cmd"])])
+            key = digest(f"{h['host']} {who}")
+            keep["elsewhere"].append(key)
+            if key not in last.get("elsewhere", []):
+                out.append(f"GPU 别处有空卡：{who} 在 {h['host']} 排了 {(now - x['started_at']) / 3600:.1f} 小时，"
+                           f"空着的有 {'；'.join(idle)}：跑得了那类卡就让它也挂上（gpu-priority「只在别类卡上排着的活也算」）")
     if last.get("now"):
         start, end = dt.datetime.fromtimestamp(last["now"]), dt.datetime.fromtimestamp(now)
         for row in plan_rows(plan, "接下来"):
