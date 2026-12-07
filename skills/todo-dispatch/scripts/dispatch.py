@@ -125,7 +125,9 @@ def board_config() -> tuple[str, str]:
     board = FLEET.get("board", {})
     root = os.environ.get("CLAUDE_BOARD_DIR") or board.get("dir")
     if not root:
-        sys.exit("no board checkout: set CLAUDE_BOARD_DIR or board.dir in the fleet config (.humanize/fleet.yaml)")
+        sys.exit("no board checkout: no fleet config with board.dir was read (this checkout has no .humanize/fleet.yaml?). Set HUMANIZE_FLEET_CONFIG to the "
+                 "fleet config (the one copy that names board.dir and the hosts) and run again; CLAUDE_BOARD_DIR "
+                 "alone lists only this host unless its board has peers.")
     root = os.path.expanduser(root)
     # FLEET_PEERS unset first: a tmux server can carry a stale one from the board that spawned it
     port, token, peers = subprocess.run(

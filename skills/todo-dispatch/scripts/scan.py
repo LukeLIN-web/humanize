@@ -25,7 +25,9 @@ git, gh and the board are only read. What it compares with the last round:
   limit;
 - what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
   「待 user 拍板」 when it is new or edited; the first round of a day lists again every card still
-  asking and every row, so the report's 等 user part is this output and nothing kept in mind;
+  asking and every row, so the report's 等 user part is this output and nothing kept in mind; a
+  round that lists other things ends with the count of the old ones it did not list, and that
+  they stay out of the report;
 - (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
   lead's own included, at 95%: once it hits the limit it cannot switch);
 - (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule);
@@ -35,7 +37,8 @@ git, gh and the board are only read. What it compares with the last round:
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
   whose time came;
 - todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
-  in full, since a diff of it does not replace the body a compaction brings back); the first
+  in full, since a diff of it does not replace the body a compaction brings back, and says to pass
+  the Skill call an argument: without one the tool may answer "already loaded" with no body); the first
   round of a local day.
 """
 import argparse
@@ -246,8 +249,11 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
                 out.append(f"卡 新出现：{name}（{w.get('host')}）{'' if cls == 'working' else short(cls, 90)}")
         elif cls != p["class"] and cls != "working":
             out.append(f"卡 {name}：{short(cls, 110)}")
-        elif again and cls.startswith(("在问", "等对话框")):
-            out.append(f"卡 {name}：{short(cls, 110)}（以前列过、还没答，今天重列一次）")
+        elif cls.startswith(("在问", "等对话框")):
+            if again:
+                out.append(f"卡 {name}：{short(cls, 110)}（以前列过、还没答，今天重列一次）")
+            else:
+                keep["old_asks"] = keep.get("old_asks", 0) + 1
     for key, p in prev.items():
         if key not in cards and p.get("host") not in down:
             out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
@@ -382,6 +388,8 @@ def scan_asks(plan: str, last: dict, out: list[str], keep: dict, again: bool) ->
             out.append(f"待 user 拍板 新增：{row}")
         elif again:
             out.append(f"待 user 拍板（以前列过、还没答，今天重列一次）：{row}")
+        else:
+            keep["old_asks"] = keep.get("old_asks", 0) + 1
 
 
 def scan_queued(snap: dict, ours: dict[str, str], last: dict, out: list[str], now: float) -> None:
@@ -492,8 +500,9 @@ def main() -> int:
     keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items() if a.lead or k == "todo-dispatch"}
     for k, m in keep["skills"].items():
         if last.get("skills", {}).get(k) not in (None, m):
-            out.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}，整篇读完再往下走"
-                       f"（没有 Skill 工具就用 Read 整篇读 {os.path.realpath(SKILLS[k])}）；不是读 git diff："
+            out.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}、带一个参数"
+                       "（例如「循环里重读正文」），整篇读完再往下走：不带参数可能只回一句「已加载」、不给新正文；"
+                       f"回来的不是全文、或没有 Skill 工具，就用 Read 整篇读 {os.path.realpath(SKILLS[k])}。不是读 git diff："
                        "压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 旧正文会回来")
     if not a.lead:
         os.chdir(tops[0])
@@ -528,6 +537,8 @@ def main() -> int:
         print(f"要处理 {len(out)} 项：")
         print("\n".join(f"- {x}" for x in out))
         print(f"其余：{tail}")
+        if keep.get("old_asks"):
+            print(f"等 user 的旧问题 {keep['old_asks']} 件（今天第一轮列过、还没答）：这一轮的汇报里一个字不写")
     else:
         print(f"无变化：{tail}。这一轮到此收尾。")
     os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -298,6 +298,13 @@ class Scan(unittest.TestCase):
             out = self.lead()
             self.assertIn("待 user 拍板 新增：给 eval 一台", out)
             self.assertNotIn("给 job 两张", out)
+            self.assertIn("等 user 的旧问题 1 件（今天第一轮列过、还没答）：这一轮的汇报里一个字不写", out)
+            self.board.windows.append(dict(card, key="h:2", name="proj-w02", triage_reason="在问：C？"))
+            out = self.scan()
+            self.assertIn("卡 新出现：proj-w02", out)
+            self.assertIn("等 user 的旧问题 1 件", out)
+            self.board.windows.pop()
+            self.scan()
             self.edit_state(date="2000-01-01")
             self.edit_state(self.state + ".lead", date="2000-01-01")
             self.assertIn("卡 proj-w01：在问：A 还是 B？（以前列过、还没答，今天重列一次）", self.scan())
@@ -376,7 +383,8 @@ class Scan(unittest.TestCase):
         os.utime(self.skill, (1, 1))
         out = self.scan()
         self.assertIn("重读 skill：todo-dispatch 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 todo-dispatch", out)
-        self.assertIn(f"Read 整篇读 {os.path.realpath(self.skill)}）；不是读 git diff", out)
+        self.assertIn("、带一个参数（例如「循环里重读正文」）", out)
+        self.assertIn(f"就用 Read 整篇读 {os.path.realpath(self.skill)}。不是读 git diff", out)
         self.assertQuiet(self.scan())
 
     def test_the_default_state_file_leaves_the_tree_clean(self):
