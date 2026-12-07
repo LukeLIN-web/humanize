@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # rrun.sh <socket> <target> <host> <timeout_s> <command...>
 # Runs one command in the remote shell that tmux pane <target> (on socket <socket>) holds, and
-# prints its output; exits with its status, 3 if the pane is not on <host>, 124 on timeout.
+# prints its output; exits with its status, 2 if the session does not exist, 3 if the pane is not on
+# <host>, 124 on timeout (the command keeps running in the pane).
 # - <host> is what `hostname -s` prints there. A dropped ssh leaves the pane on the local
 #   shell, which would otherwise run the command and report local data as remote.
 # - The command travels base64-encoded and runs in a subshell where `clear` does nothing:
@@ -9,10 +10,11 @@
 # - Output taller than the pane is lost under a remote tmux layer (rrun says so): redirect it
 #   to a file and read that.
 set -u
-[ $# -ge 5 ] || { sed -n 2,10p "$0" >&2; exit 2; }
+[ $# -ge 5 ] || { sed -n 2,11p "$0" >&2; exit 2; }
 sock=$1 tgt=$2 host=$3 to=$4; shift 4
 T="tmux -L $sock"; u=$(date +%s%N | tail -c 9)
 b64=$(printf '%s' "$*" | base64 -w0)
+$T has-session -t "$tgt" 2>/dev/null || { echo "rrun: no tmux session $tgt on socket $sock" >&2; exit 2; }
 $T send-keys -t "$tgt" -X cancel 2>/dev/null # leave copy mode, or the keys are swallowed
 $T send-keys -t "$tgt" -l "[ \"\$(hostname -s)\" = $host ] && { echo B_${u}_\$(echo X); ( alias clear=:; eval \"\$(echo $b64 | base64 -d)\" ); echo M_${u}_RC=\$?_E; } || echo W_${u}_\$(echo WRONG_HOST)"
 sleep 0.3
@@ -30,6 +32,6 @@ for ((i = 0; i < to; i++)); do
   fi
   sleep 1
 done
-echo "TIMEOUT after ${to}s; pane tail:" >&2
+echo "TIMEOUT after ${to}s: the command is still running in the pane and a further rrun queues behind it. To keep waiting, run rrun again with the command 'true' and a longer timeout: it returns when this one ends, and this one's status is the M_${u}_RC= line in the pane. Pane tail:" >&2
 $T capture-pane -p -t "$tgt" | grep -v '^[[:space:]]*$' | tail -15 >&2
 exit 124

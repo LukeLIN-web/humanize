@@ -1,7 +1,7 @@
 ---
 name: remote-tmux
 description: >-
-  Use whenever anything must run on a remote machine over ssh — running code, checking files, training, GPU jobs, reading logs. Instead of one-shot `ssh host 'cmd'` calls, open one local tmux session, ssh once inside it, then drive the remote shell through tmux send-keys with the skill's rrun.sh. Triggers: remote, ssh, 远端, 远程.
+  Use whenever anything must run on a remote machine over ssh — running code, checking files, training, GPU jobs, reading logs. That includes a one-line read (`ssh host uptime`) and a `for h in …; do ssh $h …; done` loop over hosts. Instead of one-shot `ssh host 'cmd'` calls, open one local tmux session, ssh once inside it, then drive the remote shell through tmux send-keys with the skill's rrun.sh. Triggers: remote, ssh, 远端, 远程.
 ---
 
 # Remote work via tmux (ssh exactly once)
@@ -27,7 +27,7 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
    ```bash
    <skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> 60 true
    ```
-   `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 3: ssh failed and the pane is back on the local shell. Exit 124 prints the pane tail (password or host-key prompt, refused connection).
+   `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 2: no such local session. Exit 3: ssh failed and the pane is back on the local shell. Exit 124 prints the pane tail (password or host-key prompt, refused connection).
 
 4. **Open the remote tmux** (it survives a dropped connection: when rrun exits 3, send `ssh <host>` again in the same local session, then repeat steps 3 and 4):
    ```bash
@@ -41,17 +41,12 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
 ## Sending
 
 - **Shell commands** to a remote shell go through `<skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> <timeout_s> '<command>'`, not a wrapper of your own. Before every command it asserts the pane is on `<host>`; the command travels base64-encoded, so any quoting, `!` and multiple lines arrive intact; it prints the output and exits with the command's status. Output taller than the pane is lost (rrun says so; the command still ran): redirect it to a file and read the file.
-- **Other text** (a prompt to a remote agent, an answer to an interactive program): **send the text and the Enter separately**; send the text with `-l` (literal, so tmux does not interpret `;`, `$`, etc.):
-  ```bash
-  $T send-keys -t "$S" -l '<prompt text>'
-  sleep 1
-  $T send-keys -t "$S" Enter
-  ```
+- **Other text** (a prompt to a remote agent, an answer to an interactive program): see "Sending prompts" in `references/remote-agent.md`.
 
 ## Reading output / detecting completion
 
 - Read the pane (a prompt or a TUI; rrun already returns shell output): `$T capture-pane -p -t "$S" | grep -v '^$' | tail -20`.
-- Completion: `rrun.sh` polls shell commands; always set an upper bound on the wait. For long jobs, judge completion by artifacts (files appearing, byte counts growing), not by guessing from pane text.
+- Completion: an rrun that times out (exit 124) leaves its command running in the pane, and a further rrun queues behind it; rrun with the command `true` and a longer timeout waits for it. Start long jobs detached (`setsid … > log 2>&1 &`) and judge their completion by artifacts (files appearing, byte counts growing), not by pane text.
 
 ## Teardown and discipline
 

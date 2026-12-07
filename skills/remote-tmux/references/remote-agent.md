@@ -1,6 +1,6 @@
 # Remote agent CLI
 
-For when the remote side needs an agent of its own that you drive with prompts, instead of shell commands through `rrun.sh`. Steps refer to SKILL.md; prompts go as in its "Sending" (text with `-l`, Enter separately).
+For when the remote side needs an agent of its own that you drive with prompts, instead of shell commands through `rrun.sh`. Steps refer to SKILL.md.
 
 ## Core idea
 
@@ -28,3 +28,12 @@ For a **Claude Code parent**:
 $T send-keys -t "$S" 'cd <remote-workdir> && claude' Enter
 ```
 Wait until the selected CLI has finished starting (its input box / prompt appears in capture-pane) before sending the first prompt. Pass the selected CLI in the collaborator's handoff so any further remote collaborators use it too.
+
+## Sending prompts
+
+Also for an answer to an interactive program. Send the text and the Enter separately; send the text with `-l` (literal, so tmux does not interpret `;`, `$`, etc.):
+```bash
+$T send-keys -t "$S" -l '<prompt text>'
+sleep 1
+$T send-keys -t "$S" Enter
+```
