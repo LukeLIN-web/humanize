@@ -14,7 +14,7 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 
 ## 1. 挑 skill，抽 trace
 
-各机的 home 从 fleet 配置的 `dispatch.homes` 读。当前 checkout 的 `.humanize/fleet.yaml` 没写 `homes` 时（skill 仓库自己的 checkout 就没有），命令前加 `HUMANIZE_FLEET_CONFIG=<写了 homes 的那份 fleet.yaml>`；找不到配置就只读本机，stderr 会警告。stderr 的 `homes read:` 一行列出实际读了哪几台，少了的写进报告。`--list` 约 1 分钟，抽二十几个 skill 约 10 分钟，后台跑。
+各机的 home 从 fleet 配置的 `dispatch.homes` 读，脚本读的是当前目录所在 checkout 的 `.humanize/fleet.yaml`。定时卡开在写了 `homes` 的 checkout 里：就在卡的工作目录里用绝对路径跑脚本，不 `cd` 到 skill 仓库（它自己的 checkout 没有这份配置）。手动在别处跑，命令前加 `HUMANIZE_FLEET_CONFIG=<写了 homes 的那份 fleet.yaml>`。找不到配置就只读本机，stderr 会警告。stderr 的 `homes read:` 一行列出实际读了哪几台，少了的写进报告。`--list` 约 1 分钟，抽二十几个 skill 约 10 分钟，后台跑。
 
 ```bash
 python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv

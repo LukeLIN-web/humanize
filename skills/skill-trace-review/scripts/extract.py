@@ -2,10 +2,10 @@
 
     python3 extract.py <out_dir> --list [--days 7]
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
-    python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N]
+    python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N] [--text]
 
---list writes <out_dir>/skills.tsv: each skill invoked in the last --days days that resolves to a
-SKILL.md here, with its Claude invocation count (Skill calls and slash commands), its path reads
+--list writes <out_dir>/skills.tsv: each skill invoked in the last --days days (by the time of the
+invocation itself, not of the file it sits in) that resolves to a SKILL.md here, with its Claude invocation count (Skill calls and slash commands), its path reads
 (sessions that read the whole SKILL.md by path: mostly subagents, review and apply agents among
 them), its Codex full reads (a tool call that cats the SKILL.md), the SKILL.md size,
 (count + path_reads + codex_full_reads) x size (what loading it cost) and the resolved path,
@@ -14,10 +14,13 @@ largest cost first.
 --calls prints every tool call of the given Claude transcripts or Codex rollouts untruncated
 (the trace files cut them): index, time, tool, the whole input, and with --results N the first N
 characters of its result. --grep keeps the calls whose input matches; the last line per file is
-the count, so counting a command is one call.
+the count, so counting a command is one call. --text also prints, in order, what the user wrote
+(`[user]`; a task notification is cut to its status and summary) and the model's text (`[model]`),
+whole; --grep then keeps the texts that match too.
 
 With skill names, one file per skill, <out_dir>/<skill>.txt: for each invocation (newest first,
-the newest --keep) the transcript path, how it was invoked (Skill tool call, /slash command, or `Read(path)`: a
+the newest --keep) the transcript path, how it was invoked (Skill tool call, /slash command typed by the user (a command tag quoted inside a
+tool result or a summary is not one), or `Read(path)`: a
 session that was never handed the skill and read the whole SKILL.md by path, as a subagent told to
 "read it by path" does; counted once per session), the user's message before it, and what the session did next: `A:` the model's text, `T:` tool calls,
 `R:` short tool results, `HUMAN:` the user's next messages (stops after the third, or 260 events).
@@ -163,8 +166,8 @@ def read_kind(piece: str) -> str:
 
 
 def rollout(raw: str):
-    """One Codex rollout: start, cwd, turns, and (turn, skill, kind, command) per SKILL.md named in a
-    tool call, plus (turn, "", "compacted", "") per compaction. Skill lists in the prompt are not tool calls."""
+    """One Codex rollout: start, cwd, turns, and (turn, skill, kind, command, time) per SKILL.md named in a
+    tool call, plus (turn, "", "compacted", "", time) per compaction. Skill lists in the prompt are not tool calls."""
     start = cwd = ""
     turn, rows = 0, []
     keep = ('"session_meta"', '"compacted"', '"task_started"', "SKILL.md")
@@ -174,13 +177,13 @@ def rollout(raw: str):
         if t == "session_meta":
             start, cwd = p.get("timestamp") or e.get("timestamp", ""), p.get("cwd", "")
         elif t == "compacted":
-            rows.append((turn, "", "compacted", ""))
+            rows.append((turn, "", "compacted", "", e.get("timestamp", "")))
         elif t == "event_msg" and p.get("type") == "task_started":
             turn += 1
         elif t == "response_item" and p.get("type") in ("custom_tool_call", "function_call"):
             for piece in PIECE.split(str(p.get("input") or p.get("arguments") or "")):
                 for m in SKILL_PATH.finditer(piece):
-                    rows.append((turn, m.group(1), read_kind(piece), piece.strip()[-160:]))
+                    rows.append((turn, m.group(1), read_kind(piece), piece.strip()[-160:], e.get("timestamp", "")))
     return start, cwd, turn, rows
 
 
@@ -205,6 +208,13 @@ def text_of(content, n):
             elif b.get("type") == "tool_result":
                 out.append(text_of(b.get("content"), n))
     return " ".join(out)[:n]
+
+
+def typed(content) -> str:
+    """The text blocks of a message, without its tool results."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
 def is_human(e):
@@ -242,8 +252,9 @@ def invocations(e):
                         for m in SKILL_PATH.finditer(piece):
                             yield m.group(1), "Read(path) " + piece.strip()[-200:]
     elif e.get("type") == "user":
-        t = text_of(e.get("message", {}).get("content"), 2000)
-        for m in CMD.finditer(t):
+        t = typed(e.get("message", {}).get("content"))
+        m = CMD.search(t[:2000]) if t.lstrip().startswith(("<command-message>", "<command-name>")) else None
+        if m:
             a = re.search(r"<command-args>(.*?)</command-args>", t, re.S)
             yield m.group(1), "/" + m.group(1) + " " + (a.group(1)[:300] if a else "")
 
@@ -307,6 +318,7 @@ def opt(args, name, default):
 
 def list_skills(out_dir, days):
     since = time.time() - days * 86400
+    since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
     counts, paths, codex = {}, {}, {}
     for f in files(".claude/projects", since):
         try:
@@ -315,12 +327,15 @@ def list_skills(out_dir, days):
             continue
         if '"name":"Skill"' not in raw and "<command-name>" not in raw and "SKILL.md" not in raw:
             continue
-        for _, s, how in session_invocations(list(events(raw))):
+        ev = list(events(raw))
+        for i, s, how in session_invocations(ev):
+            if ev[i].get("timestamp", "") < since_iso:
+                continue
             into = paths if how.startswith("Read(path)") else counts
             into[s] = into.get(s, 0) + 1
     for _, (_, _, _, rows) in rollouts(since):
-        for _, s, kind, _ in rows:
-            if kind == "full":
+        for _, s, kind, _, ts in rows:
+            if kind == "full" and ts >= since_iso:
                 codex[s] = codex.get(s, 0) + 1
     rows = []
     for s in set(counts) | set(paths) | set(codex):
@@ -350,7 +365,7 @@ def extract_codex(out_dir, skills, since):
             full = sum(r[2] == "full" for r in mine)
             comp = [r for r in rows if r[2] == "compacted"]
             lines = [f"  turn {t}: {k}: {c}" if k != "compacted" else f"  turn {t}: COMPACTED"
-                     for t, _, k, c in sorted(mine + comp, key=lambda r: r[0])]
+                     for t, _, k, c, _ in sorted(mine + comp, key=lambda r: r[0])]
             blocks[s].append((start, f"======== {start[:16]} turns={turns} full_reads={full} "
                                      f"partial_reads={len(mine) - full} compactions={len(comp)} cwd={cwd}\n  {f}\n"
                                      + "\n".join(lines)))
@@ -420,14 +435,29 @@ def extract(out_dir, skills, days, keep):
         print(s, len(L), os.path.getsize(path), flush=True)
 
 
+NOTE = re.compile(r"<(status|summary)>(.*?)</\1>", re.S)
+
+
 def tool_calls(path):
-    """(time, tool, whole input, result) per tool call of a Claude transcript or a Codex rollout."""
-    calls, by_id = [], {}
+    """([time, tool, whole input, result] per tool call, [(calls before it, time, who, text)] per message
+    of the user or the model) of a Claude transcript or a Codex rollout."""
+    calls, by_id, texts = [], {}, []
     for e in events(open(path, errors="ignore").read()):
         p, ts = e.get("payload") or {}, e.get("timestamp", "")
+        if e.get("type") == "user" and is_human(e):
+            t = typed(e.get("message", {}).get("content")).strip()
+            if t.startswith("<task-notification>"):
+                t = "<task-notification> " + " | ".join(m.group(2).strip() for m in NOTE.finditer(t))
+            texts.append((len(calls), ts, "user", t))
+        elif p.get("type") == "message" and p.get("role") in ("user", "assistant"):
+            t = "\n".join(b.get("text", "") for b in p.get("content") or [] if isinstance(b, dict)).strip()
+            if t:
+                texts.append((len(calls), ts, "model" if p["role"] == "assistant" else "user", t))
         if e.get("type") == "assistant":
             for b in e.get("message", {}).get("content", []) or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use":
+                if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+                    texts.append((len(calls), ts, "model", b["text"].strip()))
+                elif isinstance(b, dict) and b.get("type") == "tool_use":
                     inp = b.get("input") or {}
                     text = inp.get("command") if b.get("name") == "Bash" else json.dumps(inp, ensure_ascii=False)
                     by_id[b.get("id")] = len(calls)
@@ -442,7 +472,7 @@ def tool_calls(path):
         elif p.get("type") in ("custom_tool_call_output", "function_call_output") and p.get("call_id") in by_id:
             out = p.get("output")
             calls[by_id[p["call_id"]]][3] = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-    return calls
+    return calls, texts
 
 
 def show_calls(args):
@@ -452,16 +482,22 @@ def show_calls(args):
         pat = re.compile(args[i + 1])
         del args[i:i + 2]
     results = opt(args, "--results", 0)
+    with_text = "--text" in args
+    if with_text:
+        args.remove("--text")
     for path in args:
-        calls = tool_calls(path)
+        calls, texts = tool_calls(path)
+        said = [x for x in texts if with_text and (pat is None or pat.search(x[3]))]
         hits = [(i, c) for i, c in enumerate(calls) if pat is None or pat.search(c[2])]
         print(f"## {path}")
-        for i, (ts, tool, text, res) in hits:
-            print(f"[{i}] {ts} {tool}\n{text}")
-            if results:
-                print("R: " + res[:results] + (f" …[+{len(res) - results}]" if len(res) > results else ""))
-            print()
-        print(f"calls matched: {len(hits)} of {len(calls)}")
+        rows = sorted([(n, 0, ts, f"[{who}] {ts}\n{t}\n") for n, ts, who, t in said]
+                      + [(i, 1, c[0], f"[{i}] {c[0]} {c[1]}\n{c[2]}\n" + (
+                          "R: " + c[3][:results] + (f" …[+{len(c[3]) - results}]" if len(c[3]) > results else "") + "\n"
+                          if results else "")) for i, c in hits], key=lambda r: r[:2])
+        for r in rows:
+            print(r[3])
+        print(f"calls matched: {len(hits)} of {len(calls)}"
+              + (f"; texts matched: {len(said)} of {len(texts)}" if with_text else ""))
 
 
 def main():
