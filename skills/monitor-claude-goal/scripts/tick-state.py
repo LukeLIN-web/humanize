@@ -49,7 +49,7 @@ def last_checkpoint(sid):
         lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
     except OSError:
         return {"log": path, "line": None, "fields": {}}
-    hits = [l for l in lines if l.startswith("CHECKPOINT")] or [l for l in lines if "heckpoint" in l]
+    hits = [l for l in lines if "CHECKPOINT offset=" in l] or [l for l in lines if "heckpoint" in l]
     line = hits[-1] if hits else None
     fields = dict(re.findall(r"(\w+)=(\S+?)[;,]?(?=\s|$)", line)) if line else {}
     return {"log": path, "line": line, "fields": fields}

@@ -230,6 +230,11 @@ def test_checkpoint(tmp):
                 "CHECKPOINT offset=20 mtime_ns=6 head=bb skill=s2\n[t3] clean\n")
     cp = ts.last_checkpoint("abc")
     check("tick-state: last CHECKPOINT line wins", cp["fields"] == {"offset": "20", "mtime_ns": "6", "head": "bb", "skill": "s2"}, cp)
+    with open(os.path.join(tmp, "stamped.findings.log"), "w") as f:
+        f.write("CHECKPOINT offset=10 mtime_ns=5 head=aa skill=s1\n"
+                "[2026-01-02T03:04:05Z] CHECKPOINT offset=30 mtime_ns=7 head=cc skill=s3\n2026-01-02T03:04:06Z clean\n")
+    cp = ts.last_checkpoint("stamped")
+    check("tick-state: a CHECKPOINT line behind a timestamp is found", cp["fields"] == {"offset": "30", "mtime_ns": "7", "head": "cc", "skill": "s3"}, cp)
     with open(os.path.join(tmp, "old.findings.log"), "w") as f:
         f.write("Checkpoint: audited_byte_offset=3759902; git_HEAD=3a3c; skill_sha256=f8d3.\n")
     cp = ts.last_checkpoint("old")
