@@ -72,10 +72,10 @@ why. `usage` prints one line per Claude account of the hosts cards open on, the 
 picks by. `close` closes a
 card once it has handed over: after the newest line it wrote that holds HANDOFF it took no
 input a person typed (person_typed) and made no tool call; else it closes nothing, prints why
-and exits 5. `--wait` re-reads the timeline every 20 s, up to that long, until that holds: a
-HANDOFF line with work after it (an older handover, or a `/goal` card the goal hook sent back
-and that acted again) waits for the card's next one; still not so at the deadline, it exits 5
-the same way. 3 when the board refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
+and exits 5. `--wait` re-reads the timeline every 20 s, up to that long, until that holds, so a
+card that acted after a HANDOFF line (an older handover, or a `/goal` card the goal hook sent
+back) is closed after its next one; still not so at the deadline, it exits 5 the same way. Exit
+3 when the board refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
 did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
 permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).

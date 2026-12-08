@@ -726,9 +726,9 @@ class Cards(unittest.TestCase):
         self.assertEqual((rc, BOARD.closed, json.loads(out)["handoff"]), (0, ["h2:5"], "2026-11-27T10:03:00.000Z"))
 
     def test_close_waits_until_the_deadline_while_work_follows_the_handoff(self):
-        BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡"),
-                                    event("user_text", "Stop hook feedback: goal not met", minute=1),
-                                    event("tool_use", tool="Monitor", minute=2)]]
+        first = [event("assistant_text", "交接已写完，可以关卡"), event("tool_use", tool="Bash", minute=1)]
+        BOARD.timelines["h2:5"] = [first, first + [event("user_text", "Stop hook feedback: goal not met", minute=2),
+                                                   event("tool_use", tool="Monitor", minute=3)]]
         now = [1000.0]
         out = io.StringIO()
         with mock.patch.object(sys, "argv", ["dispatch.py", "close", "proj-w05", "--wait", "60"]), \
@@ -737,7 +737,7 @@ class Cards(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             rc = dispatch.main()
         said = json.loads(out.getvalue())
-        self.assertEqual((rc, BOARD.closed, now[0], said["acted"]), (5, [], 1060.0, ["Monitor"]))
+        self.assertEqual((rc, BOARD.closed, now[0], said["acted"]), (5, [], 1060.0, ["Bash", "Monitor"]))
 
     def test_an_unknown_card_exits(self):
         with self.assertRaises(SystemExit):
