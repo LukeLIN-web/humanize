@@ -76,7 +76,7 @@ card once it has handed over or stopped: a line it wrote holds HANDOFF or is a u
 (LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
 typed (person_typed) and made no tool call; else it closes nothing, prints why
-and exits 5. `--wait` polls the timeline every 20 s up to that long for the HANDOFF line (a
+and exits 5. `--wait` polls the timeline every 20 s up to that long until it can close (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
 did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
@@ -486,19 +486,19 @@ def refused_on_limit(key: str) -> bool:
 def close_card(said: list[str]) -> int:
     w = find_card(said[0])
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
-    while True:
+    while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
         events = timeline(w["key"])
         at = max((i for i, e in enumerate(events) if e.get("kind") == "assistant_text"
                   and (HANDOFF in (e.get("text") or "") or LIMIT.search(e.get("text") or ""))), default=None)
-        if at is not None or time.time() >= deadline:
+        typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e)] if at is not None else []
+        acted = [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"] if at is not None else []
+        if (at is not None and not typed and not acted) or time.time() >= deadline:
             break
         time.sleep(20)
     out = {"key": w["key"], "name": w.get("name"), "closed": False}
     if at is None:
         print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no usage-limit notice in its timeline"}, ensure_ascii=False))
         return 5
-    typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e)]
-    acted = [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"]
     if typed or acted:
         why = "after its handover it " + " and ".join(filter(None, [typed and "took input a person typed",
                                                                    acted and "made tool calls"]))

@@ -750,6 +750,12 @@ class Cards(unittest.TestCase):
         rc, out = self.cli("close", "proj-w05", "--wait", "600")
         self.assertEqual((rc, BOARD.closed), (0, ["h2:5"]))
 
+    def test_close_waits_past_a_limit_the_card_came_back_from(self):
+        back = [event("assistant_text", "You've hit your Fable limit"), event("tool_use", tool="Bash", minute=1)]
+        BOARD.timelines["h2:5"] = [back, back, back + [event("assistant_text", "交接已写完，可以关卡", minute=2)]]
+        rc, out = self.cli("close", "proj-w05", "--wait", "600")
+        self.assertEqual((rc, BOARD.closed), (0, ["h2:5"]))
+
     def test_an_unknown_card_exits(self):
         with self.assertRaises(SystemExit):
             self.cli("close", "nobody")
