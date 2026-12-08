@@ -1,5 +1,5 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
-read one's timeline, close one that has handed over.
+read one's timeline, close one that has handed over or stopped on a usage limit.
 
     python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>]
 
@@ -70,8 +70,10 @@ what it asks the user and what it handed over. `model` switches the card's sessi
 (fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
 why. `usage` prints one line per Claude account of the hosts cards open on, the readings `auto`
 picks by. `close` closes a
-card once it has handed over: the newest line it wrote holds HANDOFF and after that it took no
-input a person typed (person_typed) and made no tool call; else it closes nothing, prints why
+card once it has handed over or stopped: a line it wrote holds HANDOFF or is a usage-limit notice
+(LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
+another card has taken its work over), and after the newest such line it took no input a person
+typed (person_typed) and made no tool call; else it closes nothing, prints why
 and exits 5. `--wait` polls the timeline every 20 s up to that long for the HANDOFF line (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
@@ -153,6 +155,7 @@ URL, TOKEN = board_config()
 GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
+LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)  # the notice a card stopped on a usage limit writes
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
 WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
                       # Ranking by quota left per hour until the reset put 2% left an hour before the reset
@@ -460,14 +463,14 @@ def close_card(said: list[str]) -> int:
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
     while True:
         events = timeline(w["key"])
-        at = max((i for i, e in enumerate(events)
-                  if e.get("kind") == "assistant_text" and HANDOFF in (e.get("text") or "")), default=None)
+        at = max((i for i, e in enumerate(events) if e.get("kind") == "assistant_text"
+                  and (HANDOFF in (e.get("text") or "") or LIMIT.search(e.get("text") or ""))), default=None)
         if at is not None or time.time() >= deadline:
             break
         time.sleep(20)
     out = {"key": w["key"], "name": w.get("name"), "closed": False}
     if at is None:
-        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 in its timeline"}, ensure_ascii=False))
+        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no usage-limit notice in its timeline"}, ensure_ascii=False))
         return 5
     typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e)]
     acted = [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"]

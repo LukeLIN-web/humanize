@@ -69,7 +69,6 @@ ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
 FRICTION = re.compile(r"退回|误带|revert|冲突取|并入 origin", re.I)
 CI_FAILED = {"failure", "timed_out", "startup_failure"}
 NEED = re.compile(r"--(?:need-gb|num-gpus) \S+")
-LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)
 # a time in a row of the plan's 「接下来」; one whose clause says 已 (已放、已提醒) is a past fact
 CLOCK = re.compile(r"(?:(\d{1,2})-(\d{1,2}) )?\b([01]?\d|2[0-3]):([0-5]\d)\b(?![^，。；\n]*已)")
 STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (the 5-hour rule)
@@ -325,9 +324,9 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
     for w, events in lines:
         name, mine = w.get("name") or w["key"], outs.get(w["key"])
         fresh = sorted((e for e in events if since_iso and (e.get("ts") or "") > since_iso), key=lambda e: e["ts"])
-        hit = next((e for e in reversed(fresh) if LIMIT.search(e.get("text") or "")), None)
+        hit = next((e for e in reversed(fresh) if dispatch.LIMIT.search(e.get("text") or "")), None)
         if hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
-            out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(LIMIT.search(hit['text'])[0], 50)}」")
+            out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」")
         if mine is None:
             continue
         spins = sum(1 for e in fresh if e.get("kind") == "user_text" and (e.get("text") or "").startswith("Stop hook"))

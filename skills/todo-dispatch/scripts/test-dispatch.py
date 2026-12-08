@@ -703,7 +703,7 @@ class Cards(unittest.TestCase):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "做完了")]]
         rc, out = self.cli("close", "h2:5")
         self.assertEqual((rc, BOARD.closed), (5, []))
-        self.assertIn("no 「交接已写完，可以关卡」", out)
+        self.assertIn("no 「交接已写完，可以关卡」 and no usage-limit notice", out)
         BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡"),
                                     event("user_text", "先别关", by="web", minute=1),
                                     event("tool_use", tool="Bash", minute=2)]]
@@ -711,6 +711,19 @@ class Cards(unittest.TestCase):
         self.assertEqual((rc, BOARD.closed), (5, []))
         said = json.loads(out)
         self.assertEqual((said["typed"], said["acted"]), (["先别关"], ["Bash"]))
+
+    def test_close_a_card_stopped_on_a_usage_limit(self):
+        BOARD.timelines["h2:5"] = [[event("user_text", "做 2 和3", by="web"),
+                                    event("assistant_text", "You've hit your weekly limit · resets Dec 12", minute=1),
+                                    event("user_text", "Stop hook feedback: goal not met", minute=2)]]
+        rc, out = self.cli("close", "proj-w05")
+        self.assertEqual((rc, json.loads(out)["closed"], BOARD.closed), (0, True, ["h2:5"]))
+        BOARD.closed.clear()
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "You've hit your session limit · resets 3pm"),
+                                    event("user_text", "接着做", by="web", minute=1),
+                                    event("tool_use", tool="Bash", minute=2)]]
+        rc, out = self.cli("close", "proj-w05")
+        self.assertEqual((rc, BOARD.closed), (5, []))  # it came back from the limit: not stopped any more
 
     def test_close_waits_for_the_handoff(self):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "在写交接")], [event("assistant_text", "在写交接")],
