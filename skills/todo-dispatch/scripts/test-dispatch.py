@@ -267,6 +267,17 @@ class DispatchModel(unittest.TestCase):
         rc, out = run()
         self.assertEqual((rc, out["model"], BOARD.models), (0, "opus", [("h2:999", "opus")]))
 
+    def test_a_fable_card_refused_on_a_limit_goes_to_opus_and_gets_the_prompt_again(self):
+        BOARD.fable_used = 0
+        BOARD.timelines["h2:999"] = [[event("assistant_text", "You've hit your Fable limit · resets Dec 9, 9pm")]]
+        try:
+            rc, out = run()
+        finally:
+            BOARD.timelines.clear()
+        self.assertEqual((rc, out["model"], BOARD.models), (0, "opus", [("h2:999", "fable"), ("h2:999", "opus")]))
+        self.assertEqual(BOARD.prompts[-2:], [("h2:999", "do the item")] * 2)
+        self.assertIn("usage-limit notice", out["warning"])
+
     def test_failed_switch_warns_and_still_sends_the_prompt(self):
         BOARD.fable_used = 0
         BOARD.refuse_model = {"fable", "opus"}

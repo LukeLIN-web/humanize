@@ -38,6 +38,8 @@ name, the prompt still goes in and the printed JSON carries a `warning`.
 Each new card then switches, for that session only, to Fable while the host's Claude account
 has used under FABLE_FULL% of its Fable weekly quota, else to Opus (user 2026-11-11), and the JSON prints the `model` it
 switched to; a failed switch leaves the card on its default model, `model` null and a `warning`.
+A Fable card whose first reply is a usage-limit notice (refused_on_limit: the usage reading said
+Fable had room, the account had none) is switched to Opus and the prompt typed again, with a `warning`.
 
 The card's run record (runs.py) is opened once the prompt is in, and the JSON prints its
 directory as `run`; a record that could not be written is a `warning`, never a failed dispatch.
@@ -458,6 +460,21 @@ def say(said: list[str]) -> int:
     return 0 if r.get("ok") else 3
 
 
+def refused_on_limit(key: str) -> bool:
+    """Whether a new card's first reply is a usage-limit notice. 2026-12-08 an account whose usage
+    read Fable 0% refused three new Fable cards at once ("hit your Fable limit"), and each sat there
+    with its prompt eaten until someone switched it (user「一开就没了」)."""
+    for _ in range(15):
+        time.sleep(2)
+        try:
+            said = [e for e in timeline(key) if e.get("kind") == "assistant_text"]
+        except OSError:  # the board out of reach: the prompt stands as typed
+            return False
+        if said:
+            return bool(LIMIT.search(said[0].get("text") or ""))
+    return False
+
+
 def close_card(said: list[str]) -> int:
     w = find_card(said[0])
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
@@ -595,6 +612,13 @@ def main() -> int:
         why = f"switch to {model} failed" if model else "Fable quota not read"
         warning = "; ".join(filter(None, [warning, f"{why} ({m.get('error')}): the card runs its default model"]))
     r = type_in(key, text)
+    if model == "fable" and m.get("ok") and r.get("ok") and refused_on_limit(key):
+        m = call("POST", f"/api/windows/{key}/model", {"model": "opus"})
+        if m.get("ok"):
+            model = "opus"
+            r = type_in(key, text)
+            warning = "; ".join(filter(None, [warning, "Fable refused the prompt with a usage-limit notice although "
+                                              "its quota read under FABLE_FULL: switched to Opus, prompt typed again"]))
     try:
         name = cards().get(key, {}).get("name", name)
     except OSError:
