@@ -718,6 +718,27 @@ class Cards(unittest.TestCase):
         rc, out = self.cli("close", "proj-w05", "--wait", "600")
         self.assertEqual((rc, BOARD.closed), (0, ["h2:5"]))
 
+    def test_close_waits_past_an_old_handoff_with_work_after_it_for_a_clean_new_one(self):
+        old = [event("assistant_text", "交接已写完，可以关卡"), event("user_text", "接下一条", by="web", minute=1),
+               event("tool_use", tool="Bash", minute=2)]
+        BOARD.timelines["h2:5"] = [old, old + [event("assistant_text", "交接已写完，可以关卡", minute=3)]]
+        rc, out = self.cli("close", "proj-w05", "--wait", "600")
+        self.assertEqual((rc, BOARD.closed, json.loads(out)["handoff"]), (0, ["h2:5"], "2026-11-27T10:03:00.000Z"))
+
+    def test_close_waits_until_the_deadline_while_work_follows_the_handoff(self):
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡"),
+                                    event("user_text", "Stop hook feedback: goal not met", minute=1),
+                                    event("tool_use", tool="Monitor", minute=2)]]
+        now = [1000.0]
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dispatch.py", "close", "proj-w05", "--wait", "60"]), \
+                mock.patch.object(dispatch.time, "time", lambda: now[0]), \
+                mock.patch.object(dispatch.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), \
+                contextlib.redirect_stdout(out):
+            rc = dispatch.main()
+        said = json.loads(out.getvalue())
+        self.assertEqual((rc, BOARD.closed, now[0], said["acted"]), (5, [], 1060.0, ["Monitor"]))
+
     def test_an_unknown_card_exits(self):
         with self.assertRaises(SystemExit):
             self.cli("close", "nobody")
