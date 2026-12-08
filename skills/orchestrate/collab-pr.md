@@ -101,7 +101,7 @@ GPU、评测这类慢门禁照旧不跑。规则 6 也被覆盖：user 要的就
 
 ## 第 3 步：交叉 review
 
-每个 PR 一开，就派一个零上下文的审阅 agent（多个 PR 一条消息并行发）：
+每个 PR 一开，就派一个零上下文的审阅 agent（有只读的 `reviewer` 类型就派它；多个 PR 一条消息并行发）：
 
 ```
 只读审 PR #N（gh pr view N -R <owner/repo>、gh pr diff N -R <owner/repo>、需要时读仓库文件）。不改代码、不在现有工作树里 checkout。要跑探针只在自己新建的临时 worktree 或沙箱里，只停自己记下的 pid（不用 `pkill -f`、`killall`），不用 `--force`（worktree、push、rm 都一样）。
