@@ -480,10 +480,13 @@ def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
 
     def used(host: str) -> float | None:
         try:
-            limits = dispatch.call("POST", "/api/usage", {"host": host, "cli": "claude"}).get("limits", [])
+            r = dispatch.usage(host)
         except OSError as e:
-            notes.append(f"{host} 的用量没读到（{short(str(e), 40)}）")
+            r = {"error": str(e)}
+        if "limits" not in r:
+            notes.append(f"{host} 的用量没读到（{short(str(r.get('error') or r), 40)}）")
             return None
+        limits = r["limits"]
         return next((x.get("used", 0) for x in limits if x.get("label") == "Current week (Fable)"), 0)
 
     with ThreadPoolExecutor(8) as pool:

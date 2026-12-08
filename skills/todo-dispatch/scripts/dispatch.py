@@ -218,7 +218,15 @@ def claim_unique_name(key: str, cwd: str, want: str | None = None) -> tuple[str 
 
 
 def usage(host: str) -> dict:
-    return call("POST", "/api/usage", {"host": host, "cli": "claude"})
+    """The host's Claude usage as the board reads it off /usage. A reading still `refreshing` is
+    the panel's cached paint, which can lack a row: 2026-12-08 it lacked the Fable row of an
+    account at Fable 100%, read as 0%, and three new cards opened on Fable were refused at once.
+    Such a reading is asked for once more, then taken as not read (no `limits`)."""
+    for _ in range(2):
+        r = call("POST", "/api/usage", {"host": host, "cli": "claude"})
+        if not r.get("refreshing"):
+            return r
+    return {"error": "the /usage panel was still refreshing (its cached paint can lack a row)"}
 
 
 def row(limits: list[dict], label: str) -> dict | None:

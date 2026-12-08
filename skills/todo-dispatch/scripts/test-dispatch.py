@@ -534,6 +534,14 @@ class DispatchAuto(unittest.TestCase):
         self.assertIn("账号 b：周 40%", err)
         self.assertRegex(err, r"账号 a：.*每小时可用 1\.(8[7-9]|9[01])%.*；选中")  # 90% over 47–48 h: the reset is to the hour
 
+    def test_a_reading_still_refreshing_is_not_read(self):
+        # the cached paint lacked a's Fable row: read as Fable 0%, a would get the card on Fable
+        cached = {"limits": [{"label": "Current week (all models)", "used": 10, "resets": "Dec 9"}], "refreshing": True}
+        BOARD.usage.update(a=cached, b=reading(60, fable=60), c=reading(70, fable=70))
+        rc, out, err = self.auto()
+        self.assertEqual(out["host"], "b")
+        self.assertIn("a：用量没读到（the /usage panel was still refreshing", err)
+
     def test_a_full_week_or_a_nearly_full_five_hour_window_is_skipped(self):
         BOARD.usage.update(a=reading(100), b=reading(5, session=85), c=reading(60, fable=60))
         rc, out, err = self.auto()
