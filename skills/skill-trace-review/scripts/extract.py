@@ -5,7 +5,7 @@
     python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N] [--text]
 
 --list writes <out_dir>/skills.tsv: each skill invoked in the last --days days (by the time of the
-invocation itself, not of the file it sits in) that resolves to a SKILL.md here, with its Claude invocation count (Skill calls and slash commands), its path reads
+invocation itself, not of the file it sits in) that resolves to a SKILL.md here (the cwd repo's .claude/skills, ~/.claude/skills, this repo's skills, the ARIS checkout's skills), with its Claude invocation count (Skill calls and slash commands), its path reads
 (sessions that read the whole SKILL.md by path: mostly subagents, review and apply agents among
 them), its Codex full reads (a tool call that cats the SKILL.md), the SKILL.md size,
 (count + path_reads + codex_full_reads) x size (what loading it cost) and the resolved path,
@@ -114,10 +114,22 @@ def files(sub: str, since: float) -> list[str]:
     return out
 
 
+def aris_skills() -> list[str]:
+    """The ARIS checkout's skills dir, found the way ARIS skills find it ($ARIS_REPO, else ~/.aris/repo), so a skill
+    that lives there resolves on every host, not only on hosts whose ~/.claude/skills links it."""
+    repo = os.environ.get("ARIS_REPO", "")
+    if not repo:
+        try:
+            repo = open(os.path.expanduser("~/.aris/repo"), encoding="utf-8").read().strip()
+        except OSError:
+            return []
+    return [os.path.join(repo, "skills")] if repo else []
+
+
 def skill_file(name: str) -> str | None:
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     for d in ([os.path.join(top, ".claude", "skills")] if top else []) + [
-            os.path.expanduser("~/.claude/skills"), os.path.dirname(os.path.dirname(HERE))]:
+            os.path.expanduser("~/.claude/skills"), os.path.dirname(os.path.dirname(HERE))] + aris_skills():
         p = os.path.join(d, name, "SKILL.md")
         if os.path.isfile(p):
             return os.path.realpath(p)
