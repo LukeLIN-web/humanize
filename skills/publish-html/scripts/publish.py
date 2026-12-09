@@ -7,7 +7,11 @@ what was published is a local cache next to it (.published.json, untracked), and
 publish unchanged pages again. Run from the repo root.
 
     python3 publish.py              # JSON list, one item per page to publish
+    python3 publish.py --new PAGE   # the same, plus PAGE although it has no URL yet (only when the user names it)
     python3 publish.py --mark PAGE  # after publishing PAGE: record what is now live
+
+A page whose URL is null was never published on that account. It is left out of the list: a page is first published
+only when the user names it (user 2026-12-08: never-published pages are not published), and --new is how it is named.
 
 Each item carries, beside its url, the account the session publishes as (the login email before the @): a URL of
 another account reads as "artifact not found", and the account name says whose page it is. allow_accounts and
@@ -23,7 +27,7 @@ publish.json:
                "code/vis/index.html": {"url": "…", "files": ["media/*.mp4"], "capabilities": {"downloads": true}},
                "docs/html/todo.html": {"url": "…", "public": false},
                "docs/html/new.html": {"url": null}}}
-    files are globs relative to the page's directory; url null publishes a new artifact; capabilities is the page's
+    files are globs relative to the page's directory; url null is a page not yet published there (see --new); capabilities is the page's
     runtime capability declaration, sent with every publish of it. An accounts copy takes its
     files from the page's entry in pages and is cached apart (page@account), so two accounts never mark each other done.
 """
@@ -119,9 +123,11 @@ def target(cfg, who):
     return cfg["pages"], ""
 
 
-def plan(cfg, pages, key, who):
+def plan(cfg, pages, key, who, new=()):
     state, items = load(), []
     for page, p in pages.items():
+        if p["url"] is None and page not in new:
+            continue
         files = files_of(page, p.get("files", []))
         was = state.get(page + key, {})
         now = {pub: sha(path) for pub, path in files.items()}
@@ -153,4 +159,8 @@ if __name__ == "__main__":
         for page in sys.argv[2:]:
             mark(pages, key, page)
     else:
-        print(json.dumps(plan(cfg, pages, key, who), ensure_ascii=False, indent=1))
+        new = sys.argv[2:] if sys.argv[1:2] == ["--new"] else ()
+        unknown = [page for page in new if page not in pages]
+        if unknown:
+            sys.exit(f"{', '.join(unknown)} 不在这个账号要发的页里（publish.json 的 pages 或 accounts）：先登记再 --new")
+        print(json.dumps(plan(cfg, pages, key, who, new), ensure_ascii=False, indent=1))
