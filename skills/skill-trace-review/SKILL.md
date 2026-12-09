@@ -19,12 +19,14 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 ```bash
 python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
 python3 <本 skill>/scripts/extract.py <run> <skill> ...  # 每个 skill 最近 60 次调用的 trace → <run>/<skill>.txt；Codex 读过的另出 <run>/<skill>.codex.txt
+python3 <本 skill>/scripts/inventory.py growth <上一轮日期> <本 skill 所在仓库> "$(cat ~/.aris/repo)" > <run>/growth.tsv  # 上一轮以来有提交的 SKILL.md：字节前后、提交数、base
 ```
 
 挑哪些：
 - 只挑路径落在我们能提交的仓库里的 skill。插件缓存里别人的 skill 和内置 skill 不审。
 - 按「次数×字节」从大到小挑。
 - 再加上上一轮报告里「下一轮该看到什么」还没核过的 skill。
+- `growth.tsv` 里变长的 skill 也挑，近 7 天没调用的也挑：没 trace 就只审「新增的句子」（user 2026-12-09 选 A）。上一轮日期是 `<run>` 旁边前一个日期目录的名字。
 - user 点了名的，照点名挑。
 
 一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 4 个，交回一个补一个，第 4 节改稿的 agent 也算在这 4 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
@@ -37,11 +39,13 @@ Codex 跑的 skill（比如钩子起的旁观者）看 `<skill>.codex.txt`：每
 - 改过的每一条都写了「下一轮 trace 该看到什么」。这一轮照着核，没看到就说明没改对，把那条重开。
 - user 驳回过的不再提；user 定了的照做。
 
+**清点**：最近一次清点（`ls -d <run>/../*/inventory | tail -1`）在 28 天以前或从没做过，这一轮照 `references/inventory.md` 加做（user 2026-12-09 选 A）。
+
 ## 3. 派审
 
 每个 skill（或一组小 skill）派一个 general-purpose agent，后台跑，照第 1 节的上限分批。派单只写三样，不贴 brief 的全文：
 - 先完整读 `<本 skill>/references/brief.md`，照它做；
-- 它的填空：skill 名和正文路径、trace 文件、上一轮关于它的条目在哪份文件；
+- 它的填空：skill 名和正文路径、trace 文件（没有就写「无」）、上一轮关于它的条目在哪份文件、`growth.tsv` 里它那一行的仓库和 base；
 - 报告写进 `<run>/audit-<skill，用 + 连>.md`。
 
 ## 4. 核
@@ -59,6 +63,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 
 **核过、把握高或中的直接改**（user 2026-11-25 把中把握的也交给 agent 做）：
 - brief 里五类多余的话（1–5）。重复的只留一处正本，其余删掉或换成一句指针。
+- 新增的句子里只在某类作业才用得上的检查项，挪进这个 skill `references/` 里管这一类的清单（没有就建），正文留一句指针；教人绕开脚本或工具别扭用法的说明，改脚本、删句。和 learn 第 3 节是同一道把关。
 - 没管用的规则，改成能照做的写法：缺数值的补上数值，和 user 裁定冲突的照裁定改，写错的路径改对。
 - 模型每次都现推的答案（每次读源码才拼出来的命令、每次重写的小脚本），把答案写进 skill，或者做成 skill 目录里的小脚本。
 - 很少用到的整节挪进 `references/`。正文只留触发条件和一句指针，每次调用都能少读这些字。

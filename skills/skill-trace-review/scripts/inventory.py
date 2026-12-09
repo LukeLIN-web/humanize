@@ -1,0 +1,159 @@
+"""What has grown since the last round, and what is installed where against what is used.
+
+    python3 inventory.py growth <since YYYY-MM-DD> <repo> [<repo> ...]
+    python3 inventory.py installs <skills.tsv from `extract.py <dir> --list --days 30`>
+
+growth: each skills/<name>/SKILL.md that has commits since <since>, with its bytes at the last
+commit before <since> (the base) and now, the commits since and how many of them name skill-trace
+in their subject, and the base, so `git -C <repo> diff <base> -- skills/<name>/SKILL.md` shows the
+sentences added since. Largest growth first.
+
+installs: one row per skill a session can be offered: by a host's ~/.claude/skills (hosts from the
+fleet config, as in extract.py), the cwd repo's .claude/skills, or this repo's skills (the plugin).
+Columns: status (unused: no calls nor path reads and not turned off everywhere; off; used), calls and path reads in the skills.tsv window, description bytes (every session lists
+the description), SKILL.md bytes, hosts whose ~/.claude/skills links it, where skillOverrides turns
+it off (host names, `repo` for the cwd repo's .claude/settings*.json, `<host>:plugin` for a
+`<plugin>:<name>` key), whether the cwd repo links
+it, and its real path. Skills with no use that are not turned off everywhere come first.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import extract  # noqa: E402  (same directory; homes() and the fleet config live there)
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout.strip()
+
+
+def growth(since, repos):
+    rows = []
+    for repo in repos:
+        base = git(repo, "rev-list", "-1", f"--before={since} 00:00", "HEAD")
+        for name in sorted(os.listdir(os.path.join(repo, "skills"))):
+            rel = f"skills/{name}/SKILL.md"
+            if not os.path.isfile(os.path.join(repo, rel)):
+                continue
+            subjects = git(repo, "log", f"--since={since} 00:00", "--format=%s", "--", rel).splitlines()
+            if not subjects:
+                continue
+            old = git(repo, "cat-file", "-s", f"{base}:{rel}") if base else ""
+            now = os.path.getsize(os.path.join(repo, rel))
+            old = int(old) if old.isdigit() else 0
+            rows.append((now - old, name, old, now, len(subjects),
+                         sum("skill-trace" in s for s in subjects), repo, base[:9] or "-"))
+    print("delta\tskill\tbytes_then\tbytes_now\tcommits\tskill_trace_commits\trepo\tbase")
+    for r in sorted(rows, reverse=True):
+        print("\t".join(f"{x:+d}" if i == 0 else str(x) for i, x in enumerate(r)))
+
+
+def description_bytes(skill_md):
+    text = open(skill_md, encoding="utf-8").read()
+    m = re.match(r"---\n(.*?)\n---", text, re.S)
+    if not m:
+        return 0
+    try:
+        desc = (yaml.safe_load(m.group(1)) or {}).get("description") or ""
+    except yaml.YAMLError:
+        d = re.search(r"^description:\s*(.*?)(?=^[\w-]+:|\Z)", m.group(1), re.S | re.M)
+        desc = d.group(1).strip() if d else ""
+    return len(str(desc).encode())
+
+
+def settings(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def turned_off(st, where, off):
+    """skillOverrides "off": `<name>` turns off the skill a home or repo links, `<plugin>:<name>` the plugin's."""
+    for k, v in (st.get("skillOverrides") or {}).items():
+        if v == "off":
+            off.setdefault(k.split(":")[-1], set()).add(where + (":plugin" if ":" in k else ""))
+
+
+def installs(tsv):
+    used = {}
+    with open(tsv, encoding="utf-8") as f:
+        for line in f:
+            p = line.rstrip("\n").split("\t")
+            if line.startswith("#") or len(p) < 7 or not p[1].isdigit():
+                continue
+            used[p[5]] = (int(p[1]), int(p[2]))
+    skills = {}  # name -> {"hosts": set, "repo": bool, "plugin": bool, "path": str}
+
+    def add(name, skill_md, **flag):
+        s = skills.setdefault(name, {"hosts": set(), "repo": False, "plugin": False, "path": os.path.realpath(skill_md)})
+        for k, v in flag.items():
+            s["hosts"].add(v) if k == "host" else s.__setitem__(k, v)
+
+    hosts, off, seen, plugin_hosts = [], {}, set(), set()
+    for h in extract.homes():
+        try:  # one home reached twice (here and over NFS) has one inode on two devices
+            ino = os.stat(os.path.join(h, ".claude")).st_ino
+        except OSError:
+            continue
+        if ino in seen:
+            continue
+        seen.add(ino)
+        host = os.path.basename(h.rstrip("/")) if h != os.path.expanduser("~") else "here"
+        hosts.append((host, h))
+        d = os.path.join(h, ".claude", "skills")
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if os.path.isfile(os.path.join(d, name, "SKILL.md")):
+                add(name, os.path.join(d, name, "SKILL.md"), host=host)
+        st = settings(os.path.join(h, ".claude", "settings.json"))
+        turned_off(st, host, off)
+        if any(k.startswith("humanize@") and v for k, v in (st.get("enabledPlugins") or {}).items()):
+            plugin_hosts.add(host)
+    top = git(".", "rev-parse", "--show-toplevel")
+    if top:
+        d = os.path.join(top, ".claude", "skills")
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if os.path.isfile(os.path.join(d, name, "SKILL.md")):
+                add(name, os.path.join(d, name, "SKILL.md"), repo=True)
+        for f in ("settings.json", "settings.local.json"):
+            turned_off(settings(os.path.join(top, ".claude", f)), "repo", off)
+    plugin = os.path.dirname(os.path.dirname(HERE))
+    for name in sorted(os.listdir(plugin)):
+        if os.path.isfile(os.path.join(plugin, name, "SKILL.md")):
+            add(name, os.path.join(plugin, name, "SKILL.md"), plugin=True)
+
+    rows = []
+    for name, s in skills.items():
+        calls, reads = used.get(name, (0, 0))
+        o = off.get(name, set())
+        all_hosts = {h for h, _ in hosts}
+        everywhere = "repo" in o or ((s["hosts"] | (all_hosts if s["repo"] else set())) <= o
+                                     and (not s["plugin"] or {h + ":plugin" for h in plugin_hosts} <= o))
+        status = "off" if everywhere else "unused" if calls + reads == 0 else "used"
+        rows.append(("unused off used".split().index(status), calls + reads, name, status, calls, reads,
+                     description_bytes(s["path"]), os.path.getsize(s["path"]), ",".join(sorted(s["hosts"])) or "-",
+                     ",".join(sorted(o)) or "-", "y" if s["repo"] else "-", "y" if s["plugin"] else "-", s["path"]))
+    print("# hosts read: " + " ".join(f"{h}={p}" for h, p in hosts))
+    print("skill\tstatus\tcalls\tpath_reads\tdesc_bytes\tbytes\tlinked_on_hosts\toff_in\tcwd_repo_link\tplugin\tpath")
+    for r in sorted(rows, key=lambda r: (r[0], r[1], -r[5])):
+        print("\t".join(str(x) for x in r[2:]))
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["growth"] and len(a) >= 3:
+        return growth(a[1], a[2:])
+    if a[:1] == ["installs"] and len(a) == 2:
+        return installs(a[1])
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
