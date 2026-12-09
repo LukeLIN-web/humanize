@@ -170,9 +170,11 @@ def kind_lines(ranked, limit):
 
 
 def unread_logs(a):
-    """`.log` files under --alive that no --log glob reads."""
+    """`.log` files under --alive that no --log glob reads. --alive is globbed first: a log created between
+    the two globs then lands in neither or in both, never in --alive alone."""
+    alive = {p for g in a.alive for p in glob.glob(g, recursive=True) if p.endswith(".log")}
     read = {p for g in a.log for p in files_of(g)}
-    return sorted({p for g in a.alive for p in glob.glob(g, recursive=True) if p.endswith(".log")} - read)
+    return sorted(alive - read)
 
 
 def check(a, pattern, ignore):
