@@ -49,6 +49,12 @@ until [ -s "$report" ]; do
     echo "claude 会话退出了，没写报告" >&2
     exit 1
   fi
+  # a usage limit leaves claude idle at a menu and nothing is ever written: stop now instead of waiting out the deadline
+  if tmux -L "$sock" capture-pane -p -t "$sess" 2>/dev/null | grep -qE "You've hit your [a-z ]*limit"; then
+    tmux -L "$sock" capture-pane -p -t "$sess" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -5 >&2 || true
+    echo "这台登的账号撞了额度上限，没发。到登着 publish.json 的 allow_accounts 里另一个账号的机器上发。" >&2
+    exit 1
+  fi
   if [ "$SECONDS" -ge "$deadline" ]; then
     trap - EXIT
     echo "超时没等到报告，会话留着：tmux -L $sock attach -t $sess" >&2
