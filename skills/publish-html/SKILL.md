@@ -8,9 +8,11 @@ argument-hint: "[可选：点名的页；scripts/publish.sh 传的是 .md 报告
 
 改完就跑，不等 user 说：user 2026-10-26「把发一下弄成一个脚本, 这样以后 run一下就行了. 以后每次改完 run一下.」
 
-页面 → Artifact URL、每页一起发的文件、标题前缀、扫描用的正则、发不了的账号，都写在项目的 `docs/html/publish.json`，格式见 `scripts/publish.py` 开头。页面写法（不写机器名、产物名等）在项目的 `docs/html/CLAUDE.md`。
+页面 → Artifact URL、每页一起发的文件、标题前缀、扫描用的正则、哪些账号能发，都写在项目的 `docs/html/publish.json`，格式见 `scripts/publish.py` 开头。哪页归哪个账号、哪个账号能发只看它，memory 和别的文档不另记一份（user 2026-12-08「memory 不应该记这些……应该始终看 json」）；一个账号名下不再有在发的页（页删了、不再发），就把它从 `allow_accounts` 去掉，免得从登着它的机器发时报 not found。页面写法（不写机器名、产物名等）在项目的 `docs/html/CLAUDE.md`。
 
 不在 Claude 会话里时，在仓库根跑 `bash <本 skill>/scripts/publish.sh`，用法见它的文件头。
+
+`publish.py` 读的是工作区的文件、不是 HEAD：工作区里有别的会话没提交的页改动时先别发，等它提交了再发。
 
 1. 在仓库根跑 `python3 <本 skill>/scripts/publish.py`：列出要发的页（JSON）；没改过的页不在里面，空列表就是都发过了。每项的 `account` 是这台机器上 claude 登录的账号：URL 不归这个账号时，`Artifact` 报 not found。`allow_accounts` 和 `accounts` 都按这个账号名记：写了 `allow_accounts` 而账号不在里面，脚本直接退出：页面先提交，再到一台登录名单里账号、能读到同一个仓库的机器上发，不等 user 说（user 2026-12-08「以后 publish html 可以这么发」）——经 `remote-tmux` 登过去，先 `cd` 到仓库根（和下一条命令写在同一行，别的目录起的 claude 会停在信任对话框），确认 HEAD 是刚提交的那个，把 `PUBLISH_HTML_MODEL=haiku bash <本 skill>/scripts/publish.sh` 脱离会话发出去（`setsid nohup … > <日志> 2>&1 < /dev/null &`），它要跑几分钟；等它退出、读日志里那份报告的一步放后台（`run_in_background`），不在前台等（user 2026-12-08「以后不要前台等这个」），报告出来再转给 user；哪台机器登的哪个账号现查那台的 `~/.claude.json`；`accounts` 里有它的，它另有一份：只列那里登记的页、发到那里的 URL（null 是这个账号上的新页，拿到 URL 写回 `accounts`），缓存和主账号分开记。
 2. 每一项：
