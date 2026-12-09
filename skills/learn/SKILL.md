@@ -72,6 +72,9 @@ Sent back without progress 是连续被顶回的段。每个数怎么重算见�
 | user 定的、对这个仓库所有人都成立的工作规矩 | 项目 `CLAUDE.md`，照录原话和日期 |
 | 修不掉的机器、集群、工具的坑，user 的偏好，个人或机器特有的规矩 | memory |
 
+- 往 skill 正文加一句之前先过两问：能不能改脚本或工具让这句不用写（参数行为别扭就改参数，不写说明教人绕开）；这句是不是每次调用这个 skill 都用得上。
+  只在某类作业、某种设定下才用得上的检查项（如发射前审的一项）加进那个 skill 的 `references/` 里管这一类的清单（orchestrate 的是 `references/pre-launch-review.md`），
+  没有这样的清单就新建一份，正文只加一句指过去（user 2026-12-09 选 A）。
 - 根目录 `CLAUDE.md` 只收 user 明说的规矩。旁观者、派单员的纠正不是 user 裁定：先找它依据的现有规矩（`CLAUDE.md`、skill、memory），
   找到就让那条好找（改 description 或措辞），不另起一条；找不到才作为自己归纳的写进 memory，写明「不是 user 的裁定」，只写到证据覆盖的情形。
 - memory：`readlink -f` 看它落在哪个仓库，照那里的 `CLAUDE.md`（没有就照 system prompt 的「Memory」一节）写和提交。

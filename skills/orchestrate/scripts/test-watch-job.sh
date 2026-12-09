@@ -40,6 +40,14 @@ has "check: segfault listed" "$out" "Segmentation fault"
 has "check: rc=1 listed" "$out" "batch rc=1"
 hasnt "check: rc=0 not listed" "$out" "batch rc=0"
 hasnt "check: progress not listed" "$out" "gpu_hold"
+# --ignore also matches the stripped line, so ^ anchors at the line's first character, indented or not
+mkdir -p anch
+printf '%s\n' "    raise ValueError(\"bad\")" "ValueError: bad" "Traceback (most recent call last):" >anch/a.log
+out=$($WJ --check --ignore '^raise ValueError' --log 'anch/*.log' | sed '/^DROPPED/,$d')
+hasnt "check: ^-anchored --ignore drops the indented line" "$out" "raise ValueError"
+has "check: ^-anchored --ignore keeps what it does not anchor to" "$out" "ValueError: bad"
+out=$($WJ --check --ignore 'anch/a\.log: Traceback' --log 'anch/*.log' | sed '/^DROPPED/,$d')
+hasnt "check: path-form --ignore still drops" "$out" "Traceback"
 
 # ---------------------------------------------------------------- watch: no replay, only actionable lines
 $WJ --log 'logs/*.log' --log 'svc/*.log' --ignore "$IGN" --every 0.2 --for 3 --state st.json >o1 2>e1 &

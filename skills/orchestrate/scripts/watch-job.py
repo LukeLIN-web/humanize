@@ -8,8 +8,7 @@ something to act on, so the session wakes only then.
     watch-job.py --check --log ... --match ... --ignore ...     # dry run over the whole logs
 
 Prints (stdout; each line wakes the agent, lines of one round arrive as one notification):
-- a new log line matching --match or a failure signature (ALERT), unless `<path>: <line>`
-  matches --ignore; the same line of the same file only once; at most PER_FILE per file and
+- a new log line matching --match or a failure signature (ALERT), unless --ignore matches it; the same line of the same file only once; at most PER_FILE per file and
   ROUND_MAX per round;
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
@@ -135,6 +134,12 @@ def tree_cpu(pids):
     return sum(procs[pid][2] for pid in tree) / TICK
 
 
+def ignored(ignore, path, ln):
+    """--ignore matches the line itself (stripped, so ^ anchors at its first character) or
+    `<path>: <line>` (so a pattern can name the log it applies to)."""
+    return bool(ignore) and bool(ignore.search(ln) or ignore.search(f"{path}: {ln}"))
+
+
 def survey(a, pattern, ignore):
     """Read every --log file from its start: the kinds of line that would wake, the kinds of
     failure line --ignore drops, the globs without files, how many files and lines."""
@@ -153,7 +158,7 @@ def survey(a, pattern, ignore):
                     ln = raw.decode(errors="replace").strip()
                     if not pattern.search(ln):
                         continue
-                    kinds = dropped if ignore and ignore.search(f"{path}: {ln}") else wake
+                    kinds = dropped if ignored(ignore, path, ln) else wake
                     k = kinds.setdefault(re.sub(r"\w*\d[\w,.:-]*", "N", ln)[:KIND_CHARS], [0, set(), path, ln])
                     k[0] += 1
                     k[1].add(path)
@@ -211,7 +216,7 @@ def main():
                     help="glob of what the job writes besides its logs (products; ** recurses), repeatable; "
                          "never read, a change of mtime is a sign of life")
     ap.add_argument("--match", help="regex of milestone lines to print as well as the failure signatures")
-    ap.add_argument("--ignore", help="regex of lines never to print (what a healthy job prints anyway), matched against `<path>: <line>`")
+    ap.add_argument("--ignore", help="regex of lines never to print (what a healthy job prints anyway), matched against the stripped line and against `<path>: <line>`")
     ap.add_argument("--done", help="shell command; exit 0 means finished (judge by the job's products)")
     ap.add_argument("--pid", type=int, action="append", default=[], help="pid on this host, repeatable; CPU used under it is a sign of life")
     ap.add_argument("--state", help="file that carries offsets, printed lines and the stall across re-arms")
@@ -224,7 +229,7 @@ def main():
     ignore = re.compile(a.ignore) if a.ignore else None
 
     def wanted(path, ln):
-        return bool(pattern.search(ln)) and not (ignore and ignore.search(f"{path}: {ln}"))
+        return bool(pattern.search(ln)) and not ignored(ignore, path, ln)
 
     if a.check:
         check(a, pattern, ignore)
