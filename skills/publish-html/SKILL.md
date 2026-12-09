@@ -12,7 +12,7 @@ argument-hint: "[可选：点名的页；scripts/publish.sh 传的是 .md 报告
 
 不在 Claude 会话里时，在仓库根跑 `bash <本 skill>/scripts/publish.sh`，用法见它的文件头。
 
-1. 在仓库根跑 `python3 <本 skill>/scripts/publish.py`：列出要发的页（JSON）；没改过的页不在里面，空列表就是都发过了。每项的 `account` 是这台机器上 claude 登录的账号：URL 不归这个账号时，`Artifact` 报 not found。`allow_accounts` 和 `accounts` 都按这个账号名记：写了 `allow_accounts` 而账号不在里面，脚本直接退出，换台登录名单里账号的机器发；`accounts` 里有它的，它另有一份：只列那里登记的页、发到那里的 URL（null 是这个账号上的新页，拿到 URL 写回 `accounts`），缓存和主账号分开记。
+1. 在仓库根跑 `python3 <本 skill>/scripts/publish.py`：列出要发的页（JSON）；没改过的页不在里面，空列表就是都发过了。每项的 `account` 是这台机器上 claude 登录的账号：URL 不归这个账号时，`Artifact` 报 not found。`allow_accounts` 和 `accounts` 都按这个账号名记：写了 `allow_accounts` 而账号不在里面，脚本直接退出：页面先提交，再到一台登录名单里账号、能读到同一个仓库的机器上发，不等 user 说（user 2026-12-08「以后 publish html 可以这么发」）——经 `remote-tmux` 登过去，先 `cd` 到仓库根（和下一条命令写在同一行，别的目录起的 claude 会停在信任对话框），确认 HEAD 是刚提交的那个，跑 `PUBLISH_HTML_MODEL=haiku bash <本 skill>/scripts/publish.sh`，把它打印的报告转给 user；哪台机器登的哪个账号现查那台的 `~/.claude.json`；`accounts` 里有它的，它另有一份：只列那里登记的页、发到那里的 URL（null 是这个账号上的新页，拿到 URL 写回 `accounts`），缓存和主账号分开记。
 2. 每一项：
    - `problems` 不空：这页不发，报给 user，照 `docs/html/CLAUDE.md` 改页面或改生成它的脚本再重跑。只有「引用的 X 本地没有」一条时，先 `Artifact list`（`scope: "files"`）看远端：远端有 X 就照发（更新不删远端没提到的文件）。
    - 读：页面以外一起发的文件靠脚本的扫描，不整份读。`url` 本会话还没 read 过，先 `Artifact read` 它（不带 `path`，带 `path` 不算）。
