@@ -4,6 +4,7 @@
 # the report the skill writes as its last step, prints it and closes the session. Run from the repo root.
 #
 #   bash <skill>/scripts/publish.sh      # PUBLISH_HTML_TIMEOUT: seconds to wait for the report (default 1800)
+#                                        # PUBLISH_HTML_MODEL: model of that session (default: the CLI's own); haiku is enough
 set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
@@ -25,7 +26,7 @@ transcripts="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" |
 
 # a private socket keeps the session off the fleet board; the session is killed on exit unless we time out
 tmux -L "$sock" new-session -d -s "$sess" -x 220 -y 50 -c "$PWD" \
-  "$claude" --dangerously-skip-permissions "/publish-html $report"
+  "$claude" ${PUBLISH_HTML_MODEL:+--model "$PUBLISH_HTML_MODEL"} --dangerously-skip-permissions "/publish-html $report"
 trap 'tmux -L "$sock" kill-session -t "$sess" 2>/dev/null || true; rm -f "$marker"' EXIT
 
 # a startup dialog (trusting the folder, the skip-permissions warning, a login) holds the prompt back and nothing
