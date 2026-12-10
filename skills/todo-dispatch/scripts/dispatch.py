@@ -456,13 +456,24 @@ def show_usage(said: list[str]) -> int:
     return 0
 
 
+def goal_too_long(text: str) -> bool:
+    if text.startswith("/goal ") and len(text) >= GOAL_MAX_CHARS:
+        print(f"/goal prompt is {len(text)} chars; keep it under {GOAL_MAX_CHARS} or it lands as a paste",
+              file=sys.stderr)
+        return True
+    return False
+
+
 def say(said: list[str]) -> int:
+    text = " ".join(said[1:])
+    if goal_too_long(text):
+        return 4
     w = find_card(said[0])
     if w.get("status") == "waiting":
         print(f"NOT sent to {w['key']} ({w.get('name')}): the card sits on a dialog ({w.get('waiting_for') or '?'}); "
               "text typed now answers or dismisses it, so the person answers it first")
         return 3
-    r = type_in(w["key"], " ".join(said[1:]))
+    r = type_in(w["key"], text)
     print(f"{'sent to' if r.get('ok') else 'NOT sent to'} {w['key']} ({w.get('name')})"
           + ("" if r.get("ok") else f": {r.get('error')}"))
     return 0 if r.get("ok") else 3
@@ -521,9 +532,7 @@ def main() -> int:
     want = sys.argv[5] if sys.argv[4:5] == ["--name"] else None
     with open(prompt_file, encoding="utf-8") as f:
         text = f.read().strip()
-    if text.startswith("/goal ") and len(text) >= GOAL_MAX_CHARS:
-        print(f"/goal prompt is {len(text)} chars; keep it under {GOAL_MAX_CHARS} or it lands as a paste",
-              file=sys.stderr)
+    if goal_too_long(text):
         return 4
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
