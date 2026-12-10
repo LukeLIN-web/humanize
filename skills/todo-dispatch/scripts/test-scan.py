@@ -227,6 +227,13 @@ class Scan(unittest.TestCase):
         self.assertIn("退回 误带的 g.txt", out)
         self.assertNotIn("todo 认领", out)  # a claim commit carrying other files is not friction
 
+    def test_a_friction_word_inside_a_quoted_name_is_not_friction(self):
+        self.scan()
+        self.write("y", "g.txt")
+        self.commit("文档：加「误带、退回」一节")
+        git(self.repo, "push", "-q", "origin", "main")
+        self.assertNotIn("摩擦提交", self.scan())
+
     def test_cards_report_what_the_dispatcher_acts_on(self):
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "status": "busy",
                 "triage": "working", "triage_reason": "running tests"}
