@@ -280,6 +280,9 @@ class Scan(unittest.TestCase):
         self.assertIn("撞限：other-x", out)
         self.assertNotIn("proj-w01", out)  # a repo's card is its dispatcher's
         self.assertIn("撞限：proj-w01", self.scan())
+        # a card that reads another card's limit notice in a tool result has not hit one
+        self.board.events["h:1"].append(line("--- You've hit your 5-hour limit · resets 12pm", kind="tool_result"))
+        self.assertNotIn("撞限", self.scan())
 
     def test_fable_cards_on_a_used_up_account(self):
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": "/x", "name": "a", "model": "claude-fable-5-2"},
