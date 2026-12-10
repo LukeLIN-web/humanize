@@ -66,7 +66,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = {"todo-dispatch": os.path.join(HERE, "..", "SKILL.md"),
           "gpu-priority": os.path.join(HERE, "..", "..", "gpu-priority", "SKILL.md")}
 ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
-FRICTION = re.compile(r"^退回|误带|revert|冲突取|并入 origin", re.I)  # 退回 only as the subject's verb: elsewhere it is a word of the project
+FRICTION = re.compile(r"^(退回|revert)|误带|冲突取|并入 origin", re.I)  # 退回 and revert only as the subject's verb (git's own reverts start "Revert"): elsewhere they are words of the project
 CI_FAILED = {"failure", "timed_out", "startup_failure"}
 NEED = re.compile(r"--(?:need-gb|num-gpus) \S+")
 # a time in a row of the plan's 「接下来」; one whose clause says 已 (已放、已提醒) is a past fact

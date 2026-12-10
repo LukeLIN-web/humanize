@@ -230,7 +230,7 @@ class Scan(unittest.TestCase):
     def test_a_subject_that_only_mentions_the_word_is_not_friction(self):
         self.scan()
         self.write("y", "g.txt")
-        self.commit("图注删去正文已定义的认可、退回；另见「改、认可、退回」一节")
+        self.commit("图注删去正文已定义的认可、退回；另见「改、认可、退回」一节；第 5 次调用回 REVERT")
         git(self.repo, "push", "-q", "origin", "main")
         self.assertNotIn("摩擦提交", self.scan())
 
