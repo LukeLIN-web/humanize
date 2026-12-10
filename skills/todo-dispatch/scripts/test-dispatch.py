@@ -681,6 +681,11 @@ class Cards(unittest.TestCase):
         self.assertEqual((rc, BOARD.prompts), (3, []))
         self.assertIn("sits on a dialog (AskUserQuestion)", out)
 
+    def test_say_refuses_a_goal_too_long_to_register(self):
+        BOARD.prompts.clear()
+        rc, out = self.cli("say", "proj-w05", "/goal " + "字" * dispatch.GOAL_MAX_CHARS)
+        self.assertEqual((rc, BOARD.prompts), (4, []))
+
     def test_cards_one_line_each_and_a_filter(self):
         rc, out = self.cli("cards")
         self.assertEqual((rc, len(out.splitlines())), (0, 2))
