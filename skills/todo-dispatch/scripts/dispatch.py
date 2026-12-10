@@ -14,7 +14,7 @@ the accounts whose 5-hour window is under SESSION_BUSY% come first; then the acc
 new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
 until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
-fewer cards. Fable use does not rank: past FABLE_FULL the card opens on Opus. An account with no
+fewer cards. Fable use does not rank. An account with no
 weekly row (no weekly cap) comes after the capped ones. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
@@ -35,11 +35,9 @@ never derives: `<project dir>-w<2 hex>`, or the --name given (a repo's dispatche
 `<project dir>-dispatcher`; a name another card has is not taken). If the board never shows the new
 name, the prompt still goes in and the printed JSON carries a `warning`.
 
-Each new card then switches, for that session only, to Fable while the host's Claude account
-has used under FABLE_FULL% of its Fable weekly quota, else to Opus (user 2026-11-11), and the JSON prints the `model` it
-switched to; a failed switch leaves the card on its default model, `model` null and a `warning`.
-A Fable card whose first reply is a usage-limit notice (refused_on_limit: the usage reading said
-Fable had room, the account had none) is switched to Opus and the prompt typed again, with a `warning`.
+Each new card then switches, for that session only, to Opus (user 2026-12-10「之后还是优先开 Opus 吧。fable
+开销太大了。」), and the JSON prints the `model` it switched to; a failed switch leaves the card on its
+default model, `model` null and a `warning`.
 
 The card's run record (runs.py) is opened once the prompt is in, and the JSON prints its
 directory as `run`; a record that could not be written is a `warning`, never a failed dispatch.
@@ -246,15 +244,6 @@ def plan_scale(host: str) -> int | None:
         return None
     return int(m[1]) if m else None
 
-
-FABLE_FULL = 90  # percent of the Fable weekly quota from which a new card opens on Opus
-
-
-def pick_model(limits: list[dict]) -> str:
-    """Model for a new card on an account with these usage `limits`: Fable while its Fable weekly
-    quota is under FABLE_FULL, else Opus (user 2026-11-11; 90 instead of 100 since 2026-11-30: a card
-    opened at 98% used the rest up at once). An account whose usage has no Fable row gets Fable too."""
-    return "opus" if (row(limits, "Current week (Fable)") or {}).get("used", 0) >= FABLE_FULL else "fable"
 
 
 def reset_at(text: str | None, now: float) -> float:
@@ -479,21 +468,6 @@ def say(said: list[str]) -> int:
     return 0 if r.get("ok") else 3
 
 
-def refused_on_limit(key: str) -> bool:
-    """Whether a new card's first reply is a usage-limit notice. 2026-12-08 an account whose usage
-    read Fable 0% refused three new Fable cards at once ("hit your Fable limit"), and each sat there
-    with its prompt eaten until someone switched it (user「一开就没了」)."""
-    for _ in range(15):
-        time.sleep(2)
-        try:
-            said = [e for e in timeline(key) if e.get("kind") == "assistant_text"]
-        except OSError:  # the board out of reach: the prompt stands as typed
-            return False
-        if said:
-            return bool(LIMIT.search(said[0].get("text") or ""))
-    return False
-
-
 def close_card(said: list[str]) -> int:
     w = find_card(said[0])
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
@@ -537,9 +511,8 @@ def main() -> int:
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
-    limits = None
     if host == "auto":
-        host, limits, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts])
+        host, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts])
         print("\n".join(f"auto: {x}" for x in lines), file=sys.stderr)
         if not host:
             print("auto: no account to open a card on", file=sys.stderr)
@@ -607,35 +580,19 @@ def main() -> int:
     except OSError as e:
         name, warning = None, f"session name not checked ({e}): claims and messages by name can reach the wrong card"
     try:
-        model = pick_model(limits if limits is not None else usage(host).get("limits", []))
+        model = "opus"
         m = call("POST", f"/api/windows/{key}/model", {"model": model})
     except OSError as e:
         model, m = None, {"ok": False, "error": str(e)}
     if model and not m.get("ok"):
-        # A failed switch can leave the /model menu open (a host whose plan lists no Fable),
-        # and then nothing typed reaches the composer: close the menu, fall back to Opus once.
+        # A failed switch can leave the /model menu open, and then nothing typed reaches the
+        # composer: close the menu.
         call("POST", f"/api/windows/{key}/keys", {"keys": ["Escape"]})
         time.sleep(1)
-        if model != "opus":
-            first = m.get("error")
-            m = call("POST", f"/api/windows/{key}/model", {"model": "opus"})
-            if m.get("ok"):
-                warning = "; ".join(filter(None, [warning, f"switch to {model} failed ({first}): runs Opus"]))
-                model = "opus"
-            else:
-                call("POST", f"/api/windows/{key}/keys", {"keys": ["Escape"]})
-                time.sleep(1)
     if not m.get("ok"):
-        why = f"switch to {model} failed" if model else "Fable quota not read"
+        why = f"switch to {model} failed" if model else "model not switched"
         warning = "; ".join(filter(None, [warning, f"{why} ({m.get('error')}): the card runs its default model"]))
     r = type_in(key, text)
-    if model == "fable" and m.get("ok") and r.get("ok") and refused_on_limit(key):
-        m = call("POST", f"/api/windows/{key}/model", {"model": "opus"})
-        if m.get("ok"):
-            model = "opus"
-            r = type_in(key, text)
-            warning = "; ".join(filter(None, [warning, "Fable refused the prompt with a usage-limit notice although "
-                                              "its quota read under FABLE_FULL: switched to Opus, prompt typed again"]))
     try:
         name = cards().get(key, {}).get("name", name)
     except OSError:
