@@ -26,7 +26,7 @@ for ((i = 0; i < to; i++)); do
   if [ -n "$rc" ]; then
     awk -v b="B_${u}_X" -v m="M_${u}_RC=" '{ sub(/ +$/, "") }
       on && index($0, m) { s = substr($0, 1, index($0, m) - 1); if (s != "") print s; exit }
-      on { print }  $0 == b { on = 1 }
+      on { print }  index($0, b) == 1 { on = 1 }
       END { if (!on) print "rrun: output scrolled out of the pane (taller than the pane, or the screen was cleared); the command ran and rrun exits with its status: redirect its output to a file and read the file" > "/dev/stderr" }' <<<"$out"
     exit "$rc"
   fi
