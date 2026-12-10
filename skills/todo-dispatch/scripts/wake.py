@@ -12,13 +12,16 @@ what was done. Only into an idle card: a busy one is mid-round, so the events wa
 check (the state is not advanced until the line went in). The card is --card, else the one
 holding $CLAUDE_CODE_SESSION_ID, i.e. the session that started it, so a rename does not lose it. Its
 own state is <first repo>/.humanize/dispatch-scan/wake.json, apart from scan.py's, so a wake never
-takes a change away from the round it starts. One copy runs per first repo (wake.pid there): a start
-replaces the copy already running. It exits by itself once the card has been off the board an hour.
+takes a change away from the round it starts. One copy runs per first repo (wake.pid there, as
+host:pid), whichever host it starts on: a start replaces the copy already running, and a copy on another
+host, which it cannot kill, exits by itself at its next check. It also exits once the card has been off
+the board an hour.
 """
 import argparse
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -27,6 +30,7 @@ import dispatch
 import scan
 
 GONE = 3600  # the dispatcher's card off the board this long: it was closed, stop waking it
+HOST = socket.gethostname()
 
 
 def gh(top: str, *args: str) -> list | None:
@@ -107,11 +111,24 @@ def tick(name: str, tops: list[str], todo: str, state: str, now: float) -> str:
     return did
 
 
-def running(pidfile: str) -> int:
+def owner(pidfile: str) -> str:
+    """The copy wake.pid names, as host:pid; "" with no wake.pid."""
     try:
-        pid = int(open(pidfile).read().strip())
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return pid if b"wake.py" in f.read() else 0
+        with open(pidfile) as f:
+            got = f.read().strip()
+    except OSError:
+        return ""
+    return got if ":" in got else f"{HOST}:{got}"  # a bare pid, written before host:pid, is this host's
+
+
+def running(pidfile: str) -> int:
+    """The pid of the wake.py that wake.pid names, if it runs on this host; else 0."""
+    host, _, pid = owner(pidfile).rpartition(":")
+    if host != HOST:
+        return 0
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return int(pid) if b"wake.py" in f.read() else 0
     except (OSError, ValueError):
         return 0
 
@@ -132,13 +149,17 @@ def main() -> int:
         with open(os.path.join(home, ".gitignore"), "w") as f:
             f.write("*\n")
     state, pidfile = os.path.join(home, "wake.json"), os.path.join(home, "wake.pid")
+    me = f"{HOST}:{os.getpid()}"
     if not a.once:
         if pid := running(pidfile):
             os.kill(pid, signal.SIGTERM)
             print(f"replaced pid {pid}", flush=True)
         with open(pidfile, "w") as f:
-            f.write(str(os.getpid()))
+            f.write(me)
     while True:
+        if not a.once and (who := owner(pidfile)) != me:  # a copy started since, maybe on another host
+            print(time.strftime("%m-%d %H:%M:%S"), f"replaced by {who or 'nobody (no wake.pid)'}", flush=True)
+            return 0
         try:
             did = tick(a.card, tops, a.todo, state, time.time())
         except Exception as e:  # the board not answering, or answering garbage: try again next check
