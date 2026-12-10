@@ -324,7 +324,9 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
     for w, events in lines:
         name, mine = w.get("name") or w["key"], outs.get(w["key"])
         fresh = sorted((e for e in events if since_iso and (e.get("ts") or "") > since_iso), key=lambda e: e["ts"])
-        hit = next((e for e in reversed(fresh) if dispatch.LIMIT.search(e.get("text") or "")), None)
+        # only what the card itself wrote: one that reads another card's notice has not stopped
+        hit = next((e for e in reversed(fresh) if e.get("kind") == "assistant_text"
+                    and dispatch.LIMIT.search(e.get("text") or "")), None)
         if hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
             out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」")
         if mine is None:
