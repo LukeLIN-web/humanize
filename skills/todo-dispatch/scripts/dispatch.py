@@ -202,7 +202,7 @@ def claim_unique_name(key: str, cwd: str, want: str | None = None) -> tuple[str 
     now = cards()
     name = now.get(key, {}).get("name")
     taken = {w.get("name") for k, w in now.items() if k != key}
-    if want in taken:
+    if want and want in taken:  # `want` unset is no name asked for: a nameless card on the board does not take it
         return name, f"{want!r} is another card's name: the card keeps {name!r}"
     base = os.path.basename(cwd)
     want = want or random.choice([n for n in (f"{base}-w{i:02x}" for i in range(256)) if n not in taken])
