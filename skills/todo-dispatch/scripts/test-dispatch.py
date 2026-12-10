@@ -264,46 +264,20 @@ class DispatchModel(unittest.TestCase):
         BOARD.refuse_model = set()
         BOARD.new_name = "proj-3b"
 
-    def test_fable_while_its_weekly_quota_lasts(self):
-        BOARD.fable_used = 89
-        rc, out = run()
-        self.assertEqual((rc, out["model"], BOARD.models), (0, "fable", [("h2:999", "fable")]))
-        self.assertNotIn("warning", out)
-
-    def test_opus_once_fable_is_nearly_used_up(self):
-        BOARD.fable_used = 90
+    def test_a_new_card_opens_on_opus_even_with_fable_left(self):
+        BOARD.fable_used = 0
         rc, out = run()
         self.assertEqual((rc, out["model"], BOARD.models), (0, "opus", [("h2:999", "opus")]))
-
-    def test_a_fable_card_refused_on_a_limit_goes_to_opus_and_gets_the_prompt_again(self):
-        BOARD.fable_used = 0
-        BOARD.timelines["h2:999"] = [[event("assistant_text", "You've hit your Fable limit · resets Dec 9, 9pm")]]
-        try:
-            rc, out = run()
-        finally:
-            BOARD.timelines.clear()
-        self.assertEqual((rc, out["model"], BOARD.models), (0, "opus", [("h2:999", "fable"), ("h2:999", "opus")]))
-        self.assertEqual(BOARD.prompts[-2:], [("h2:999", "do the item")] * 2)
-        self.assertIn("usage-limit notice", out["warning"])
+        self.assertNotIn("warning", out)
 
     def test_failed_switch_warns_and_still_sends_the_prompt(self):
-        BOARD.fable_used = 0
-        BOARD.refuse_model = {"fable", "opus"}
+        BOARD.refuse_model = {"opus"}
         rc, out = run()
         self.assertEqual(rc, 0)
         self.assertIsNone(out["model"])
-        self.assertIn("switch to fable failed", out["warning"])
+        self.assertIn("switch to opus failed", out["warning"])
         self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
-        self.assertEqual(BOARD.keys[-2:], [("h2:999", ["Escape"])] * 2)  # each failed switch closes the menu
-
-    def test_a_host_without_fable_falls_back_to_opus(self):
-        BOARD.fable_used = 0
-        BOARD.refuse_model = {"fable"}
-        rc, out = run()
-        BOARD.refuse_model = set()
-        self.assertEqual((rc, out["model"], BOARD.models[-2:]), (0, "opus", [("h2:999", "fable"), ("h2:999", "opus")]))
-        self.assertIn("runs Opus", out["warning"])
-        self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
+        self.assertEqual(BOARD.keys[-1:], [("h2:999", ["Escape"])])  # the failed switch closes the menu
 
 
 class DispatchRun(unittest.TestCase):
