@@ -67,6 +67,7 @@ SKILLS = {"todo-dispatch": os.path.join(HERE, "..", "SKILL.md"),
           "gpu-priority": os.path.join(HERE, "..", "..", "gpu-priority", "SKILL.md")}
 ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
 FRICTION = re.compile(r"退回|误带|revert|冲突取|并入 origin", re.I)
+QUOTED = re.compile(r"「[^」]*」")  # a name the subject quotes; its words are not what the commit did
 CI_FAILED = {"failure", "timed_out", "startup_failure"}
 NEED = re.compile(r"--(?:need-gb|num-gpus) \S+")
 # a time in a row of the plan's 「接下来」; one whose clause says 已 (已放、已提醒) is a past fact
@@ -197,7 +198,7 @@ def scan_git(branch: str, last: dict, out: list[str], keep: dict, notes: list[st
                                                 capture_output=True).returncode == 0:
         hits = [f"{sha} {short(subject, 60)}" for sha, subject in
                 (line.split("\t", 1) for line in git("log", "--format=%h\t%s", f"{prev}..{head}").splitlines())
-                if FRICTION.search(subject) and subject != f"并入 origin/{branch}"]
+                if FRICTION.search(QUOTED.sub("", subject)) and subject != f"并入 origin/{branch}"]
         if hits:
             out.append("摩擦提交：" + "；".join(hits))
     elif prev and prev != head:
