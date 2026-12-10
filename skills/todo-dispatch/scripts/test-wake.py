@@ -6,6 +6,7 @@ blocking edges. Each test checks one thing: what makes it type into the card, an
 Run:  python3 skills/todo-dispatch/scripts/test-wake.py   (exit 0 = all pass)
 """
 import atexit
+import io
 import os
 import shutil
 import subprocess
@@ -130,6 +131,37 @@ class Wake(unittest.TestCase):
         self.board.present = False
         self.assertEqual(self.tick(now=1000.0 + 60), "quiet")
         self.assertEqual(self.tick(now=1000.0 + wake.GONE + 1), "gone")
+
+    def test_a_copy_started_on_another_host_makes_this_one_exit_at_its_next_check(self):
+        top = wake.scan.git("-C", self.repo, "rev-parse", "--show-toplevel").strip()
+        pidfile = os.path.join(top, ".humanize", "dispatch-scan", "wake.pid")
+        sleeps = []
+
+        def sleep(_):  # between two checks: an item gets done, and another host starts its own copy
+            sleeps.append(1)
+            self.assertEqual(len(sleeps), 1, "kept checking after wake.pid named another copy")
+            self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+            with open(pidfile, "w") as f:
+                f.write("elsewhere:4242")
+
+        argv = ["wake.py", self.repo, "--card", "proj-dispatcher", "--every", "0"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(wake.time, "sleep", sleep), \
+                mock.patch.object(wake.dispatch, "call", self.board.call), mock.patch.object(wake, "gh", self.gh), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(wake.main(), 0)
+        self.assertEqual(self.board.sent, [])
+        self.assertIn("replaced by elsewhere:4242", out.getvalue())
+
+    def test_only_a_pid_on_this_host_is_running_and_a_bare_pid_is_this_hosts(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "wake.py"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        pidfile = os.path.join(self.repo, "wake.pid")
+        for text, want in [(str(child.pid), child.pid), (f"{wake.HOST}:{child.pid}", child.pid),
+                           (f"elsewhere:{child.pid}", 0)]:
+            with open(pidfile, "w") as f:
+                f.write(text)
+            self.assertEqual(wake.running(pidfile), want, text)
 
 
 if __name__ == "__main__":
