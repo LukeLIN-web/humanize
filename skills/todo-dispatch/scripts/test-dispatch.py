@@ -196,6 +196,14 @@ class DispatchNames(unittest.TestCase):
         self.assertRegex(out["name"], r"^proj-w[0-9a-f]{2}$")
         self.assertEqual(len(BOARD.prompts), 2)
 
+    def test_a_nameless_card_on_the_board_does_not_stop_the_rename(self):
+        BOARD.add("h1:3", None)               # e.g. a card of another CLI, which has no session name
+        BOARD.new_name = "proj-3b"
+        rc, out = run()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("warning", out)
+        self.assertRegex(out["name"], r"^proj-w[0-9a-f]{2}$")
+
     def test_rename_picks_the_one_free_name(self):
         for i in range(256):
             if i != 0x5e:
