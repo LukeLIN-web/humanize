@@ -15,7 +15,10 @@ new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
 until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
 fewer cards. Fable use does not rank. An account with no
-weekly row (no weekly cap) comes after the capped ones. The
+weekly row (no weekly cap) comes after the capped ones. A reading with a limit whose heading is not
+a "Current …" one is taken as not read: a redrawn /usage panel once put a pace mark in each bar,
+the board read the mark as every heading, and an account at its weekly cap read as one with none
+and got a card that stopped at once. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
 as each account's own week is what has to be used up before it resets. A
@@ -247,9 +250,10 @@ def plan_scale(host: str) -> int | None:
 
 
 def reset_at(text: str | None, now: float) -> float:
-    """A `resets` of /api/usage ("Dec 2, 9pm (America/Los_Angeles)", "6:20pm (…)") in epoch seconds;
-    inf when it does not read."""
-    m = re.fullmatch(r"(?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d\d))?([ap]m) \(([^)]+)\)", (text or "").strip())
+    """A `resets` of /api/usage ("Dec 2, 9pm (America/Los_Angeles)", "6:20pm (…)", either with a
+    pace note after it: "… · day 2 of 7") in epoch seconds; inf when it does not read."""
+    m = re.fullmatch(r"(?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d\d))?([ap]m) \(([^)]+)\)(?: · .*)?",
+                     (text or "").strip())
     try:
         tz = ZoneInfo(m[6]) if m else None
     except (KeyError, ValueError):
@@ -293,6 +297,10 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
     for h, r in reads.items():
         if "limits" not in r:
             lines.append(f"{h}：用量没读到（{r.get('error') or r}）")
+            continue
+        odd = next((x.get("label") for x in r["limits"] if not str(x.get("label")).startswith("Current ")), None)
+        if odd is not None:
+            lines.append(f"{h}：用量没读到（一行的行名读成 {odd!r}，/usage 面板变了样，board 的解析要跟着改）")
             continue
         who = (r.get("account") or {}).get("email") or h
         accounts.setdefault(who, {"hosts": [], "limits": r["limits"]})["hosts"].append(h)

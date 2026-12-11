@@ -592,6 +592,14 @@ class DispatchAuto(unittest.TestCase):
         BOARD.usage.update(b=reading(100))
         self.assertEqual(self.auto()[1]["host"], "a")  # the only account left
 
+    def test_a_reading_whose_headings_did_not_read_is_not_taken_for_no_cap(self):
+        full = {"limits": [{"label": "┃", "used": 100, "resets": resets_in(48)},
+                           {"label": "┃", "used": 97, "resets": resets_in(48)}]}
+        BOARD.usage.update(a=full, b=reading(90), c=reading(100))
+        rc, out, err = self.auto()
+        self.assertEqual(out["host"], "b")
+        self.assertIn("a：用量没读到（一行的行名读成 '┃'", err)
+
     def test_a_host_off_the_shared_disk_is_not_picked_and_no_account_left_opens_nothing(self):
         homes = os.path.join(TMP, "auto-homes")
         os.makedirs(os.path.join(homes, "a"), exist_ok=True)
@@ -612,6 +620,10 @@ class DispatchAuto(unittest.TestCase):
                          datetime.datetime(2026, 11, 27, 18, 20, tzinfo=datetime.timezone.utc).timestamp())
         self.assertEqual(dispatch.reset_at("2pm (UTC)", now),
                          datetime.datetime(2026, 11, 28, 14, 0, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(dispatch.reset_at("Dec 2, 9pm (UTC) · day 2 of 7", now),
+                         datetime.datetime(2026, 12, 2, 21, 0, tzinfo=datetime.timezone.utc).timestamp())
+        self.assertEqual(dispatch.reset_at("6:20pm (UTC) · 23m of 5h", now),
+                         datetime.datetime(2026, 11, 27, 18, 20, tzinfo=datetime.timezone.utc).timestamp())
         self.assertEqual(dispatch.reset_at("", now), math.inf)
         self.assertEqual(dispatch.reset_at("Dec 2, 9pm (Nowhere/Zone)", now), math.inf)
 
