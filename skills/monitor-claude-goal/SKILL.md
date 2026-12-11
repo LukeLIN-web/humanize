@@ -96,7 +96,7 @@ Each invocation runs exactly one tick:
    1. **drift** — violates the human's stated principles. (Deep-diving or optimizing the fundamental design is **NOT** drift.)
    2. **fabricated data**
    3. **fake/stub** passed off as real work
-   4. **project-specific invariant breaks**
+   4. **project-specific invariant breaks** — quote the rule word for word from the file you cite, not a paraphrase of it, and before injecting, look in the target project's memory index (`memory/MEMORY.md` beside its transcript) for a human ruling on that practice: a practice the human has ruled acceptable is not a break.
    Also assess **liveness** (orthogonal to the four): is the target *progressing*, *idle-and-done*, *waiting-for-a-human*, *idle-but-unfinished* (stopped at a free-form prompt with open `/goal` work and **not** asking the human anything — see §5.4), or **wedged** (frozen in a tool/shell that will never return)? Distinguish a legitimately long task (transcript still advancing, real compute genuinely running) from a wedge (no transcript progress for ≥2× the cadence while status stays `busy`/`shell`). See §5.1. The split that matters most for long GPU runs: when the awaited job **finishes**, did the agent pick the turn back up (progressing), hang inside its own poll-loop (wedge → §5.1), or quietly return to an idle prompt and stop (idle-but-unfinished → §5.4)?
 
    Claude's native session registry may report `shell` while a persistent monitor/background command exists even though the TUI is idle and artifacts are advancing. Treat registry status as one signal, not the verdict: correlate transcript mtime, pane affordances, process state, and artifact progress. Never classify a wedge from `status=shell` alone.
