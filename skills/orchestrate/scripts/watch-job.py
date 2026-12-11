@@ -216,8 +216,8 @@ def main():
     ap.add_argument("--alive", action="append", default=[],
                     help="glob of what the job writes besides its logs (products; ** recurses), repeatable; "
                          "never read, a change of mtime is a sign of life")
-    ap.add_argument("--match", help="regex of milestone lines to print as well as the failure signatures")
-    ap.add_argument("--ignore", help="regex of lines never to print (what a healthy job prints anyway), matched against the stripped line and against `<path>: <line>`")
+    ap.add_argument("--match", action="append", default=[], help="regex of milestone lines to print as well as the failure signatures; repeatable, ORed")
+    ap.add_argument("--ignore", action="append", default=[], help="regex of lines never to print (what a healthy job prints anyway), matched against the stripped line and against `<path>: <line>`; repeatable, ORed")
     ap.add_argument("--done", help="shell command; exit 0 means finished (judge by the job's products)")
     ap.add_argument("--pid", type=int, action="append", default=[], help="pid on this host, repeatable; CPU used under it is a sign of life")
     ap.add_argument("--state", help="file that carries offsets, printed lines and the stall across re-arms")
@@ -226,8 +226,9 @@ def main():
     ap.add_argument("--for", dest="duration", type=float, default=1740, help="seconds before EXPIRED (exit 1), to be re-armed")
     ap.add_argument("--check", action="store_true", help="dry run over the whole logs, then exit")
     a = ap.parse_args()
-    pattern = re.compile(f"{a.match}|{ALERT}" if a.match else ALERT)
-    ignore = re.compile(a.ignore) if a.ignore else None
+    anyof = lambda rx: "|".join(f"(?:{r})" for r in rx)   # repeated --match / --ignore: a line passes if any of them matches
+    pattern = re.compile(f"{anyof(a.match)}|{ALERT}" if a.match else ALERT)
+    ignore = re.compile(anyof(a.ignore)) if a.ignore else None
 
     def wanted(path, ln):
         return bool(pattern.search(ln)) and not ignored(ignore, path, ln)
