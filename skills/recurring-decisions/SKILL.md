@@ -28,11 +28,15 @@ python3 <本 skill>/scripts/qa_pairs.py <run> [--days 30] [--project <正则>] [
 
 ## 3. 归类
 
-每个 chunk 派一个 general-purpose agent，后台跑，同时最多 4 个。派单写三样：先完整读 `<本 skill>/references/classify-brief.md` 照它做；输入 `<run>/chunk-<k>.jsonl`；输出 `<run>/classified-<k>.jsonl`。
+每个 chunk 派一个 general-purpose agent，后台跑，同时最多 4 个。派单写三样：先完整读 `<本 skill>/references/classify-brief.md` 照它做；输入 `<run>/chunk-<k>.jsonl`；输出 `<run>/classified-<k>.jsonl`。一个 chunk 约花一个 agent 25 万 token；超过 6 个 chunk 先缩 `--days`（给到上一轮那天）或用 `--project`。
 
 ## 4. 找出答法一样的，对照已有规则
 
-合并各 `classified-*.jsonl`，按 `kind` 和 `rule` 分组。算「答法一样」的：
+```bash
+python3 <本 skill>/scripts/group.py <run>   # 每类几次、照建议几次、说「别问我」几次，和每条能推广的 rule
+```
+
+算「答法一样」的：
 - 同一类问题答了两次以上，答法一致，没有一次相反；
 - 或者只答过一次，但 user 说了「记住」「说过」「不用问」「你定」（`repeat_signal`）；
 - 或者 user 一类问题几乎每次都「照建议」（`took_advice`）。这一种只能提议「这类照自己的建议做、回复里说一声」，交 user 点头，不直接写。
@@ -42,7 +46,7 @@ python3 <本 skill>/scripts/qa_pairs.py <run> [--days 30] [--project <正则>] [
 | 情形 | 怎么做 |
 |---|---|
 | 没记过 | 直接写进 memory（feedback 类）：「遇到什么 → 怎么做」一句，下面引 user 原话和日期，注明「从历次回答归纳」；索引加一行。对所有项目都成立的写进共享的那份。 |
-| 记过，记下以后还被问 | 规则没管用。找出是哪里在生成这个问题（某个 skill 的模板写着「交 user 定」、某条流程默认停下来问），改那里；或者把规则改成能照做的写法（触发条件、动作、数值写全）。 |
+| 记过，记下以后还被问 | 规则没管用。找出是哪里在生成这个问题，改那里；或者把规则改成能照做的写法（触发条件、动作、数值写全）。找生成点：拿这类问题的原文（`pairs.jsonl` 里按 `ts` 找）看是哪个 skill 的输出，再 grep 那个 skill、memory 和规则文档里的「问 user」「交 user」「等 user 定」「由 user 定」「ask the user」。常见三种：skill 的步骤写着先问再做（「留哪几条？」）；流程默认停下来等点头（「user 同意后再挪」）；规则本身要求逐件问，user 却每件答得一样（「豁免由 user 按场定、不继承」）。第三种的规则是 user 定的，改它要 user 点头。 |
 | 答法不一致、看情况 | 不写规则，在报告里列出分在哪，交 user。 |
 
 不直接写、只提议：会把 user 留给自己的事交给模型定的（贡献、摘要、超预算花钱、对外发帖、推送这类），哪怕 user 每次答法一样。
@@ -57,6 +61,12 @@ python3 <本 skill>/scripts/qa_pairs.py <run> [--days 30] [--project <正则>] [
 
 同样四段写进 `<run>/report.md`。
 
-## 6. 下一轮先看上一轮
+## 6. user 答复以后
+
+- **改规则的正本，也改每一处相反的句子。** 正本是管这件事的那条 memory 或 skill 步骤。再 grep memory、各 skill、规则文档里讲同一件事的句子，相反或更窄的一起改；只改正本，旧句子会接着生成同样的问题。改别人也在用的规则，范围按 user 点头的那句写，不外推。
+- **转告正在等这类问题的会话。** 第 1 步列出的问题里，落进新规则的，经各仓库的派单员转给持有或接手的会话。转的话要自足：规则原文和正本在哪、每件问题的提问会话和时间、照哪个建议、哪种情形仍问 user；请派单员把台账里的「等 user 定」改成自定，回一句转给了谁。
+- **回填 `report.md`**：每条答复落在哪个提交，下一轮核什么。
+
+## 7. 下一轮先看上一轮
 
 读上一轮的 `report.md`：上一轮写下的每条规则，在它写下之后的问答对里还有没有同类问题。还有，就说明没写对，按第 4 节「记过，记下以后还被问」那一行处理。
