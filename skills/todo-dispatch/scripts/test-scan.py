@@ -463,6 +463,20 @@ class Scan(unittest.TestCase):
         seen = self.rounds(t0, timeline(t0, alone), [120])
         self.assertEqual(seen, [(120, "卡 proj-w80：在问：要换成 C 吗")])  # the board shows it: scan_cards' line
 
+    def test_idea2todo_is_due_every_interval_and_waits_for_the_last_one(self):
+        self.assertIn("idea2todo 到点", self.scan())  # the first round: none has run yet
+        self.assertQuiet(self.scan())
+        card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-idea2todo-1212-1300", "triage": "working"}
+        self.board.windows = [card]
+        self.scan()
+        self.edit_state(idea2todo=time.time() - scan.IDEA2TODO - 1)
+        self.assertQuiet(self.scan())  # the last one is still working
+        card.update(status="idle", triage="completed", triage_reason="写完了")
+        out = self.scan()
+        self.assertIn("idea2todo 到点", out)
+        self.assertIn("上一张还在：proj-idea2todo-1212-1300", out)
+        self.assertQuiet(self.scan())
+
     def test_the_lead_watches_each_repos_dispatcher(self):
         side = os.path.join(self.root, "side")
         git(self.root, "init", "-q", "-b", "main", side)

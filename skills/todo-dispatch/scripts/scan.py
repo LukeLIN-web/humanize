@@ -30,6 +30,8 @@ git, gh and the board are only read. What it compares with the last round:
   they stay out of the report;
 - (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
   lead's own included, at 95%: once it hits the limit it cannot switch);
+- (a dispatcher) every IDEA2TODO, a card to open that runs /idea2todo, once the previous one
+  (`<repo dir>-idea2todo-…`) stopped working;
 - (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule). Whose a
   GPU process, claim or gpu_wait is: the card of the session that started it, else, for one started
   over ssh (it carries no session), every card whose tool calls name its working directory;
@@ -74,6 +76,7 @@ CLOCK = re.compile(r"(?:(\d{1,2})-(\d{1,2}) )?\b([01]?\d|2[0-3]):([0-5]\d)\b(?![
 STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (the 5-hour rule)
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
+IDEA2TODO = 2 * 3600  # how often a repo's dispatcher opens a card that runs /idea2todo (user 2026-12-12: a trial, may grow)
 AGAIN = 3  # replies in a row (or wakes in a row) before an unmarked ask (or 空等) counts as repeated
 ASK_MARK = "【等 user 定】"
 # A sentence that asks the person to choose. Words like 你选 also report a choice already made
@@ -287,6 +290,18 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
         if key not in cards and p.get("host") not in down:
             out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
     return cards
+
+
+def scan_idea2todo(cards: dict, base: str, last: dict, out: list[str], keep: dict, now: float) -> None:
+    """Every IDEA2TODO a card named `<repo dir>-idea2todo-…` runs /idea2todo on the repo. Due from the
+    last time this line was printed; while the previous such card is still working it waits for it."""
+    keep["idea2todo"] = last.get("idea2todo", 0)
+    mine = [c for c in cards.values() if c["name"].startswith(base + "-idea2todo-")]
+    if now - keep["idea2todo"] < IDEA2TODO or any(c["class"] == "working" for c in mine):
+        return
+    keep["idea2todo"] = now
+    out.append("idea2todo 到点：照「idea2todo 定时一张」开一张卡"
+               + (f"（上一张还在：{'、'.join(c['name'] for c in mine)}，先照那一段关掉）" if mine else ""))
 
 
 def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, out: list[str], keep: dict,
@@ -697,6 +712,7 @@ def main() -> int:
         down = scan_hosts(snap, last, [], keep)  # only to tell a card gone from its host not answering
         cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
         summary.append(f"本仓 {len(cards)} 张卡")
+        scan_idea2todo(cards, os.path.basename(tops[0]), last, out, keep, now)
         events = scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
         owners = gpu_owners(snap, events)
         scan_queued(snap, {k: c["name"] for k, c in cards.items()}, owners, last, out, now)
