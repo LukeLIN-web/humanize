@@ -48,6 +48,17 @@ hasnt "check: ^-anchored --ignore drops the indented line" "$out" "raise ValueEr
 has "check: ^-anchored --ignore keeps what it does not anchor to" "$out" "ValueError: bad"
 out=$($WJ --check --ignore 'anch/a\.log: Traceback' --log 'anch/*.log' | sed '/^DROPPED/,$d')
 hasnt "check: path-form --ignore still drops" "$out" "Traceback"
+# the level in capitals is a failure; a results table whose exit code is only a column needs --match
+mkdir -p lvl
+printf '%s\n' "ERROR: proxy0 exited or not up after 2 min" "INFO:     Application startup complete." >lvl/a.log
+out=$($WJ --check --log 'lvl/*.log')
+has "check: capital ERROR listed" "$out" "ERROR: proxy0 exited"
+hasnt "check: INFO line not listed" "$out" "startup complete"
+printf 'task_a\t0\t266\ntask_b\t1\t3\ntask_c\t0\t12416\n' >lvl/tasks.tsv
+hasnt "check: a bare number column is no failure signature" "$($WJ --check --log 'lvl/tasks.tsv')" "task_b"
+out=$($WJ --check --log 'lvl/tasks.tsv' --match '^[^\t]+\t[1-9]')
+has "check: --match on the exit-code column lists the failed row" "$out" "task_b"
+hasnt "check: --match on the exit-code column skips rows with 0" "$out" "12416"
 
 # ---------------------------------------------------------------- watch: no replay, only actionable lines
 $WJ --log 'logs/*.log' --log 'svc/*.log' --ignore "$IGN" --every 0.2 --for 3 --state st.json >o1 2>e1 &
