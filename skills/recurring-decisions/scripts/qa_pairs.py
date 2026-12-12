@@ -175,6 +175,8 @@ def main(argv: list[str]):
     for a in it:
         if a in opts:
             opts[a] = next(it)
+        elif a.startswith("-") and a != "--pending":
+            sys.exit(__doc__)
         else:
             args.append(a)
     extract.announce()
