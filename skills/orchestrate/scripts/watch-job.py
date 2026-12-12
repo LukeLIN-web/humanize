@@ -58,7 +58,8 @@ import time
 
 # "ECC error", not a bare "ECC": Isaac Sim logs "ECC is enabled on physical device" at every start.
 # "\bOOM", not a bare "OOM": object names in perception logs (CANNED_MUSHROOM) contain it.
-ALERT = (r"Traceback|Error|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
+# "ERROR" as well as "Error": shell launchers and logging print the level in capitals.
+ALERT = (r"Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
          r"|ECC error|Xid|\brc=[1-9]")
 PER_FILE = 5
 ROUND_MAX = 20
