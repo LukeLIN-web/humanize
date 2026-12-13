@@ -216,15 +216,37 @@ if [ "${1:-}" = "--drive" ]; then
   exit 0
 fi
 
+# A project that registers its own copy of this hook in .claude/settings.json runs
+# that one; the plugin's copy then steps aside (the rule goal-orchestrate.py follows).
+# Two copies on one event race to create the same tmux session, rewriting the pane
+# script under each other, and both can lose: the goal then runs unwatched until a
+# later event spawns one.
+own="${CLAUDE_PROJECT_DIR:-}/.claude/hooks/$(basename "${BASH_SOURCE[0]}")"
+if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -f "$own" ] \
+  && [ "$(realpath "$own")" != "$(realpath "${BASH_SOURCE[0]}")" ] \
+  && grep -qF "$(basename "${BASH_SOURCE[0]}")" "$CLAUDE_PROJECT_DIR/.claude/settings.json" 2>/dev/null; then
+  exit 0
+fi
+
 [ "${GOAL_MONITOR_DISABLE:-0}" = "1" ] && exit 0
 # An overseer must never spawn an overseer of its own.
 [ -n "${CLAUDE_GOAL_MONITOR:-}" ] && exit 0
 # A missing prerequisite is reported, never swallowed. Exit 1 is a non-blocking
-# hook error: stderr reaches the user and the prompt still goes through, so the
-# goal run proceeds but never silently unwatched. (A bare-PATH launcher — a board
-# started without ~/.local/bin or the conda bin dir — used to turn this hook into
-# a no-op with no trace anywhere.)
-die() { echo "[goal-monitor] $*" >&2; exit 1; }
+# hook error: the prompt still goes through, but its stderr never reaches the model,
+# and a human who is not watching that session misses it too (four days of goals on
+# one host ran unwatched over a missing codex). So on the prompt that starts a goal
+# the failure goes to stdout, which the CLI adds to the model's context, and exits 0;
+# later events keep retrying with exit 1. (A bare-PATH launcher — a board started
+# without ~/.local/bin or the conda bin dir — used to turn this hook into a no-op
+# with no trace anywhere.)
+event=""
+die() {
+  if [ "$event" = "UserPromptSubmit" ]; then
+    echo "[goal-monitor] The read-only overseer did NOT start: $*. Tell the user that this goal runs unwatched until that is fixed."
+    exit 0
+  fi
+  echo "[goal-monitor] $*" >&2; exit 1
+}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 command -v jq >/dev/null 2>&1 || die "jq not on PATH ($PATH)"
 command -v python3 >/dev/null 2>&1 || die "python3 not on PATH ($PATH)"
