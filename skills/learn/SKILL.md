@@ -21,9 +21,6 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源>
   （`--only 'time per role' --only 'sent back'`），候选从上下文和这两节挑。
 - **别的会话、派单卡的 run 记录、hmz run 的 epic 目录**：先读 `references/other-sources.md`（来源怎么取、digest 另外几节、多出来的候选和归属）。
 
-digest 的头部是怎么结束、墙钟、花费；Time per role 把空等按什么结束了它拆开，末列是被通知叫醒的次数和其中什么都没做的次数；
-Sent back without progress 是连续被顶回的段。每个数怎么重算见脚本开头的说明。
-
 ## 2. 挑候选
 
 两类，都看：
@@ -73,13 +70,13 @@ Sent back without progress 是连续被顶回的段。每个数怎么重算见�
 | 修不掉的机器、集群、工具的坑，user 的偏好，个人或机器特有的规矩 | memory |
 
 - 往 skill 正文加一句之前先过两问：能不能改脚本或工具让这句不用写（参数行为别扭就改参数，不写说明教人绕开）；这句是不是每次调用这个 skill 都用得上。
-  只在某类作业、某种设定下才用得上的检查项（如发射前审的一项）加进那个 skill 的 `references/` 里管这一类的清单（orchestrate 的是 `references/pre-launch-review.md`），
+  只在某类作业、某种设定下才用得上的检查项（如发射前审的一项）加进那个 skill 的 `references/` 里管这一类的清单（orchestrate 的发射前审是 `references/pre-launch-review.md`、盯作业是 `references/watch.md`），
   没有这样的清单就新建一份，正文只加一句指过去（user 2026-12-09 选 A）。
 - 根目录 `CLAUDE.md` 只收 user 明说的规矩。旁观者、派单员的纠正不是 user 裁定：先找它依据的现有规矩（`CLAUDE.md`、skill、memory），
   找到就让那条好找（改 description 或措辞），不另起一条；找不到才作为自己归纳的写进 memory，写明「不是 user 的裁定」，只写到证据覆盖的情形。
 - memory：`readlink -f` 看它落在哪个仓库，照那里的 `CLAUDE.md`（没有就照 system prompt 的「Memory」一节）写和提交。
   正文只写规则、至多一句 Why 和怎么用；这次怎么踩的（会话、#号、几点、等了多久）写进提交信息，不进正文。
-  软链的条目改链的目标（正本），它的索引行也在正本那边的 `MEMORY.md`。
+  软链的条目改链的目标（正本），索引行也改正本所在 store 的 `MEMORY.md`。项目 `MEMORY.md` 里列着这些软链的那几节是 cross-repo-sync 照正本重写的副本（节首的 `<!-- 镜像 … -->` 注释在 system prompt 里看不到）：只改项目那一行，下一轮同步就把它盖回去。
 - 新 skill：全 fleet 通用的工作流建在 humanize 仓 `skills/<name>/`；研究、写作类建在 ARIS fork 的 `skills/<name>/`
   （clone 在哪见 memory `external-skills-and-plugins`）；只这个项目用的流程写成项目文档里的一页，
   项目 `CLAUDE.md` 里只写路径指过去。description 写清什么时候用、触发词；正文写步骤和每步怎么验，不写这次的经过。
