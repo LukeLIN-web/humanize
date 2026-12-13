@@ -12,7 +12,7 @@ argument-hint: "[session id、transcript、epic 目录或 run 记录；默认本
 ## 1. 出 digest
 
 ```bash
-PY=$(head -1 "$(command -v hmz)" | sed 's/^#!//')          # hmz 所在的 Python，trace 那几节要它
+PY=$(head -1 "$(command -v hmz)" 2>/dev/null | sed 's/^#!//'); PY=${PY:-python3}   # hmz 所在的 Python，trace 那几节要它；没装 hmz 的机器退回 python3，那几节印 Unavailable
 cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源>
 ```
 
