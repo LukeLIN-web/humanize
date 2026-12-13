@@ -760,7 +760,19 @@ class Cards(unittest.TestCase):
             self.cli("close", "nobody")
 
 
-TUNNEL = {"board": {"aggregator": "agg-host", "tunnel_port": BOARD.server.server_address[1]}}
+class Usage(unittest.TestCase):
+    def test_help_or_too_few_arguments_print_one_line_per_form(self):
+        for argv, rc in ((["--help"], 0), (["-h"], 0), ([], 1), (["h2", PROJ], 1)):
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dispatch.py", *argv]), contextlib.redirect_stdout(out):
+                self.assertEqual(dispatch.main(), rc, argv)
+            lines = out.getvalue().splitlines()
+            self.assertTrue(lines and all(x.startswith("python3 dispatch.py ") for x in lines), lines)
+            for form in ("--name", "--hmz", "cards", "tl", "last", "close", "say", "model", "usage"):
+                self.assertTrue(any(form in x.replace("[", " ").split() for x in lines), form)
+
+
+TUNNEL ={"board": {"aggregator": "agg-host", "tunnel_port": BOARD.server.server_address[1]}}
 
 
 def board_url(fleet: dict, board_dir: str = "board", **env: str) -> str:

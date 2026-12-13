@@ -56,7 +56,9 @@ host, and hmz stops at its menu where it never was.
 
 Exit codes: 0 sent; 1 create failed, unknown host or no account for `auto`; 2 our card did not
 show up, or more than one new card could be ours (nothing typed); 3 the prompt did not land;
-4 a `/goal` prompt too long to stay a command (nothing created).
+4 a `/goal` prompt too long to stay a command (nothing created). With no arguments, or too few to
+open a card, it prints the `python3 dispatch.py …` lines of this docstring and exits 1 (0 for
+-h or --help).
 
     python3 dispatch.py cards [<text>]
     python3 dispatch.py tl <key|name> [<events, 20>] [<chars each, 300>]
@@ -504,11 +506,19 @@ def close_card(said: list[str]) -> int:
     return 0 if r.get("ok") else 3
 
 
+def usage_lines() -> str:
+    """The usage lines of the docstring, one per form."""
+    return "\n".join(line.strip() for line in __doc__.splitlines() if line.strip().startswith("python3 dispatch.py"))
+
+
 def main() -> int:
     verbs = {"cards": list_cards, "tl": show_timeline, "last": show_last, "close": close_card, "say": say,
              "model": set_model, "usage": show_usage}
     if sys.argv[1:2] and sys.argv[1] in verbs:
         return verbs[sys.argv[1]](sys.argv[2:])
+    if len(sys.argv) < 4 or sys.argv[1] in ("-h", "--help"):
+        print(usage_lines())
+        return 0 if sys.argv[1:2] in (["-h"], ["--help"]) else 1
     host, cwd, prompt_file = sys.argv[1:4]
     flow = sys.argv[5] if sys.argv[4:5] == ["--hmz"] else None
     want = sys.argv[5] if sys.argv[4:5] == ["--name"] else None
