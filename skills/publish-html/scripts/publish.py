@@ -15,7 +15,10 @@ only when the user names it (user 2026-12-08: never-published pages are not publ
 
 Each item carries, beside its url, the account the session publishes as (the login email before the @): a URL of
 another account reads as "artifact not found", and the account name says whose page it is. allow_accounts and
-accounts are keyed by that name, since what a host can publish to follows its login, which can change.
+accounts are keyed by that name, since what a host can publish to follows its login, which can change. A host whose
+account is not in allow_accounts publishes nothing: the listing works out what the allowed accounts still have to
+publish (the cache is per checkout, shared by every host that mounts it), prints [] when that is nothing, and
+otherwise exits naming those pages and the page that says how to publish from another host.
 
 publish.json:
     {"title_prefix": "Proj_",                  # every page's <title> starts with it
@@ -42,6 +45,8 @@ MANIFEST = os.path.join("docs", "html", "publish.json")
 STATE = os.path.join("docs", "html", ".published.json")
 TEXT = (".html", ".js", ".css", ".json", ".svg")
 BATCH_BYTES = 60e6  # one publish carries at most 64 MB and 255 files
+ELSEWHERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "references",
+                         "publish-from-another-host.md")
 
 
 def read(path):
@@ -114,9 +119,6 @@ def account():
 
 def target(cfg, who):
     """the pages account `who` publishes, with its URLs, and the suffix its cache entries carry"""
-    allow = cfg.get("allow_accounts")
-    if allow is not None and who not in allow:
-        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发；换台登录这些账号的机器发")
     own = cfg.get("accounts", {}).get(who)
     if own is not None:
         return {page: {**cfg["pages"][page], "url": url} for page, url in own.items()}, "@" + who
@@ -154,6 +156,15 @@ if __name__ == "__main__":
         sys.exit(f"没有 {MANIFEST}：在仓库根跑；项目还没接入就照 publish-html 的 SKILL.md 末段建它，格式见 {os.path.abspath(__file__)} 开头")
     cfg = json.loads(read(MANIFEST))
     who = account()
+    allow = cfg.get("allow_accounts")
+    if allow is not None and who not in allow:
+        waiting = [f"{item['page']}（{a}）" for a in allow for item in plan(cfg, *target(cfg, a), a)]
+        if not waiting and not sys.argv[1:]:
+            print("[]")
+            sys.exit(0)
+        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发。"
+                 + (f"名单里的账号还有这些页要发：{'、'.join(waiting)}。" if waiting else "")
+                 + f"换台登录这些账号的机器发，做法见 {ELSEWHERE}")
     pages, key = target(cfg, who)
     if sys.argv[1:2] == ["--mark"]:
         for page in sys.argv[2:]:
