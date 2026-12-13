@@ -30,8 +30,6 @@ python3 -I <本 skill 目录>/scripts/html-text.py page.html page.txt
 - **本次会话读过这个仓库的代码或别的文档**:你已经污染了,盲读结果不可信。每个文件派一个独立 subagent,派单只给三样:要读的那一个文件的路径、`references/blind-read.md` 的绝对路径、ledger 写到哪;写明只许读前两个,本文件也不读。每个 agent 交一份 ledger,你只做汇总不做补充。
 - **还没读过**:自己读 `references/blind-read.md`,照它一个一个来。
 
-第二趟要用 ledger 里的类型、置信度、严重度:没读过 `references/blind-read.md` 的,第二趟开始前读一遍。
-
 ## 第二趟:查证 + 改写
 
 现在才允许读代码和其他文档。**注意 grep 的是这篇文档所属的那个仓库**——目标文档可能不在当前 cwd 的仓库里。
