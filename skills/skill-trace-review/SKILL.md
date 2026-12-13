@@ -19,7 +19,7 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 ```bash
 python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
 python3 <本 skill>/scripts/extract.py <run> <skill> ...  # 每个 skill 最近 60 次调用的 trace → <run>/<skill>.txt；Codex 读过的另出 <run>/<skill>.codex.txt
-python3 <本 skill>/scripts/inventory.py growth <上一轮日期> <本 skill 所在仓库> "$(cat ~/.aris/repo)" > <run>/growth.tsv  # 上一轮以来有提交的 SKILL.md：字节前后、提交数、base
+python3 <本 skill>/scripts/inventory.py growth <上一轮日期> <本 skill 所在仓库> "$(cat ~/.aris/repo)" > <run>/growth.tsv  # 上一轮以来有提交的 SKILL.md 和 references/*.md：字节前后、提交数、base
 ```
 
 挑哪些：
@@ -31,7 +31,7 @@ python3 <本 skill>/scripts/inventory.py growth <上一轮日期> <本 skill 所
 
 一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 4 个，交回一个补一个，第 4 节改稿的 agent 也算在这 4 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
 
-Codex 跑的 skill（比如钩子起的旁观者）看 `<skill>.codex.txt`：每场 rollout 一段，一个 turn 是一个 tick，列出每次整篇读、部分读和压缩。`<skill>.txt` 开头的 `INDEPENDENT COPY` 行是各机 skill 目录里同名的实体副本，会和正本分叉，写进报告。
+Codex 跑的 skill（比如钩子起的旁观者）另有 `<skill>.codex.txt`，派单时一起给。
 
 ## 2. 先读上一轮
 

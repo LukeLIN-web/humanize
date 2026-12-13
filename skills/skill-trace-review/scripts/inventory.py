@@ -3,10 +3,11 @@
     python3 inventory.py growth <since YYYY-MM-DD> <repo> [<repo> ...]
     python3 inventory.py installs <skills.tsv from `extract.py <dir> --list --days 30`>
 
-growth: each skills/<name>/SKILL.md that has commits since <since>, with its bytes at the last
-commit before <since> (the base) and now, the commits since and how many of them name skill-trace
-in their subject, and the base, so `git -C <repo> diff <base> -- skills/<name>/SKILL.md` shows the
-sentences added since. Largest growth first.
+growth: each skill whose SKILL.md or references/ has commits since <since>: the bytes of SKILL.md
+and of the .md files under references/ at the last commit before <since> (the base) and now, the
+commits since and how many of them name skill-trace in their subject, and the base, so
+`git -C <repo> diff <base> -- skills/<name>/SKILL.md skills/<name>/references/` shows the sentences
+added since. Largest growth (SKILL.md and references/ together) first.
 
 installs: one row per skill a session can be offered: by a host's ~/.claude/skills (hosts from the
 fleet config, as in extract.py), the cwd repo's .claude/skills, or this repo's skills (the plugin).
@@ -33,23 +34,33 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout.strip()
 
 
+def refs_bytes(repo, rev, rel):
+    """Bytes of the .md files under `rel`: at commit `rev`, or in the working tree when `rev` is None."""
+    if rev is None:
+        return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(repo, rel))
+                   for f in fs if f.endswith(".md"))
+    lines = git(repo, "ls-tree", "-r", "-l", rev, "--", rel).splitlines() if rev else []
+    return sum(int(meta.split()[3]) for meta, path in (x.split("\t", 1) for x in lines) if path.endswith(".md"))
+
+
 def growth(since, repos):
     rows = []
     for repo in repos:
         base = git(repo, "rev-list", "-1", f"--before={since} 00:00", "HEAD")
         for name in sorted(os.listdir(os.path.join(repo, "skills"))):
-            rel = f"skills/{name}/SKILL.md"
+            rel, refs = f"skills/{name}/SKILL.md", f"skills/{name}/references"
             if not os.path.isfile(os.path.join(repo, rel)):
                 continue
-            subjects = git(repo, "log", f"--since={since} 00:00", "--format=%s", "--", rel).splitlines()
+            subjects = git(repo, "log", f"--since={since} 00:00", "--format=%s", "--", rel, refs).splitlines()
             if not subjects:
                 continue
             old = git(repo, "cat-file", "-s", f"{base}:{rel}") if base else ""
-            now = os.path.getsize(os.path.join(repo, rel))
             old = int(old) if old.isdigit() else 0
-            rows.append((now - old, name, old, now, len(subjects),
+            now = os.path.getsize(os.path.join(repo, rel))
+            refs_old, refs_now = refs_bytes(repo, base, refs), refs_bytes(repo, None, refs)
+            rows.append((now + refs_now - old - refs_old, name, old, now, refs_old, refs_now, len(subjects),
                          sum("skill-trace" in s for s in subjects), repo, base[:9] or "-"))
-    print("delta\tskill\tbytes_then\tbytes_now\tcommits\tskill_trace_commits\trepo\tbase")
+    print("delta\tskill\tskill_md_then\tskill_md_now\trefs_then\trefs_now\tcommits\tskill_trace_commits\trepo\tbase")
     for r in sorted(rows, reverse=True):
         print("\t".join(f"{x:+d}" if i == 0 else str(x) for i, x in enumerate(r)))
 
