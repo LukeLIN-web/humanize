@@ -500,7 +500,7 @@ class Scan(unittest.TestCase):
         os.utime(log, (old, old))
         out = self.scan()
         self.assertIn("接力停了（open item A）", out)
-        self.assertIn(f"在 h1 上先 `cd {os.path.dirname(log)}; kill -TERM -- -$(cat relay.pgid)`", out)
+        self.assertIn(f"在 h1 上先 `cd {os.path.dirname(log)}; pgrep -g \"$(cat relay.pgid)\" -f relay-watch.sh", out)
         self.assertIn("再起：cd /x; setsid nohup bash /s/relay-watch.sh /x/watch.sh", out)
         self.assertQuiet(self.scan())  # once until it moves again
         put("2026-12-13T11:00:00-08:00 watch rc=0, 1 lines to send", "DONE: x", "2026-12-13T11:00:01-08:00 SENT",
@@ -524,6 +524,23 @@ class Scan(unittest.TestCase):
         self.assertIn("接力日志读不到（open item A）：/nonexistent/run/relay.h1.log", out)
         self.assertEqual(out.count("接力日志读不到"), 1)  # the relative path is not taken for one
         self.assertQuiet(self.scan())
+
+    def test_a_relay_log_is_first_read_from_its_last_start_and_a_read_failure_hides_no_stop(self):
+        log = os.path.join(self.root, "run", "relay.h1.log")
+        os.makedirs(os.path.dirname(log))
+        with open(log, "w") as f:
+            f.write("2026-12-13T09:00:00-08:00 RELAY_START pgid=40 to=d restart: OLD\n"
+                    "2026-12-13T09:00:01-08:00 RELAY_END watch exit 2\n"
+                    "2026-12-13T09:05:00-08:00 RELAY_START pgid=41 to=d restart: NEW\n")
+        self.write(LEDGER.replace("do A", f"do A（接力日志「{log}」）"))
+        self.commit("todo")
+        self.assertNotIn("接力结束", self.scan())  # an earlier relay's end in the same directory is not news
+        os.rename(log, log + ".away")
+        self.assertIn("接力日志读不到", self.scan())
+        os.rename(log + ".away", log)
+        old = time.time() - scan.RELAY_QUIET - 60
+        os.utime(log, (old, old))
+        self.assertIn("再起：NEW", self.scan())  # a round that could not read it hides no relay that died meanwhile
 
     def test_the_lead_watches_each_repos_dispatcher(self):
         side = os.path.join(self.root, "side")
