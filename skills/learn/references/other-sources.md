@@ -32,3 +32,5 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源> --show <行号> 
 |---|---|
 | hmz flow 的提示词（任务模板、把审稿发现交回去的模板）导致的 | 改那个 flow 的模板 |
 | 起这次 run 的任务原文导致的（条件满足不了、和任务矛盾） | 产出那段原文的模板（派单模板、flow 模板）；手写的 goal 就记成写 goal 的规矩进 memory |
+
+改 hmz 本身不在「能当场修的先修」之列，除非 user 要。
