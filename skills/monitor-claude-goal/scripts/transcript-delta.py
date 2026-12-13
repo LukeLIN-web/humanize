@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print what a Claude Code transcript gained after a byte offset, one item per record.
 
-usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N]
+usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N] [--max-chars N]
        transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N]
 
 --raw prints the records at those offsets in full: assistant text, each tool call's whole
@@ -22,6 +22,9 @@ Items (each prefixed with the record time and @<byte offset of the record>, the 
   SYS      a system notice (API retry, compaction, ...)
 The last line is END with the offset to pass next tick, the file size and mtime.
 A trailing line still being written is left for the next tick.
+Output stops at a record boundary once --max-chars is reached (a page fits one tool
+output): a MORE offset=<N> line then comes before END, END's offset is <N>, and running
+again from <N> prints the next page.
 """
 import argparse
 import collections
@@ -175,6 +178,7 @@ def main():
     ap.add_argument("--width", type=int, default=300, help="cap for one-line items (tool calls, notes)")
     ap.add_argument("--raw", nargs="+", type=int, metavar="OFFSET", help="print these records in full instead of the delta")
     ap.add_argument("--cap", type=int, default=6000, help="cap per text, input field or result under --raw")
+    ap.add_argument("--max-chars", type=int, default=24000, help="page size of the delta; the rest is left for a run from MORE")
     a = ap.parse_args()
     if a.raw:
         return show_raw(a.transcript, a.raw, a.cap)
@@ -184,6 +188,8 @@ def main():
         sys.exit(f"offset {offset} is past the end ({st.st_size} bytes): the transcript was replaced; pass 0")
     skipped = collections.Counter()
     shown = 0
+    chars = 0
+    more = None
     last_ts = ""
     with open(path, "rb") as f:
         f.seek(offset)
@@ -204,19 +210,25 @@ def main():
                 skipped["unparsable"] += 1
                 continue
             ts = d.get("timestamp") or ""
+            lines = [f"{ts[11:19] or '--:--:--'}Z @{start} {tag} {text}" for tag, text in items(d, width)]
+            size = sum(len(line) + 1 for line in lines)
+            if shown and chars + size > a.max_chars:
+                more = pos = start  # this record opens the next page
+                break
             last_ts = ts or last_ts
-            got = False
-            for tag, text in items(d, width):
-                got = True
-                shown += 1
-                print(f"{ts[11:19] or '--:--:--'}Z @{start} {tag} {text}")
-            if not got:
+            for line in lines:
+                print(line)
+            shown += len(lines)
+            chars += size
+            if not lines:
                 kind = d.get("type")
                 if kind == "user" and isinstance((d.get("message") or {}).get("content"), list):
                     kind = "tool_result"
                 elif kind == "attachment":
                     kind = "attachment:" + str((d.get("attachment") or {}).get("type"))
                 skipped[kind] += 1
+    if more is not None:
+        print(f"MORE offset={more}: the page is full; run again from this offset for the rest")
     mtime = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"END offset={pos} size={st.st_size} mtime_ns={st.st_mtime_ns} mtime={mtime} "
           f"items={shown} last_record={last_ts or '-'} not_shown={dict(skipped.most_common())}")

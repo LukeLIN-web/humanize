@@ -22,7 +22,7 @@ When all are confirmed, recover (bounded by the §5 cap):
 
 ### 5.2 Stale human-decision prompt → notify-then-pick-recommended
 
-When the target is **blocked awaiting a human decision** — an interactive prompt that only a human can answer (typically an `AskUserQuestion` multiple-choice menu: numbered options + "Enter to select", e.g. "M2 is done, what next?") — the *first* tick that sees it **notifies** (§7) and leaves it for the human. But such a prompt must not stall a long `/goal` forever. After **`--decision-timeout` (default 1h)** with the *same* prompt still pending and no human response, the overseer auto-picks the **recommended** option to keep the run moving.
+When the target is **blocked awaiting a human decision** — an interactive prompt that only a human can answer (typically an `AskUserQuestion` multiple-choice menu: numbered options + "Enter to select", e.g. "M2 is done, what next?") — the *first* tick that sees it **notifies** (§2.1.1) and leaves it for the human. But such a prompt must not stall a long `/goal` forever. After **`--decision-timeout` (default 1h)** with the *same* prompt still pending and no human response, the overseer auto-picks the **recommended** option to keep the run moving.
 
 It only ever **confirms the agent's own default**, never steers toward a different branch.
 
