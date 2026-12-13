@@ -15,6 +15,6 @@ python3 <本 skill>/scripts/inventory.py installs <run>/inventory/skills.tsv > <
 - 功能重叠：description 讲同一件事的几个（读它们的 description 判），写建议留哪个。
 - 装得不齐：30 天里用过，但有的出卡主机上既没链进 `~/.claude/skills`，也不走项目链或插件。
 
-每条写建议（关掉、并进哪个、补链到哪几台）和不动的代价，进收尾的【等 user 定】。
+每条写建议（关掉、并进哪个、补链到哪几台）和不动的代价，清点做完就照 SKILL.md 第 5 节「当场问」发给 user，不等收尾。
 
 user 定了关的：每台的 `~/.claude/settings.json` 先备份，用 python 合并，在 `skillOverrides` 里设 `"off"`；插件里的同名 skill 另设 `<插件名>:<skill 名>`。删掉那一项就恢复。
