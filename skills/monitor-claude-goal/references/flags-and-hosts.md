@@ -18,6 +18,8 @@ Only when `--codex-review` was passed: read `references/codex-review.md` in this
 
 ## Overseer hosts (§2.1, §6)
 
+Identify the overseer host before the first tick. The target is always Claude Code; only the scheduling and notification surfaces differ. Never claim that hourly monitoring exists until the recurring job/task has been created and its identifier or visible schedule has been reported.
+
 | Overseer host | Recurrence | Notification |
 |---|---|---|
 | Claude Code | `CronCreate` / `CronDelete` | tick output + the findings log (§2.1.1) |
@@ -25,5 +27,5 @@ Only when `--codex-review` was passed: read `references/codex-review.md` in this
 
 After the first tick (§6), unless `--no-schedule` is set:
 
-- **Claude Code:** create a recurring cron with `CronCreate` (default hourly, on an off-the-hour minute), and report the cron id. Delete it with `CronDelete` at a true terminal.
+- **Claude Code:** create a recurring cron with `CronCreate` (default hourly, on an off-the-hour minute), and report the cron id. At a true terminal (§6.1), in this order: send the verdict through the notification channel (so the human learns *why* the watcher stopped), `CronDelete` the cron, then as the final action kill your own tmux session: `tmux -S <socket> kill-session -t '=<monitor-session>'`.
 - **Any other host:** run one tick and state plainly that **no recurrence was created**. Never leave a detached `sleep` loop and call it a monitor.

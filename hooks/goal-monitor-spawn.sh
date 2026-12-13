@@ -57,7 +57,7 @@
 #   4. the overseer deciding the goal is genuinely complete — only IT can judge
 #      that for a `goal …` run, so the prompt below tells it to notify,
 #      CronDelete (a Claude overseer), then kill its own tmux session as its final
-#      act (§7 true terminal), which takes a Codex overseer's tick driver with it;
+#      act (§6.1 true terminal), which takes a Codex overseer's tick driver with it;
 #   5. the overseer's own claude or codex exiting cleanly (rc=0, i.e. the human
 #      quit it) — its cron or tick driver goes with it, so the session has nothing
 #      left to do. A nonzero rc still keeps the pane so the failure stays inspectable.
@@ -414,7 +414,7 @@ $goal_head
 
 $recur You are an auditor: never edit files, never build, never commit, never kill a process — gated keystroke injection into the target's pane is your only outward action.
 
-SELF-TEARDOWN (§7 true terminal, required): when — and only when — you reach a true terminal, i.e. the target's \`goal\` work is **genuinely complete** (idle-and-done) or the target session is **gone**, wind yourself down in this order: (1) write the terminal verdict to the findings log and state it in your tick output, $unsched$last as your final action run
+SELF-TEARDOWN (§6.1 true terminal, required): when — and only when — you reach a true terminal, i.e. the target's \`goal\` work is **genuinely complete** (idle-and-done) or the target session is **gone**, wind yourself down in this order: (1) write the terminal verdict to the findings log and state it in your tick output, $unsched$last as your final action run
 
     $TM_STR kill-session -t '=$mon'
 

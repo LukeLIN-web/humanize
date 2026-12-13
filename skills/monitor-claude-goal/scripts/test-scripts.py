@@ -202,6 +202,32 @@ def test_transcript_delta(tmp):
     check("delta --raw: the result that follows a tool call", "RESULT of Bash @" + at("ERROR") + " (error)\n    Exit code 1" in full_rec, full_rec)
     check("delta --raw: a result record in full", "RESULT (error)\n    Exit code 1\n    Traceback: boom" in full_rec, full_rec)
     check("delta --raw: mid-record offset says so", "not the start of a complete record" in run("--raw", str(off + 3)).stdout)
+    check("delta: no MORE when the delta fits a page", "MORE offset=" not in out, out)
+
+    # paging: a delta longer than --max-chars stops at a record boundary, and END points where MORE does
+    long = os.path.join(tmp, "long.jsonl")
+    with open(long, "w") as f:
+        for i in range(30):
+            f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:%02dZ" % i,
+                                "message": {"content": [{"type": "text", "text": f"step {i} " + "x" * 80}]}}) + "\n")
+    page = lambda off: subprocess.run([sys.executable, os.path.join(HERE, "transcript-delta.py"), long, str(off),
+                                       "--max-chars", "500"], capture_output=True, text=True).stdout
+    seen, off, pages, end_is_more, under_cap = [], 0, 0, True, True
+    while pages < 20:
+        text = page(off)
+        pages += 1
+        seen += [l.split(" SAY step ")[1].split()[0] for l in text.splitlines() if " SAY step " in l]
+        under_cap &= sum(len(l) + 1 for l in text.splitlines() if " SAY " in l) <= 500
+        more = [l for l in text.splitlines() if l.startswith("MORE offset=")]
+        end = int(text.splitlines()[-1].split("END offset=")[1].split()[0])
+        if not more:
+            break
+        off = int(more[0].split("=")[1].split(":")[0])
+        end_is_more &= end == off
+    check("delta paging: END offset is the MORE offset on every full page", end_is_more)
+    check("delta paging: each page stays under --max-chars", under_cap)
+    check("delta paging: every record exactly once, in order", seen == [str(i) for i in range(30)], seen)
+    check("delta paging: last page ends at the file end", end == os.path.getsize(long) and pages > 1, (end, pages))
 
 
 def test_pane():
