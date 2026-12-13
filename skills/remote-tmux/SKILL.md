@@ -50,5 +50,5 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
 
 ## Teardown and discipline
 
-- **Keep the tmux alive**: do not kill the session while the task chain is unfinished. Only after everything is confirmed done, `$T kill-session -t "$S"` locally; the remote tmux is usually left in place for later inspection.
+- **Keep the tmux alive**: do not kill the session while the task chain is unfinished. Only after everything is confirmed done, `$T kill-session -t "$S"` locally; the remote tmux is usually left in place for later inspection. Close each of your own sessions by name, never `kill-server`: the private socket is shared by every session of the same account on that machine, and other sessions keep their shells and ssh tunnels on it.
 - Never `pkill -f`.
