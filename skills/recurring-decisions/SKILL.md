@@ -8,7 +8,7 @@ argument-hint: "[天数，默认 30；只看某个项目就给项目目录名的
 
 user 每次停下来答一个问题，都是一次打断。同一类问题 user 答了几次、每次答法一样，这类问题就不该再问：写成规则，模型下次照做，只在回复里说一声做了什么。
 
-`<run>` 是 `~/tmp/recurring-decisions/<YYYY-MM-DD>/`；上一轮的目录在它旁边。
+`<run>` 是 `~/tmp/recurring-decisions/<开工时刻 UTC，date -u +%Y-%m-%dT%H%M%S>/`，上一轮是旁边最新的那个。第 2 步脚本说旁边有一小时内在改、还没有 `report.md` 的目录，就是别的会话在跑这一轮：不开第二场，告诉 user 那个目录。
 
 ## 1. 现在在等 user 的
 
@@ -16,19 +16,19 @@ user 每次停下来答一个问题，都是一次打断。同一类问题 user 
 python3 <本 skill>/scripts/qa_pairs.py --pending --hours 72
 ```
 
-列出最后一句话带「【等 user 定】」、之后 user 还没回话的交互会话。再读项目自己记待定问题的地方（有的话，比如待办台账里「等 user 定」那段）。两边对一下：在别的会话里已经答了、台账已记下答复的，去掉。
+列出最后一句话带「【等 user 定】」、之后 user 还没回话的交互会话；再列出这些会话所在仓库的台账里以「【等 user 定】」开头、不在做完的条目里的行，带它所在条目的头一句（台账照 ARIS 的 `find_pages.py` 找）。两边对一下：在别的会话里已经答了、台账已记下答复的，去掉。
 
 ## 2. 抽问答对
 
 ```bash
-python3 <本 skill>/scripts/qa_pairs.py <run> [--days 30] [--project <正则>] [--archive <目录>]
+python3 <本 skill>/scripts/qa_pairs.py <run> [--since <UTC 时刻> | --days <天>] [--project <正则>] [--archive <目录>]
 ```
 
-各机 home 照 skill-trace-review 的 `extract.py` 读（fleet 配置），后台跑，几分钟。默认 30 天，正好是 Claude Code 留会话记录的天数；看更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。上一轮之后的问答对才是新证据：上一轮在 30 天内的，`--days` 给到上一轮那天就够。
+默认只抽上一轮之后的问答对（截止时刻取上一轮 `pairs.jsonl` 里最大的 `ts`，脚本第一行打出来）；没有上一轮就抽 30 天，正好是 Claude Code 留会话记录的天数。要重看更早的给 `--since` 或 `--days`，比 30 天更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。
 
 ## 3. 归类
 
-每个 chunk 派一个 general-purpose agent，后台跑，同时最多 4 个。派单写三样：先完整读 `<本 skill>/references/classify-brief.md` 照它做；输入 `<run>/chunk-<k>.jsonl`；输出 `<run>/classified-<k>.jsonl`。一个 chunk 约花一个 agent 25 万 token；超过 6 个 chunk 先缩 `--days`（给到上一轮那天）或用 `--project`。
+每个 chunk 派一个 general-purpose agent，后台跑，同时最多 4 个。派单写三样：先完整读 `<本 skill>/references/classify-brief.md` 照它做；输入 `<run>/chunk-<k>.jsonl`；输出 `<run>/classified-<k>.jsonl`。一个 chunk 约花一个 agent 25 万 token；超过 6 个 chunk 先缩时间窗（`--since`、`--days`）或用 `--project`。
 
 ## 4. 找出答法一样的，对照已有规则
 
@@ -57,7 +57,7 @@ python3 <本 skill>/scripts/group.py <run>   # 每类几次、照建议几次、
 - **现在要你定的**：编号，每条一句问题加建议，注明在哪个会话或台账里等。
 - **你的偏好**：从 memory 里 user 的裁定压出来，按类每条一句，只写现行的。
 - **以后不再问的**：这一轮新写的规则、改了的规则，每条一句加写在哪。
-- **要你点头的**：拿不准的候选规则，用一行「【等 user 定】」编号写全。
+- **要你点头的**：拿不准的候选规则。接着「现在要你定的」往下编号，两段共用一套号；末行「【等 user 定】」照这套号列全，不重编。
 
 同样四段写进 `<run>/report.md`。
 

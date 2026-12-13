@@ -1,18 +1,27 @@
 """Question -> answer pairs between the model and the user, from the Claude Code transcripts of every host.
 
-    python3 qa_pairs.py <run> [--days 30] [--project REGEX] [--archive DIR] [--chunk-kb 300]
+    python3 qa_pairs.py <run> [--since ISO | --days N] [--project REGEX] [--archive DIR] [--chunk-kb 300]
     python3 qa_pairs.py --pending [--hours 72]
 
 <run> mode writes <run>/pairs.jsonl and <run>/chunk-<k>.jsonl (about --chunk-kb each, in time order), one line
-per pair: {ts, proj, sid, q, u}. A pair is a message the user typed and the model's text since the user's previous
-message, kept when the model asked something (a line starting with the ask mark, or a last line ending in a question
-mark) or when the user's reply says the question should not have come to them ("记住", "说过", "不用问", ...).
+per pair: {ts, proj, sid, q, u}. It takes the pairs after a cutoff, printed first: --since (a UTC ISO time,
+compared with the pairs' `ts`), else the last --days, else the largest `ts` in the previous round's pairs.jsonl
+(the newest other directory beside <run> whose pairs.jsonl is not empty), else the last 30 days. It refuses
+(exit 3) while a directory beside <run> that has no report.md yet changed in the last hour: another session is
+running a round there.
+
+A pair is a message the user typed and the model's text since the user's previous message, kept when the model
+asked something (a line starting with the ask mark, or a last line ending in a question mark) or when the user's
+reply says the question should not have come to them ("记住", "说过", "不用问", ...).
 `q` is cut to the part around the last ask mark, or to the last 500 characters. --project keeps the transcripts whose
 project directory name matches REGEX.
 
 --pending prints the interactive sessions whose last model text carries an ask-mark line with no user message after
 it, among transcripts changed in the last --hours: the questions still waiting on the user, read the way the board
-reads a card's question.
+reads a card's question. Then, for the repositories those sessions ran in (a worktree counts as its main checkout),
+the lines of the todo ledger that begin with the ask mark (or a bold "等 user 定" heading) and are not inside a done
+item, with the head of the open item they sit in. The ledger is found by ARIS's genidea/scripts/find_pages.py, the
+one owner of that lookup ($ARIS_REPO, else ~/.aris/repo).
 
 Only main-chain messages of interactive sessions count: subagent transcripts, sidechain entries and headless runs
 (`claude -p`, entrypoint sdk-cli) are skipped. What the user "typed" can still be text another session relayed into
@@ -27,6 +36,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -39,6 +49,9 @@ ANSWER_SIGNAL = re.compile(r"记住|以后|我说过|说过很多次|说了多�
 NOT_TYPED = ("<command-", "<local-command", "<system-reminder", "<task-notification", "[Request interrupted",
              "This session is being continued", "Caveat:", "Base directory for this skill")
 MAX_USER_CHARS = 700  # what a person types; longer "user" turns are pasted logs or relays
+LEDGER_ASK = re.compile(r"^[\s*#>-]*【?等 user 定")
+ITEM = re.compile(r"^- \[([ xX])\]")
+BUSY_S = 3600
 
 
 def transcripts(since: float, archive: str, project: str = "") -> list[str]:
@@ -148,12 +161,46 @@ def iso_epoch(ts: str) -> float:
         return 0.0
 
 
+def main_checkout(cwd: str) -> str:
+    """The main checkout of the repository cwd is in (a worktree's ledger is a stale copy), or ""."""
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    r = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    common = r.stdout.strip()
+    return os.path.dirname(common) if r.returncode == 0 and common.endswith("/.git") else ""
+
+
+def ledger(repo: str) -> str:
+    finder = [os.path.join(d, "genidea", "scripts", "find_pages.py") for d in extract.aris_skills()]
+    if not finder or not os.path.isfile(finder[0]):
+        return ""
+    r = subprocess.run([sys.executable, finder[0], repo], capture_output=True, text=True)
+    rows = [ln.split("\t") for ln in r.stdout.splitlines() if ln.startswith("todo\t")]
+    return os.path.join(repo, rows[0][1]) if rows else ""
+
+
+def ledger_asks(path: str):
+    """(line number, text, open item's (line number, head) or None) for each ask line not inside a done item."""
+    item = None
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for n, line in enumerate(f, 1):
+            m = ITEM.match(line)
+            if m:
+                item = (n, line.strip(), m.group(1) == " ")
+            elif line.strip() and not line[0].isspace():
+                item = None
+            if LEDGER_ASK.match(line) and (item is None or item[2]):
+                yield n, line.strip(), item[:2] if item else None
+
+
 def pending(hours: float):
     since = time.time() - hours * 3600
-    out = []
+    out, cwds = [], set()
     for path in transcripts(since, ""):
-        last, last_ts = "", ""
+        last, last_ts, cwd = "", "", ""
         for e in entries(path):
+            cwd = e.get("cwd") or cwd
             t = model_text(e)
             if t.strip():
                 last, last_ts = t, e.get("timestamp", "")
@@ -162,14 +209,68 @@ def pending(hours: float):
         line = asked(last)
         if line:
             out.append((last_ts[:16], os.path.basename(os.path.dirname(path)), os.path.basename(path)[:8], line))
+            cwds.add(cwd)
     for ts, proj, sid, line in sorted(out):
         print(f"{ts}  {proj}  {sid}\n  {line[:600]}\n")
     print(f"{len(out)} sessions waiting", file=sys.stderr)
+    repos = sorted({main_checkout(c) for c in cwds} - {""})
+    for repo in repos:
+        path = ledger(repo)
+        if not path:
+            print(f"{repo}: no todo ledger found", file=sys.stderr)
+            continue
+        asks = list(ledger_asks(path))
+        print(f"## {path}: {len(asks)} lines waiting on the user")
+        shown = None
+        for n, text, item in asks:
+            if item and item != shown:
+                print(f"{item[0]}  {item[1][:160]}")
+            shown = item
+            print(f"{'  ' if item else ''}{n}  {text[:240]}")
+        print()
+    unread = len(cwds) - len(repos)
+    if unread:
+        print(f"{unread} waiting sessions ran outside a git checkout readable here: their ledgers are not listed",
+              file=sys.stderr)
+
+
+def max_ts(path: str) -> str:
+    best = ""
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            best = max(best, json.loads(line).get("ts", ""))
+    return best
+
+
+def cutoff(run: str, opts: dict, days_given: bool) -> tuple[str, str]:
+    """The ts the pairs must be later than, and where it came from; exits while another round is running."""
+    me = os.path.abspath(run)
+    rounds = sorted(d for d in glob.glob(os.path.join(os.path.dirname(me), "*")) if os.path.isdir(d) and d != me)
+    for d in rounds:
+        try:
+            changed = max(os.path.getmtime(f) for f in [d] + glob.glob(os.path.join(d, "*")))
+        except (OSError, ValueError):
+            continue
+        if not os.path.exists(os.path.join(d, "report.md")) and time.time() - changed < BUSY_S:
+            print(f"{d} has no report.md and changed {int((time.time() - changed) / 60)} min ago: another session "
+                  f"is running this round there. Do not start a second one; tell the user that directory.",
+                  file=sys.stderr)
+            sys.exit(3)
+    if opts["--since"]:
+        return opts["--since"], "--since"
+    if not days_given:
+        for d in reversed(rounds):
+            prev = os.path.join(d, "pairs.jsonl")
+            if os.path.isfile(prev) and os.path.getsize(prev):
+                return max_ts(prev), f"the last pair of the previous round, {prev}"
+    start = time.gmtime(time.time() - float(opts["--days"]) * 86400)
+    return time.strftime("%Y-%m-%dT%H:%M", start), f"the last {opts['--days']} days"
 
 
 def main(argv: list[str]):
     opts = {"--days": "30", "--archive": os.environ.get("TRANSCRIPT_ARCHIVE", ""), "--chunk-kb": "300", "--hours": "72",
-            "--project": ""}
+            "--project": "", "--since": ""}
+    days_given = "--days" in argv
     args = []
     it = iter(argv)
     for a in it:
@@ -185,9 +286,12 @@ def main(argv: list[str]):
     if len(args) != 1:
         sys.exit(__doc__)
     run = args[0]
+    after, why = cutoff(run, opts, days_given)
+    print(f"pairs after {after} ({why})", file=sys.stderr)
     os.makedirs(run, exist_ok=True)
-    since = time.time() - float(opts["--days"]) * 86400
-    rows = [p for f in transcripts(since, opts["--archive"], opts["--project"]) for p in pairs(f, since)]
+    since = iso_epoch((after + ("T00:00:00" if len(after) == 10 else ":00"))[:19])
+    rows = [p for f in transcripts(since, opts["--archive"], opts["--project"]) for p in pairs(f, since)
+            if p["ts"] > after]
     rows.sort(key=lambda p: p["ts"])
     lines = [json.dumps(p, ensure_ascii=False) + "\n" for p in rows]
     with open(os.path.join(run, "pairs.jsonl"), "w", encoding="utf-8") as w:
