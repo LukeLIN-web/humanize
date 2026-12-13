@@ -60,6 +60,7 @@ launch "$L" '0:DONE: first' '0:DONE: again'
 (cd "$L" && timeout 20 bash "$RELAY" watch.sh dispatcher '[job k] a title' full)
 cmd=$(grep -o 'restart: .*' "$L"/relay.*.log | head -1); cmd=${cmd#restart: }
 has "restart: starts in the launch dir" "$cmd" "cd $L;"
+has "restart: carries the board it found" "$cmd" "CLAUDE_BOARD_DIR=$CLAUDE_BOARD_DIR setsid"
 (cd / && bash -c "$cmd")
 for _ in $(seq 50); do grep -q again "$T/sent" && break; sleep 0.2; done
 eq "restart: the same watch.sh arguments" "$(sed -n 2p "$L/args")" "full --for 600"

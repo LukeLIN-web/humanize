@@ -37,7 +37,7 @@ BS=$BOARD/scripts/board-send.py
 exec >>"$D/relay.$(hostname -s).log" 2>&1
 ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
 echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") to=$TO restart: cd $(printf %q "$D");" \
-  "setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
+  "CLAUDE_BOARD_DIR=$(printf %q "$BOARD") setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
 last=""
 while :; do
   out=$(bash "$W" "$@" --for 600 2>&1); rc=$?

@@ -82,7 +82,7 @@ ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle card
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
 IDEA2TODO = 2 * 3600  # how often a repo's dispatcher opens a card that runs /idea2todo (user 2026-12-12: a trial, may grow)
 RELAY_QUIET = 20 * 60  # relay-watch.sh logs a line after every ten-minute run of its watch: this long with none, it died or hangs
-RELAY_LOG = re.compile(r"(?<![^\s`'\"（(：:])[~/][^\s`'\"，。；、（）()]*/relay\.[\w.-]+\.log")  # an absolute path
+RELAY_LOG = re.compile(r"(?<![\w.~/$}-])[~/][^\s`'\"，。；、（）()「」【】《》]*/relay\.[\w.-]+\.log")  # an absolute path
 RELAY_MARK = re.compile(r"^\d{4}-\d\d-\d\dT\S+ (RELAY_START|RELAY_END|SEND_FAILED|watch rc=)")
 AGAIN = 3  # replies in a row (or wakes in a row) before an unmarked ask (or 空等) counts as repeated
 ASK_MARK = "【等 user 定】"
@@ -310,25 +310,29 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
         for log in RELAY_LOG.findall(it["text"]) if it["state"] != "x" else []:
             if log in keep["relays"]:
                 continue
-            off, quiet = was.get(log, [0, False])
+            off, quiet, *unread = was.get(log, [None, False])
             try:
                 with open(os.path.expanduser(log), "rb") as f:
                     data = f.read()
                 age = now - os.path.getmtime(os.path.expanduser(log))
             except OSError:
-                if not quiet:
+                if not unread:
                     out.append(f"接力日志读不到（{short(title)}）：{log}，路径写错或这台读不到，照它 issue 里的交接核")
-                keep["relays"][log] = [off, True]
+                keep["relays"][log] = [off, quiet, True]
                 continue
-            lines = data.decode(errors="replace").splitlines()
+            lines = data.decode(errors="replace").split("\n")
             marks = [(i, m[1]) for i, ln in enumerate(lines) if (m := RELAY_MARK.match(ln))]
-            first = data[:off].count(b"\n") if len(data) >= off else 0
+            if off is None:  # the first round that reads it: what earlier relays in this directory logged is not news
+                first = max((i for i, m in marks if m == "RELAY_START"), default=0)
+            else:
+                first = data[:off].count(b"\n") if len(data) >= off else 0
             for k, (i, mark) in enumerate(marks):
                 if i < first:
                     continue
                 if mark == "SEND_FAILED":
                     sent_from = next((j for j, m in reversed(marks[:k]) if m == "watch rc="), -1) + 1
-                    out.append(f"接力没发出去（{short(title)}）：这几行照收到了办：" + " ／ ".join(lines[sent_from:i])[:600])
+                    out.append(f"接力没发出去（{short(title)}）：这几行照收到了办：" + " ／ ".join(lines[sent_from:i])[:600]
+                               + f"（全文：{log} 第 {sent_from + 1}–{i} 行）")
                 elif mark == "RELAY_END":
                     out.append(f"接力结束（{short(title)}）：{lines[i]}。交接写的信号到了，照交接开卡；"
                                "接力发来的那条和这行是同一次结束，只开一张卡")
@@ -339,8 +343,10 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
                 again = start.split(" restart: ", 1)[1] if " restart: " in start else "交接里起接力的那条命令"
                 host = os.path.basename(log)[len("relay."):-len(".log")]
                 out.append(f"接力停了（{short(title)}）：{log} {age / 60:.0f} 分钟没有新行、也没有 RELAY_END。"
-                           f"在 {host} 上先 `cd {os.path.dirname(log)}; kill -TERM -- -$(cat relay.pgid)`"
-                           f"（挂住没死的也停掉，免得两个接力共用一个 --state），再起：{again}")
+                           f"在 {host} 上先 `cd {os.path.dirname(log)}; pgrep -g \"$(cat relay.pgid)\" -f relay-watch.sh >/dev/null"
+                           " && kill -TERM -- -$(cat relay.pgid)`（挂住没死的也停掉，免得两个接力共用一个 --state；"
+                           f"组里已没有 relay-watch.sh 就不杀，那个组号可能已经给了别的进程），再起：{again}；"
+                           "起完看日志末尾多了一行 RELAY_START，没多就是没起来")
             keep["relays"][log] = [len(data), stopped]
 
 
