@@ -29,7 +29,7 @@ python3 <本 skill>/scripts/inventory.py growth <run> <本 skill 所在仓库> "
 - `growth.tsv` 里变长的 skill 也挑，近 7 天没调用的也挑：没 trace 就只审「新增的句子」（user 2026-12-09 选 A）。
 - user 点了名的，照点名挑。
 
-一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 4 个，交回一个补一个，第 4 节改稿的 agent 也算在这 4 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
+一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 6 个（user 2026-12-12 选 A），交回一个补一个，第 4 节改稿的 agent 也算在这 6 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
 
 Codex 跑的 skill（比如钩子起的旁观者）另有 `<skill>.codex.txt`，派单时一起给。
 
