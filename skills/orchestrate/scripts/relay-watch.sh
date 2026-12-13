@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#
+# relay-watch.sh -- stands in for the Monitor of a session that was closed while its long job
+# resumes by itself (SKILL.md「长 GPU 作业」step 5): runs the launch directory's watch.sh ten
+# minutes at a time with its own --state and sends every line it prints, other than EXPIRED, to
+# one board card after a one-line title.
+#
+#   cd <launch dir>; setsid nohup bash <skill>/scripts/relay-watch.sh watch.sh <card> '<title>' [watch.sh args...] </dev/null >/dev/null 2>&1 &
+#
+# <card> is what claude-board's board-send.py takes (a session name, such as a repo's dispatcher).
+# Stop the session's Monitor on the same watch.sh first: the two would share --state.
+# Writes relay.pgid and relay.<host>.log next to watch.sh. Stop: kill -TERM -- -$(cat relay.pgid).
+#
+# After each run of watch.sh:
+#   exit 0 (DONE)                         send, exit 0
+#   exit 2 (EXITED, NO_PID, bad args)     send, exit 2: running it again cannot change it
+#   EXPIRED (ran its full --for)          send what came before it, run again at once
+#   anything else (watch.sh crashed)      send, run again after 60 s
+# Text identical to the previous round's is not sent again (a crash that repeats every minute).
+# board-send.py is $CLAUDE_BOARD_DIR/scripts/board-send.py, else under board.dir of the fleet
+# config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml). A failed send is logged, not retried.
+
+set -u
+[ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
+W=$(readlink -f "$1"); TO=$2; TITLE=$3; shift 3
+[ -f "$W" ] || { echo "relay-watch: no watch script $W" >&2; exit 2; }
+D=$(dirname "$W")
+BOARD=${CLAUDE_BOARD_DIR:-$(python3 -c 'import os, yaml
+p = os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
+print(os.path.expanduser(((yaml.safe_load(open(p)) or {}).get("board") or {}).get("dir", "")))' 2>/dev/null)}
+BS=$BOARD/scripts/board-send.py
+[ -n "$BOARD" ] && [ -f "$BS" ] || {
+  echo "relay-watch: no board-send.py at '$BS': set CLAUDE_BOARD_DIR to the claude-board checkout" >&2; exit 2; }
+
+exec >>"$D/relay.$(hostname -s).log" 2>&1
+ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
+echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") watch=$W to=$TO"
+last=""
+while :; do
+  out=$(bash "$W" "$@" --for 600 2>&1); rc=$?
+  msg=$(grep -v '^EXPIRED' <<<"$out" | grep -v '^[[:space:]]*$' | head -c 2500)
+  echo "$(date -Is) watch rc=$rc, $(grep -c . <<<"$msg") lines to send"
+  if [ -n "$msg" ] && [ "$msg" != "$last" ]; then
+    printf '%s\n' "$msg"
+    if printf '%s %s\n' "$TITLE" "$msg" | timeout 60 python3 "$BS" "$TO" -; then
+      echo "$(date -Is) SENT"
+    else
+      echo "$(date -Is) SEND_FAILED rc=$?"
+    fi
+  fi
+  last=$msg
+  case $rc in
+    0) echo "$(date -Is) RELAY_END done"; exit 0 ;;
+    2) echo "$(date -Is) RELAY_END watch exit 2"; exit 2 ;;
+  esac
+  grep -q '^EXPIRED' <<<"$out" || sleep 60
+done
