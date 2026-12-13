@@ -142,7 +142,7 @@ goal 的主体是几小时的训练 / 评测 / 采集时，按这个形状跑（
 ## 本工作区的附加裁定（覆盖默认）
 
 - **等待不占前台**：超过约一分钟的等待只用 Monitor 跑 `watch-job.py`（等服务起来就给 `--done` 一条探活命令、调短 `--every`；
-  见「长 GPU 作业」第 4 步），这样 user 和旁观者的消息不会被压住。等别人回帖这类没有日志的，不另挂 Monitor，作业监视到期重挂时顺手查一次。不写 `sleep N; echo` 当定时器；等 subagent 交回不挂任何东西，它交回时会叫醒你；Codex MCP 调用超过 120 秒转到后台的，goal 的 Stop 钩子不把它当在等，每次收手都顶回来（一次审阅连着顶回 5 次），转后台当场挂一个 Monitor：在 `~/.codex/sessions/` 下按卷宗路径 grep 出这次调用的 rollout，等它出现 `"type":"task_complete"`，十几分钟不再写就报停更；
+  见「长 GPU 作业」第 4 步），这样 user 和旁观者的消息不会被压住。几分钟就跑完的空跑、测试脚本也这样等（`--log` 它的日志、`--done` 认它的结束行）：手写的 `tail -F … | grep | while … exit` 匹配到结束行后不退（tail 还开着），Monitor 一直留着，goal 的完成判断跟着被推迟。等别人回帖这类没有日志的，不另挂 Monitor，作业监视到期重挂时顺手查一次。不写 `sleep N; echo` 当定时器；等 subagent 交回不挂任何东西，它交回时会叫醒你；Codex MCP 调用超过 120 秒转到后台的，goal 的 Stop 钩子不把它当在等，每次收手都顶回来（一次审阅连着顶回 5 次），转后台当场挂一个 Monitor：在 `~/.codex/sessions/` 下按卷宗路径 grep 出这次调用的 rollout，等它出现 `"type":"task_complete"`，十几分钟不再写就报停更；
   until / sleep 循环不放进 `run_in_background` 的 Bash（随会话冻住、睡死），
   作业链上要等的写进 `setsid` 挂在盒子上的作业脚本（「长 GPU 作业」第 3 步）。
 - **提问框的答复先核来源**：goal 带监视会话时，AskUserQuestion 挂过它的 `--decision-timeout`（默认 1 小时）会被监视会话代选建议项，返回给你的答复和 user 本人选的看不出差别。答复是挂了很久才回来的，写「user 定」之前先 grep `/tmp/claude-goal-monitor/<会话 id>.findings.log` 那一时刻有没有 `decision-timeout recovery` 的 VERDICT；有就写成「问了 user，超时后由监视会话代选建议项」，收尾时把这几处列给 user 确认。
