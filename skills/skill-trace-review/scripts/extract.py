@@ -427,7 +427,7 @@ def extract(out_dir, skills, days, keep):
                          + (f" (#0-#{len(after) - 1}), {sum(x[3].startswith('Read(path)') for x in after)} of them Read(path)" if after else "")
                          + "\n")
             for c in copies(s):
-                fh.write(f"# INDEPENDENT COPY: {c}\n")
+                fh.write(f"# INDEPENDENT COPY (a real directory, not a link to the skill; it drifts, put it in the report): {c}\n")
             for k, (ts, f, i, how, req, ev) in enumerate(L[:keep]):
                 body, humans, n = [], 0, 0
                 for e2 in ev[i + 1:]:
