@@ -93,6 +93,35 @@ out=$(grep -v '^EXPIRED ' o2)
 hasnt "re-arm: no CHECK block on a state that exists" "$(cat o2)" "CHECK on first arm"
 eq "re-arm: only the line written in the gap" "$out" "logs/ep.r0.log: OSError: written between two runs"
 
+# ---------------------------------------------------------------- expiries in a row: from the second, hand off
+mkdir -p ex; echo "step 1" >ex/a.log
+ex() { $WJ --log 'ex/*.log' --every 0.2 --for 0 "$@" 2>/dev/null; }
+out=$(ex --state ex.json)
+has "expiry 1: re-arm" "$out" "re-arm the same command with the same --state"
+out=$(ex --state ex.json)
+has "expiry 2 in a row: says how many" "$out" "2 in a row on this --state"
+has "expiry 2 in a row: points to the handoff" "$out" "「长 GPU 作业」step 5"
+hasnt "expiry 2 in a row: no re-arm" "$out" "re-arm the same command"
+has "expiry 3 in a row: still counted" "$(ex --state ex.json)" "3 in a row"
+echo "OSError: between two expiries" >>ex/a.log
+out=$(ex --state ex.json)
+has "a printed line resets the count: line printed" "$out" "OSError: between two expiries"
+has "a printed line resets the count: re-arm" "$out" "re-arm the same command"
+has "count starts again after the reset" "$(ex --state ex.json)" "2 in a row"
+ex >/dev/null
+hasnt "no --state: nothing to count, always re-arm" "$(ex)" "in a row"
+touch ex/done.flag; ex --state ex.json --done 'test -f ex/done.flag' >/dev/null; rm ex/done.flag
+has "DONE resets the count" "$(ex --state ex.json)" "re-arm the same command"
+ex --state ex.json >/dev/null
+sleep 1 & SP=$!
+ex --state ex.json --pid $SP --for 5 >/dev/null
+has "EXITED resets the count" "$(ex --state ex.json)" "re-arm the same command"
+# a --state written on another host (a relay resuming a session's watch): its --pid is not here
+python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); s["host"] = "elsewhere"; json.dump(s, open(sys.argv[1], "w"))' ex.json
+out=$(ex --state ex.json --pid $$); eq "state from another host with --pid: exit 2" "$?" 2
+has "state from another host with --pid: NO_PID says why" "$out" "NO_PID: --state was written on elsewhere"
+hasnt "state from another host without --pid: watched as usual" "$(ex --state ex.json)" "NO_PID"
+
 # ---------------------------------------------------------------- truncation; STALL is per job, not per glob
 : >logs/waiter.log; echo "=== batch rc=2" >>logs/waiter.log
 touch -d '-10 sec' svc/proxy0.log
