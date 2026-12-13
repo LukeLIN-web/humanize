@@ -1,6 +1,7 @@
 """What has grown since the last round, and what is installed where against what is used.
 
-    python3 inventory.py growth <since YYYY-MM-DD> <repo> [<repo> ...]
+    python3 inventory.py growth <run dir | since YYYY-MM-DD> <repo> [<repo> ...]
+      (a run dir stands for the date of the round before it: the previous dated directory beside it)
     python3 inventory.py installs <skills.tsv from `extract.py <dir> --list --days 30`>
 
 growth: each skill whose SKILL.md or references/ has commits since <since>: the bytes of SKILL.md
@@ -157,10 +158,22 @@ def installs(tsv):
         print("\t".join(str(x) for x in r[2:]))
 
 
+def since_of(arg):
+    """A date stays a date; a run dir gives the name of the previous dated directory beside it."""
+    if not os.path.isdir(arg):
+        return arg
+    run = os.path.abspath(arg)
+    name, parent = os.path.basename(run), os.path.dirname(run)
+    before = sorted(d for d in os.listdir(parent) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and d < name)
+    if not before:
+        sys.exit(f"growth: no earlier round beside {run}; give the date instead")
+    return before[-1]
+
+
 def main():
     a = sys.argv[1:]
     if a[:1] == ["growth"] and len(a) >= 3:
-        return growth(a[1], a[2:])
+        return growth(since_of(a[1]), a[2:])
     if a[:1] == ["installs"] and len(a) == 2:
         return installs(a[1])
     sys.exit(__doc__)
