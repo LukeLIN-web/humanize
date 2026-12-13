@@ -8,8 +8,6 @@ description: >-
 
 Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain performs ssh exactly once, at step 2. That includes ssh from inside the remote shell: a second host gets its own session (steps 1–4 with its own `$S`).
 
-Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the remote side needs an agent of its own that you drive with prompts (the same CLI as the parent), do steps 1–4, then follow `references/remote-agent.md`.
-
 ## One-time connection setup (once per task chain)
 
 1. **Exclusive session name**: `S=<agent>_<purpose>` (e.g. `myagent_train`). Never reuse a session another agent is using — you would interleave commands, fight over the pane, and mix outputs. Check first with `tmux -L <private-socket> has-session -t "$S" 2>/dev/null` (socket: step 2); skip straight to "Sending" only if it belongs to your own task chain.
@@ -41,7 +39,7 @@ Steps 1–4 open a remote shell that you drive with `scripts/rrun.sh`. When the 
 ## Sending
 
 - **Shell commands** to a remote shell go through `<skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> <timeout_s> '<command>'`, not a wrapper of your own. Before every command it asserts the pane is on `<host>`; the command travels base64-encoded, so any quoting, `!` and multiple lines arrive intact; it prints the output and exits with the command's status. Output taller than the pane is lost (rrun says so; the command still ran): redirect it to a file and read the file.
-- **Other text** (a prompt to a remote agent, an answer to an interactive program): see "Sending prompts" in `references/remote-agent.md`.
+- **Remote agents and other text** (an agent of your own started on the remote after step 4, a prompt to it, an answer to an interactive program): `references/remote-agent.md`.
 
 ## Reading output / detecting completion
 
