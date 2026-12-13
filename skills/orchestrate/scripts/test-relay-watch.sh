@@ -54,6 +54,17 @@ log=$(cat "$L"/relay.*.log)
 has "done: log ends with RELAY_END" "$log" "RELAY_END done"
 [ -s "$L/relay.pgid" ] && _ok "done: relay.pgid written" || _bad "done: relay.pgid written"
 
+# ---------------------------------------------------------------- RELAY_START gives the command that starts it again
+launch "$L" '0:DONE: first' '0:DONE: again'
+: >"$T/sent"
+(cd "$L" && timeout 20 bash "$RELAY" watch.sh dispatcher '[job k] a title' full)
+cmd=$(grep -o 'restart: .*' "$L"/relay.*.log | head -1); cmd=${cmd#restart: }
+has "restart: starts in the launch dir" "$cmd" "cd $L;"
+(cd / && bash -c "$cmd")
+for _ in $(seq 50); do grep -q again "$T/sent" && break; sleep 0.2; done
+eq "restart: the same watch.sh arguments" "$(sed -n 2p "$L/args")" "full --for 600"
+has "restart: the same card and title" "$(cat "$T/sent")" "dispatcher|[job k] a title DONE: again"
+
 # ---------------------------------------------------------------- exit 2: send and stop
 launch "$L" '2:NO_PID: 123 not running on this host'
 : >"$T/sent"

@@ -10,6 +10,8 @@
 # <card> is what claude-board's board-send.py takes (a session name, such as a repo's dispatcher).
 # Stop the session's Monitor on the same watch.sh first: the two would share --state.
 # Writes relay.pgid and relay.<host>.log next to watch.sh. Stop: kill -TERM -- -$(cat relay.pgid).
+# The log's RELAY_START line ends with the command that starts this relay again, and every run of
+# watch.sh logs a `watch rc=` line: todo-dispatch's scan.py reads the log a ledger item names.
 #
 # After each run of watch.sh:
 #   exit 0 (DONE)                         send, exit 0
@@ -22,7 +24,7 @@
 
 set -u
 [ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
-W=$(readlink -f "$1"); TO=$2; TITLE=$3; shift 3
+SELF=$(readlink -f "$0"); W=$(readlink -f "$1"); TO=$2; TITLE=$3; shift 3
 [ -f "$W" ] || { echo "relay-watch: no watch script $W" >&2; exit 2; }
 D=$(dirname "$W")
 BOARD=${CLAUDE_BOARD_DIR:-$(python3 -c 'import os, yaml
@@ -34,7 +36,8 @@ BS=$BOARD/scripts/board-send.py
 
 exec >>"$D/relay.$(hostname -s).log" 2>&1
 ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
-echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") watch=$W to=$TO"
+echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") to=$TO restart: cd $(printf %q "$D");" \
+  "setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
 last=""
 while :; do
   out=$(bash "$W" "$@" --for 600 2>&1); rc=$?

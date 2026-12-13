@@ -13,7 +13,7 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
   stops it at once with NO_PID (exit 2), the usual cause being a job on another host (give
-  --alive there);
+  --alive there), and so does a --pid with a --state written on another host;
 - STALL once when the whole job shows no sign of life for --stall seconds; again only after
   something moves. A sign of life is any of: a --log file grew; a path matching --alive
   changed (its mtime; the files are never read; `**` recurses); the --pid processes with
@@ -24,7 +24,9 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
   outside --log needs --alive or --pid, or it reads as stalled.
 - EXPIRED after --for seconds (exit 1), with what moved meanwhile. It is not a finding:
   re-arm the same command and go on; it is no occasion to read the job's products.
-  Under a Monitor: timeout_ms 1800000 with the default --for 1740.
+  Under a Monitor: timeout_ms 1800000 with the default --for 1740. --state counts the
+  expiries in a row (any other line resets the count); from the second on, the line says
+  so and points to SKILL.md「长 GPU 作业」step 5 (hand the wait off) instead of re-arming.
 
 Re-arm with the same --state file: it carries on where the last run stopped, so lines written
 between two runs are neither lost nor replayed and a stall is not reported twice. Without
@@ -70,7 +72,11 @@ ARM_KINDS = 5            # kinds per list in the CHECK block of a first run
 TICK = os.sysconf("SC_CLK_TCK")
 
 
+EMITTED = [0]            # lines this run has printed: any of them resets the count of expiries in a row
+
+
 def emit(line):
+    EMITTED[0] += 1
     print(line, flush=True)
 
 
@@ -221,7 +227,8 @@ def main():
     ap.add_argument("--ignore", action="append", default=[], help="regex of lines never to print (what a healthy job prints anyway), matched against the stripped line and against `<path>: <line>`; repeatable, ORed")
     ap.add_argument("--done", help="shell command; exit 0 means finished (judge by the job's products)")
     ap.add_argument("--pid", type=int, action="append", default=[], help="pid on this host, repeatable; CPU used under it is a sign of life")
-    ap.add_argument("--state", help="file that carries offsets, printed lines and the stall across re-arms")
+    ap.add_argument("--state", help="file that carries offsets, printed lines, the stall and the count of expiries "
+                                    "in a row across re-arms")
     ap.add_argument("--every", type=float, default=60, help="seconds between rounds")
     ap.add_argument("--stall", type=float, default=1800, help="seconds without log growth (nor a change under --alive, nor CPU under --pid) that make a STALL")
     ap.add_argument("--for", dest="duration", type=float, default=1740, help="seconds before EXPIRED (exit 1), to be re-armed")
@@ -246,15 +253,21 @@ def main():
         with open(a.state) as f:
             state = json.load(f)
     resumed = bool(state)
+    host = socket.gethostname()
+    if a.pid and state.get("host", host) != host:   # e.g. a relay resuming a session's --state: its pids are not here
+        emit(f"NO_PID: --state was written on {state['host']}, this is {host}; --pid sees only this host's "
+             "processes, so to watch from here drop --pid and give --alive")
+        sys.exit(2)
     gone = [p for p in a.pid if not alive(p)]
     if gone and not resumed:  # a job on another host is a pid this host does not have: say so, not EXITED
-        emit(f"NO_PID: {' '.join(map(str, gone))} not running on {socket.gethostname()} at start; "
+        emit(f"NO_PID: {' '.join(map(str, gone))} not running on {host} at start; "
              "--pid sees only this host's processes, so for a job on another host drop --pid and give --alive")
         sys.exit(2)
     offsets = state.get("offsets", {})
     seen = dict.fromkeys(state.get("seen", []))
     stalled = bool(state.get("stalled"))
     unread_told = bool(state.get("unread_told"))
+    expiries = state.get("expiries", 0)
     start = time.time()
     cpu_at, cpu_used = state.get("cpu") or (start, None)
     cpu_moved = state.get("cpu_moved", start)   # a new watch gives the processes --stall seconds
@@ -263,6 +276,16 @@ def main():
         if a.state:
             check_on_arm(a, pattern, ignore)
     new_lines, latest = 0, ""
+
+    def save():
+        if a.state:
+            tmp = a.state + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": ["job"] * stalled,
+                           "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved, "unread_told": unread_told,
+                           "expiries": expiries, "host": host}, f)
+            os.replace(tmp, a.state)
+
     while True:
         printed, held, held_files = 0, 0, set()
         for path in sorted({p for g in a.log for p in files_of(g)}):
@@ -322,24 +345,33 @@ def main():
                 stalled = True
         elif moved is not None:
             stalled = False
-        if a.state:
-            tmp = a.state + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": ["job"] * stalled,
-                           "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved, "unread_told": unread_told}, f)
-            os.replace(tmp, a.state)
+        if EMITTED[0]:
+            expiries = 0
+        save()
         if a.done and subprocess.run(["bash", "-c", a.done], capture_output=True).returncode == 0:
             emit(f"DONE: {a.done}")
+            expiries = 0
+            save()
             sys.exit(0)
         if a.pid and not any(alive(p) for p in a.pid):
             emit(f"EXITED: pid {' '.join(map(str, a.pid))} gone" + (", --done not met" if a.done else "")
                  + f"; last: {latest}")
+            expiries = 0
+            save()
             sys.exit(2)
         if now - start > a.duration:
             life = "none seen" if moved is None else f"{max(now - moved, 0) / 60:.0f} min ago"
-            emit(f"EXPIRED after {(now - start) / 60:.0f} min (+{new_lines} log lines, last sign of life {life}): "
-                 "nothing to act on in this line, re-arm the same command"
-                 + (" with the same --state" if a.state else "") + "; no reading of products, no progress report")
+            head = f"EXPIRED after {(now - start) / 60:.0f} min (+{new_lines} log lines, last sign of life {life})"
+            if a.state:
+                expiries += 1
+                save()
+            if expiries >= 2:
+                emit(f"{head}, {expiries} in a row on this --state with nothing printed between: hand the wait "
+                     "off per orchestrate's SKILL.md「长 GPU 作业」step 5 on this wake instead of re-arming, "
+                     "unless that step keeps it with you; no reading of products, no progress report")
+            else:
+                emit(f"{head}: nothing to act on in this line, re-arm the same command"
+                     + (" with the same --state" if a.state else "") + "; no reading of products, no progress report")
             sys.exit(1)
         time.sleep(a.every)
 

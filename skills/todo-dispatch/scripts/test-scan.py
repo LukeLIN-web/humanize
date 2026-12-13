@@ -477,6 +477,54 @@ class Scan(unittest.TestCase):
         self.assertIn("上一张还在：proj-idea2todo-1212-1300", out)
         self.assertQuiet(self.scan())
 
+    def test_a_relay_log_an_open_item_names_is_checked_every_round(self):
+        log = os.path.join(self.root, "run", "relay.h1.log")
+        os.makedirs(os.path.dirname(log))
+
+        def put(*lines: str):
+            with open(log, "a") as f:
+                f.write("".join(ln + "\n" for ln in lines))
+        put("2026-12-13T10:00:00-08:00 RELAY_START pgid=42 to=proj-dispatcher restart: cd /x; setsid nohup bash "
+            "/s/relay-watch.sh /x/watch.sh proj-dispatcher t </dev/null >/dev/null 2>&1 &",
+            "2026-12-13T10:10:00-08:00 watch rc=1, 0 lines to send")
+        self.write(LEDGER.replace("do A", f"do A；等作业跑完再派（接力日志 `{log}`）"))
+        self.commit("todo")
+        self.scan()
+        self.assertQuiet(self.scan())  # a relay that keeps logging is no news
+        put("2026-12-13T10:20:00-08:00 watch rc=1, 1 lines to send", "logs/a.log: Traceback x",
+            "2026-12-13T10:20:05-08:00 SEND_FAILED rc=1")
+        out = self.scan()
+        self.assertIn("接力没发出去（open item A）：这几行照收到了办：logs/a.log: Traceback x", out)
+        self.assertQuiet(self.scan())
+        old = time.time() - scan.RELAY_QUIET - 60
+        os.utime(log, (old, old))
+        out = self.scan()
+        self.assertIn("接力停了（open item A）", out)
+        self.assertIn(f"在 h1 上先 `cd {os.path.dirname(log)}; kill -TERM -- -$(cat relay.pgid)`", out)
+        self.assertIn("再起：cd /x; setsid nohup bash /s/relay-watch.sh /x/watch.sh", out)
+        self.assertQuiet(self.scan())  # once until it moves again
+        put("2026-12-13T11:00:00-08:00 watch rc=0, 1 lines to send", "DONE: x", "2026-12-13T11:00:01-08:00 SENT",
+            "2026-12-13T11:00:01-08:00 RELAY_END done")
+        out = self.scan()
+        self.assertIn("接力结束（open item A）：2026-12-13T11:00:01-08:00 RELAY_END done", out)
+        self.assertNotIn("接力停了", out)
+        os.utime(log, (old, old))
+        self.assertQuiet(self.scan())  # a relay that ended is not one that stopped
+        self.write(LEDGER.replace("- [ ] **open item A**", "- [x] **open item A**")
+                   .replace("do A", f"do A（接力日志 `{log}`）"))
+        self.commit("todo")
+        put("2026-12-13T12:00:00-08:00 RELAY_START pgid=43 to=proj-dispatcher restart: x",
+            "2026-12-13T12:00:05-08:00 SEND_FAILED rc=1")
+        self.assertNotIn("接力", self.scan())  # a done item's relay is no longer read
+
+    def test_a_relay_log_that_cannot_be_read_is_listed_once(self):
+        self.write(LEDGER.replace("do A", "do A（接力日志 `/nonexistent/run/relay.h1.log`；相对路径 run/relay.h2.log 不认）"))
+        self.commit("todo")
+        out = self.scan()
+        self.assertIn("接力日志读不到（open item A）：/nonexistent/run/relay.h1.log", out)
+        self.assertEqual(out.count("接力日志读不到"), 1)  # the relative path is not taken for one
+        self.assertQuiet(self.scan())
+
     def test_the_lead_watches_each_repos_dispatcher(self):
         side = os.path.join(self.root, "side")
         git(self.root, "init", "-q", "-b", "main", side)

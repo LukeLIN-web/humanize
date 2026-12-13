@@ -15,6 +15,10 @@ git, gh and the board are only read. What it compares with the last round:
 - the ledger in the work tree: open items with no claim that are new or edited, items done since
   (a queued item may be free now); an item whose work-tree line differs from HEAD is being edited
   and is held back until it is committed;
+- (a dispatcher) the relay logs (`relay.<host>.log` of orchestrate's relay-watch.sh) that the
+  ledger's open items name: SEND_FAILED (with the lines it did not send) and RELAY_END logged since
+  the last round; a log with no line for RELAY_QUIET and no RELAY_END, once until it moves again,
+  with the command its RELAY_START line gives to start it again;
 - the default branch against origin (ls-remote), listed again only once HEAD or origin moved,
   and the commits since last round that look like friction: a revert, someone else's merge of origin;
 - the newest run of each CI workflow on the default branch, when it newly failed;
@@ -77,6 +81,9 @@ STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (t
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
 IDEA2TODO = 2 * 3600  # how often a repo's dispatcher opens a card that runs /idea2todo (user 2026-12-12: a trial, may grow)
+RELAY_QUIET = 20 * 60  # relay-watch.sh logs a line after every ten-minute run of its watch: this long with none, it died or hangs
+RELAY_LOG = re.compile(r"(?<![^\s`'\"（(：:])[~/][^\s`'\"，。；、（）()]*/relay\.[\w.-]+\.log")  # an absolute path
+RELAY_MARK = re.compile(r"^\d{4}-\d\d-\d\dT\S+ (RELAY_START|RELAY_END|SEND_FAILED|watch rc=)")
 AGAIN = 3  # replies in a row (or wakes in a row) before an unmarked ask (or 空等) counts as repeated
 ASK_MARK = "【等 user 定】"
 # A sentence that asks the person to choose. Words like 你选 also report a choice already made
@@ -290,6 +297,51 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
         if key not in cards and p.get("host") not in down:
             out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
     return cards
+
+
+def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -> None:
+    """The relay logs that the ledger's open items name (orchestrate「长 GPU 作业」step 5 hands a
+    long job to the dispatcher through one): what each logged since the last round, and one gone quiet."""
+    with open(path, encoding="utf-8") as f:
+        items = ledger(f.read())
+    was = last.get("relays", {})
+    keep["relays"] = {}
+    for title, it in items.items():
+        for log in RELAY_LOG.findall(it["text"]) if it["state"] != "x" else []:
+            if log in keep["relays"]:
+                continue
+            off, quiet = was.get(log, [0, False])
+            try:
+                with open(os.path.expanduser(log), "rb") as f:
+                    data = f.read()
+                age = now - os.path.getmtime(os.path.expanduser(log))
+            except OSError:
+                if not quiet:
+                    out.append(f"接力日志读不到（{short(title)}）：{log}，路径写错或这台读不到，照它 issue 里的交接核")
+                keep["relays"][log] = [off, True]
+                continue
+            lines = data.decode(errors="replace").splitlines()
+            marks = [(i, m[1]) for i, ln in enumerate(lines) if (m := RELAY_MARK.match(ln))]
+            first = data[:off].count(b"\n") if len(data) >= off else 0
+            for k, (i, mark) in enumerate(marks):
+                if i < first:
+                    continue
+                if mark == "SEND_FAILED":
+                    sent_from = next((j for j, m in reversed(marks[:k]) if m == "watch rc="), -1) + 1
+                    out.append(f"接力没发出去（{short(title)}）：这几行照收到了办：" + " ／ ".join(lines[sent_from:i])[:600])
+                elif mark == "RELAY_END":
+                    out.append(f"接力结束（{short(title)}）：{lines[i]}。交接写的信号到了，照交接开卡；"
+                               "接力发来的那条和这行是同一次结束，只开一张卡")
+            ends = [m for _, m in marks if m in ("RELAY_START", "RELAY_END")]
+            stopped = age > RELAY_QUIET and ends[-1:] != ["RELAY_END"]
+            if stopped and not quiet:
+                start = next((lines[i] for i, m in reversed(marks) if m == "RELAY_START"), "")
+                again = start.split(" restart: ", 1)[1] if " restart: " in start else "交接里起接力的那条命令"
+                host = os.path.basename(log)[len("relay."):-len(".log")]
+                out.append(f"接力停了（{short(title)}）：{log} {age / 60:.0f} 分钟没有新行、也没有 RELAY_END。"
+                           f"在 {host} 上先 `cd {os.path.dirname(log)}; kill -TERM -- -$(cat relay.pgid)`"
+                           f"（挂住没死的也停掉，免得两个接力共用一个 --state），再起：{again}")
+            keep["relays"][log] = [len(data), stopped]
 
 
 def scan_idea2todo(cards: dict, base: str, last: dict, out: list[str], keep: dict, now: float) -> None:
@@ -691,6 +743,7 @@ def main() -> int:
         branch = git("symbolic-ref", "--short", "HEAD").strip()
         summary = [scan_todo(a.todo, last, out, keep), scan_git(branch, last, out, keep, notes)]
         scan_ci(branch, last, out, keep, notes)
+        scan_relays(a.todo, last, out, keep, now)
     try:
         snap = dispatch.call("GET", "/api/windows")
     except OSError as e:
