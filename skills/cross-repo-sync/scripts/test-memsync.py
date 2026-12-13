@@ -117,6 +117,22 @@ repos:
         self.assertIn("own copy differs", out)
         self.assertFalse((self.a / "s.md").is_symlink())
 
+    def test_index_line_edited_in_one_mirror_needs_judgment(self):
+        (self.t / "s.md").write_text(mem("s"))
+        (self.t / "MEMORY.md").write_text("- [S](s.md) — h\n")
+        self.run_(fix=True)
+        a = self.a / "MEMORY.md"
+        a.write_text(a.read_text().replace("— h", "— h; a fact added here"))
+        code, out = self.run_(fix=False)
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r"! a: .*own index line for s\.md.*a fact added here")
+        # the topic's line changed and no subscriber is rewritten yet: the same old line everywhere is advice
+        self.run_(fix=True)
+        (self.t / "MEMORY.md").write_text("- [S](s.md) — new hook\n")
+        code, out = self.run_(fix=False)
+        self.assertNotIn("! ", out)
+        self.assertRegex(out, r"~ a: its index line for s\.md differs")
+
     def test_promote_moves_file_and_line_then_links_back(self):
         (self.a / "p.md").write_text(mem("p"))
         (self.a / "MEMORY.md").write_text("## 本项目\n- [P](p.md) — promote me\n")
