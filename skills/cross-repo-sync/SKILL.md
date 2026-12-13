@@ -7,7 +7,7 @@ argument-hint: "[可选：只看哪个仓库或 topic]"
 
 # 跨仓库 memory 同步（一轮）
 
-**约 14 天一轮，不常驻**（user 2026-11-14：「不用启动监视器。就和 memory 一样定期提醒开一次就行，比如 14 天」）。到期提醒来自 `memsync.py due`：把它挂成某个常用仓库的 SessionStart 钩子，上一轮（hub `log.md` 最后一行的日期）满 14 天就往会话里塞一句提醒，全机队一天最多一次。收到提醒或 user 叫跑时，在 hub（关系图所在的 git 仓库）里开一个会话跑 `/cross-repo-sync`（插件装法下 `/humanize:cross-repo-sync`），按下面六步走完就关。
+**约 14 天一轮，不常驻**（user 2026-11-14：「不用启动监视器。就和 memory 一样定期提醒开一次就行，比如 14 天」）。到期提醒来自挂在 SessionStart 钩子上的 `memsync.py due`：上一轮（hub `log.md` 最后一行的日期）满 14 天就往会话里塞一句提醒，全机队一天最多一次。收到提醒或 user 叫跑时，在 hub（关系图所在的 git 仓库）里开一个会话跑 `/cross-repo-sync`（插件装法下 `/humanize:cross-repo-sync`），按下面六步走完就关。
 
 ## 模型
 
@@ -87,14 +87,7 @@ hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下�
 
 ## 新仓库进图（第一次同步）
 
-一个仓库刚加进图，或第一次跑这个 skill，碎片和分叉的副本可能上百条，一轮做不完就分批：
-
-- 只接一个新仓库、不跑整轮：在 `graph.yaml` 的 `repos` 加它（`path`、`store`、`subscribes`、`kits`）→ `memsync.py status` 看它那几行 → `memsync.py apply`（没有按仓库的参数：别的仓库的 `+` 也一起修，照它打印的每个 checkout 提交；`!` 的项它只报不动）→ `kitsync.py apply <仓库>`。规则文件、脚本、CI 照 new-project-repo。
-- 动手前把各机碎片目录打包进 hub 的 `.backup/`（gitignored）。
-- 先合并分叉的副本（定 topic 正本），再并碎片：碎片里讲通用事实的，要拿去和已经定下的正本比。
-- 并行派 agent 时按 topic 分批，每批只写正本、拆残余、删副本，**不碰任何 `MEMORY.md`**（会话和别的 agent 同时在写）；索引行写进报告，由你汇总写进 topic 的 `MEMORY.md` 和仓库的索引。
-- 副本删了、软链还没建的这段时间，会话读不到这些 memory：合并收齐就立刻 apply。
-- 碰到图之外的 store（老 clone 里的 `docs/memory` 之类）不动，汇报里列出来。
+一个仓库刚加进图、第一次跑这个 skill，或要给新机器挂到期钩子：先读 `references/new-repo.md`。
 
 ## 不做
 

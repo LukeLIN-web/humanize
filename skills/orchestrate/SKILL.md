@@ -32,7 +32,7 @@ description: Run a multi-step engineering/research task as an orchestrator that 
    goal 以外的推送等 user 要求。只在绿灯阶段后提交，不提交红灯，只带自己的文件。
 7. **重派，不吞。** 子 agent 交回的活不完整或不对，派一个**带着具体缺口**的修补子 agent；
    不许自己悄悄补。修补派单附上原派单和上一份交回报告的原文，不转述——每转一手都丢细节。
-   例外：审阅的 CHANGES 给了替换原句（表给了替换的格），你照抄修完，不另派；照抄前核一遍句里的数和比较，审阅也会算错（如把 61 min 写成比 66 min 长），错的照实改。
+   例外：审阅的 CHANGES 给了替换原句（表给了替换的格），你照抄修完，不另派；照抄前核一遍句里的数和比较，审阅也会算错，错的照实改。
 8. **不扩不缩。** 不加 user 没要的活；不把没做完的项改叫「follow-up」「v1」「MVP」来冒充完成。
 9. **子 agent 只改，不验。** 每份派单写明不跑测试、评测、GPU 进程；读数和核对脚本可以让它在已有产物上空跑一遍、把输出贴回。
    阶段结束由你**跑一遍**门禁，覆盖本阶段改过的文件全集，避免重复跑。
@@ -104,7 +104,7 @@ goal 的主体是几小时的训练 / 评测 / 采集时，按这个形状跑（
 3. **发射归你**：`setsid nohup` 挂在盒子上、验 `ppid=1`（见 `background-tasks-freeze-with-session`）；远端 shell 里写成 `cd X; setsid nohup … &`，写 `cd X && setsid nohup … &` 时父进程是后台子 shell、不是 init；每次发射一份代码快照、一个新输出目录；记下进程组号，停作业用它，
    不按命令行匹配进程。
 4. **盯**：一个 Monitor 跑本 skill 目录的 `scripts/watch-job.py`（`watch-job.py --log '<日志 glob>' … --match '<要你动手的行>'
-   --ignore '<健康也打的行>' --alive '<产物 glob>' --pid <作业进程号> --done '<判完成的 shell 命令>' --state <文件>`，另有 `--every <秒>`（默认 60）、`--check`（在已有日志上空跑一遍就退出）；退出码 DONE 0、EXPIRED 1、EXITED 和 NO_PID 2；照这一行就能挂，不用读脚本开头；
+   --ignore '<健康也打的行>' --alive '<产物 glob>' --pid <作业进程号> --done '<判完成的 shell 命令>' --state <文件>`，另有 `--every <秒>`（默认 60）、`--stall <秒>`（默认 1800）、`--for <秒>`（默认 1740，到点 EXPIRED 再挂）、`--check`（在已有日志上空跑一遍就退出）；退出码 DONE 0、EXPIRED 1、EXITED 和 NO_PID 2；照这一行就能挂，不用读脚本开头；
    目标仓库有自己的就用它的），不自己写轮询；整条命令写成发射目录里的 `watch.sh`（一行 `exec python3 …/watch-job.py … "$@"`，末尾透传参数，`bash watch.sh --check` 才是空跑而不是真挂一次），Monitor 只跑 `bash <发射目录>/watch.sh`，到期和压缩后重挂都是这一行；`timeout_ms` 给满 1800000。到期它吐一行 EXPIRED：那一轮只带同一个 `--state` 原样重挂，
    不读产物、不写进度；产物约每小时读一回。写 `watch.sh`、挂之前先读本 skill 的 `references/watch.md`（哪些日志进 `--log`、冒烟上跑 `--check`、`--match` 和 `--ignore` 怎么写、计划停服务、STALL 与排队和心跳、几台机合跑、按率报警）。
    它吐的每一行都带整段上下文叫醒你，所以只吐要你动手的事：失败、停更、要你读数或起下一段的那一段跑完（`--match`、`--done`）；
