@@ -35,6 +35,7 @@ mkdir -p "$STATE_DIR" "$TEST_DIR/tmux"
 
 # hook EVENT [JQ-ARGS…] — run the hook on a payload for EVENT; extra fields come
 # from jq --arg pairs named prompt / notification_type. Prints what it would do.
+# PROJ, when set, is the session's CLAUDE_PROJECT_DIR (unset otherwise).
 # REVIEW_HOSTS, when set (even empty), stands in for GOAL_MONITOR_CODEX_REVIEW_HOSTS;
 # FLEET, when set, for HUMANIZE_FLEET_CONFIG. Unset, the hook reads no fleet config.
 hook() {
@@ -43,7 +44,8 @@ hook() {
     '{hook_event_name: $ev, session_id: $sid, transcript_path: $tp, cwd: $cwd}
      + ($ARGS.named | del(.ev, .sid, .tp, .cwd))' \
   | env -u TMUX -u TMUX_PANE -u CLAUDE_GOAL_MONITOR \
-      -u GOAL_MONITOR_CODEX_REVIEW_HOSTS \
+      -u GOAL_MONITOR_CODEX_REVIEW_HOSTS -u CLAUDE_PROJECT_DIR \
+      ${PROJ+"CLAUDE_PROJECT_DIR=$PROJ"} \
       TMPDIR="$TEST_DIR" TMUX_TMPDIR="$TEST_DIR/tmux" GOAL_MONITOR_DRYRUN=1 \
       ${REVIEW_HOSTS+"GOAL_MONITOR_CODEX_REVIEW_HOSTS=$REVIEW_HOSTS"} \
       HUMANIZE_FLEET_CONFIG="${FLEET-$TEST_DIR/no-fleet.yaml}" \
@@ -107,6 +109,30 @@ expect "bare /goal does nothing" "$(hook UserPromptSubmit --arg prompt '/goal')"
 expect "/goal clear without a /goal overseer does nothing" "$(hook UserPromptSubmit --arg prompt '/goal clear')" ""
 touch "$MARKER"
 expect "/goal clear tears the /goal overseer down" "$(hook UserPromptSubmit --arg prompt '/goal Clear')" "would kill .*asked via '/goal Clear'"
+
+echo "== a project that registers its own copy"
+reset
+proj="$TEST_DIR/proj"
+mkdir -p "$proj/.claude/hooks"
+cp "$HOOK" "$PROJECT_ROOT/hooks/goal_trigger.py" "$proj/.claude/hooks/"
+printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"$CLAUDE_PROJECT_DIR/.claude/hooks/goal-monitor-spawn.sh\""}]}]}}' \
+  > "$proj/.claude/settings.json"
+expect "the plugin's copy steps aside" "$(PROJ=$proj hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" ""
+expect "the project's copy spawns" \
+  "$(PROJ=$proj HOOK=$proj/.claude/hooks/goal-monitor-spawn.sh hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "kind=goal "
+echo '{}' > "$proj/.claude/settings.json"
+expect "a copy the project does not register leaves the plugin's in charge" \
+  "$(PROJ=$proj hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "kind=goal "
+
+echo "== an overseer that cannot start"
+reset
+expect "the goal prompt tells the model" \
+  "$(GOAL_MONITOR_CADENCE=soon hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "overseer did NOT start: GOAL_MONITOR_CADENCE=soon"
+transcript "$SET"
+out="$(GOAL_MONITOR_CADENCE=soon hook Stop || true)"
+expect "a later retry stays a hook error" "$out" "^\[goal-monitor\] GOAL_MONITOR_CADENCE=soon"
+if printf '%s' "$out" | grep -q "did NOT start"; then fail "  without telling the model again"; else pass "  without telling the model again"; fi
+reset
 
 echo "== the CLI's \"Goal set: …\" note (a /goal typed while busy)"
 reset
