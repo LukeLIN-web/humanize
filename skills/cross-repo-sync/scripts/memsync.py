@@ -20,7 +20,9 @@ each repo's memory store and the topic stores it subscribes to. Two invariants:
    and names its target, so a session's edit lands in the topic's file.
 
 status marks each finding `!` (needs judgment: merge content, write an index line), `+` (apply
-fixes it) or `~` (advice). Exit 0 clean, 1 any `!`, 2 only `+` left.
+fixes it) or `~` (advice). A topic's index line that one subscriber's section writes its own way (no
+other subscriber writes it so) is a session's edit that apply would overwrite: `!`; one written the
+same way in several subscribers is the topic's older line: `~`. Exit 0 clean, 1 any `!`, 2 only `+` left.
 apply does every `+` and prints the paths it changed per git checkout, for a pathspec commit.
 promote moves a memory file and its index line from a repo's store into a topic, then applies.
 due is a SessionStart hook: when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is
@@ -39,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 
@@ -301,7 +304,24 @@ def topic_index(g: Graph, run: Run, tn: str, t) -> list[str]:
     return [line for line in keep if entry(line)]
 
 
-def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[str]]):
+def mirror_lines(g: Graph) -> dict[str, Counter]:
+    """For each file a topic section lists: how many subscribers write its index line each way."""
+    counts: dict[str, Counter] = {}
+    for repo in g.repos.values():
+        path = repo["dir"] / "MEMORY.md"
+        if not path.is_file():
+            continue
+        titles = {"## " + g.topics[tn]["title"] for tn in repo.get("subscribes", [])}
+        for heading, body in sections(path.read_text(encoding="utf-8").splitlines()):
+            if heading in titles:
+                for line in body:
+                    if entry(line):
+                        counts.setdefault(entry(line), Counter())[line.strip()] += 1
+    return counts
+
+
+def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[str]],
+               written: dict[str, Counter]):
     """Each subscribed topic gets its section (its heading, a marker, the topic's lines); a topic's
     entries appear nowhere else; lines to missing or repeated files go."""
     sdir = repo["dir"]
@@ -323,9 +343,17 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
                     kept.append(line)  # a topic section's prose and marker are regenerated
                 continue
             if f in mirrored:
-                if line.strip() != mirrored[f][1].strip():
-                    run.advise(f"{name}: its index line for {f} differs from topic {mirrored[f][0]}'s, "
-                               f"which apply puts in its place: {line.strip()}")
+                own, tf = line.strip(), mirrored[f][0]
+                ways = written.get(f, Counter())
+                if own == mirrored[f][1].strip():
+                    pass
+                elif tn is not None and ways[own] == 1 and sum(ways.values()) > 1:
+                    run.judge(f"{name}: its {tn} section has its own index line for {f}, which no other subscriber "
+                              f"writes so (an edit made here, not in topic {tf}); apply puts topic {tf}'s line in its "
+                              f"place: move what it adds into {f} or topic {tf}'s MEMORY.md first: {own}")
+                else:
+                    run.advise(f"{name}: its index line for {f} differs from topic {tf}'s, "
+                               f"which apply puts in its place: {own}")
                 continue
             if not present(sdir, f) or f in seen:
                 dropped.append(f)
@@ -387,8 +415,9 @@ def check(g: Graph, fix: bool) -> Run:
     key_links(g, run)
     mirrors(g, run)
     topic_lines = {tn: topic_index(g, run, tn, t) for tn, t in g.topics.items()}
+    written = mirror_lines(g)
     for name, repo in g.repos.items():
-        repo_index(g, run, name, repo, topic_lines)
+        repo_index(g, run, name, repo, topic_lines, written)
     links_out_of_topics(g, run)
     for d in [r["dir"] for r in g.repos.values()] + [t["dir"] for t in g.topics.values()]:
         data = (d / "MEMORY.md").read_bytes() if (d / "MEMORY.md").is_file() else b""

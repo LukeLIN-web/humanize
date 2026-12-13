@@ -30,7 +30,7 @@ python3 <本 skill>/scripts/memsync.py status     # 在 hub 里跑；! 要判断
 python3 <本 skill>/scripts/kitsync.py status     # ! 副本和正本不一样，+ 还没拷，~ 仓库里没有带标记的段
 ```
 
-kit 的正本在 hub 的 `kits/<名>/`：`files/` 下的文件按同样的相对路径拷进订阅的仓库，`blocks/` 下的文字写进仓库里 `kit:<kit>/<名>` 到 `/kit:<kit>/<名>` 两行标记之间。仓库里的是生成的副本，不是软链：Claude Code 不加载解析到检出之外的规则文件和 `@import`，CI 的检出里也没有 hub。`!` 逐个看差在哪：副本那边的改动该留，就 `kitsync.py adopt <仓库> <kit> <路径或段名>` 收回正本；该丢就不管它。然后 `kitsync.py apply` 下发，按它打印的路径在各仓库 pathspec 提交。新仓库要订阅：在 graph 里加 `kits: [...]`；规则段先在它的文件里手工放好两行标记。钩子和 CI 步骤怎么接进各仓库的 settings.json 和 workflow 不归 kit 管，各仓库自己写。往 kit 里收一个几个仓库都有的文件之前，先查它是不是已经有正本：`grep` 各仓库 `.claude/settings.json` 里提到它的命令（`periodic-reminders.sh` 后面跟的目录和文件名，就是那几份的正本和它核的副本，如 humanize 的 `hooks/`）；已经有正本的不收进 kit，在 graph 里那个 kit 的注释写一句正本在哪。
+kit 的正本在 hub 的 `kits/<名>/`：`files/` 下的文件按同样的相对路径拷进订阅的仓库，`blocks/` 下的文字写进仓库里 `kit:<kit>/<名>` 到 `/kit:<kit>/<名>` 两行标记之间。`!` 逐个看差在哪：副本那边的改动该留，就 `kitsync.py adopt <仓库> <kit> <路径或段名>` 收回正本；该丢就不管它。然后 `kitsync.py apply` 下发，按它打印的路径在各仓库 pathspec 提交。新仓库要订阅：在 graph 里加 `kits: [...]`；规则段先在它的文件里手工放好两行标记。钩子和 CI 步骤怎么接进各仓库的 settings.json 和 workflow 不归 kit 管，各仓库自己写。往 kit 里收一个几个仓库都有的文件之前，先查它是不是已经有正本：`grep` 各仓库 `.claude/settings.json` 里提到它的命令（`periodic-reminders.sh` 后面跟的目录和文件名，就是那几份的正本和它核的副本，如 humanize 的 `hooks/`）；已经有正本的不收进 kit，在 graph 里那个 kit 的注释写一句正本在哪。
 
 ### 2. 处理 `!`（要判断的）
 
@@ -38,6 +38,7 @@ kit 的正本在 hub 的 `kits/<名>/`：`files/` 下的文件按同样的相对
 |---|---|
 | 某机某键是实体目录，里面有 store 没有的 memory（碎片） | 逐条并进这个仓库的 store（下面「合并规则」）；本来就是通用的，并进对应 topic 的正本。并完删掉碎片里那一条；碎片里只剩索引时 apply 把整个目录挪成 `memory.pre-graph-<日期>` 并接上链。两个目录的碎片讲的是同一个项目（上层目录和里面的代码仓库），在图里并成一个仓库、另一个路径写进 `keys`，apply 自己改链 |
 | 订阅者自己的副本和 topic 的正本不一样 | 把副本多出来的事实并进正本，只对这个仓库成立的拆进仓库自己的 memory；删副本，apply 换成软链 |
+| 某仓库在镜像节里改过的索引行（只有它这样写） | apply 会把它换成 topic 那行。行里多出的事实，那条 memory 正文里已经有的直接 apply；没有的并进正文，索引行要改就改 topic 的 `MEMORY.md` |
 | 仓库自己的文件挂在 topic 节下 / 仓库新写的 memory 是通用的 | 通用的 `memsync.py promote <仓库> <文件> <topic>`（文件和索引行一起搬，再 apply）；只对本仓库成立的把索引行挪到仓库自己的节 |
 | 没有索引行 | 按文件 frontmatter 补一行：`- [标题](文件.md) — 钩子` |
 | 某个 `MEMORY.md` 快到会话加载的上限（前 200 行、25 KB） | topic 的行在每个订阅者的索引里都占行，promote 不减行。先减 topic：有 skill 管的规矩搬进那个 skill（第 4 步），同一主题的几条并成一个分节的文件、一条索引行。再减仓库自己的节：讲同一件事的几条并成一条、已不成立的删掉，列出来交 user 定（带 user 裁定的不自己删）；行太长的把细节挪进文件、只留「什么情形下读它」。不把一个 topic 收成索引里的一行指针：索引行是会话决定打不打开一条 memory 的唯一线索 |
