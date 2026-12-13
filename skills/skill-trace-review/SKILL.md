@@ -1,6 +1,6 @@
 ---
 name: skill-trace-review
-description: 从各机的会话记录里抽出 skill 的每一次调用，逐句判断正文里哪些话是多余的（从没起作用、重复、过程叙事、模型本来就会做、反而造成浪费），哪些规则没管用，哪些答案模型每次都要现推，然后直接改 skill。由每周的定时任务开卡跑一轮；user 说「看看 skill 的 trace」「skill 里哪些话多余」「skill 体检」「精简 skill」时也用。复盘一个会话用 learn；审钩子、CLI 调用用 toolchain-trace-audit。
+description: 从各机的会话记录里抽出 skill 的每一次调用，逐句判断正文里哪些话是多余的，哪些规则没管用，哪些答案模型每次都要现推，然后直接改 skill。由每周的定时任务开卡跑一轮；user 说「看看 skill 的 trace」「skill 里哪些话多余」「skill 体检」「精简 skill」时也用。复盘一个会话用 learn；审钩子、CLI 调用用 toolchain-trace-audit。
 argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 ---
 
@@ -19,14 +19,14 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 ```bash
 python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
 python3 <本 skill>/scripts/extract.py <run> <skill> ...  # 每个 skill 最近 60 次调用的 trace → <run>/<skill>.txt；Codex 读过的另出 <run>/<skill>.codex.txt
-python3 <本 skill>/scripts/inventory.py growth <上一轮日期> <本 skill 所在仓库> "$(cat ~/.aris/repo)" > <run>/growth.tsv  # 上一轮以来有提交的 SKILL.md 和 references/*.md：字节前后、提交数、base
+python3 <本 skill>/scripts/inventory.py growth <run> <本 skill 所在仓库> "$(cat ~/.aris/repo)" > <run>/growth.tsv  # 上一轮以来有提交的 SKILL.md 和 references/*.md：字节前后、提交数、base
 ```
 
 挑哪些：
 - 只挑路径落在我们能提交的仓库里的 skill。插件缓存里别人的 skill 和内置 skill 不审。
 - 按「次数×字节」从大到小挑。
 - 再加上上一轮报告里「下一轮该看到什么」还没核过的 skill。
-- `growth.tsv` 里变长的 skill 也挑，近 7 天没调用的也挑：没 trace 就只审「新增的句子」（user 2026-12-09 选 A）。上一轮日期是 `<run>` 旁边前一个日期目录的名字。
+- `growth.tsv` 里变长的 skill 也挑，近 7 天没调用的也挑：没 trace 就只审「新增的句子」（user 2026-12-09 选 A）。
 - user 点了名的，照点名挑。
 
 一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 4 个，交回一个补一个，第 4 节改稿的 agent 也算在这 4 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
