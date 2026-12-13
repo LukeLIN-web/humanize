@@ -155,5 +155,9 @@ eq "caps: ROUND_MAX lines plus one summary" "$(grep -vc '^EXPIRED ' o5)" 21
 eq "caps: PER_FILE lines of one file" "$(grep -c 'cap.a.log' o5)" 5
 has "caps: summary names what was held back" "$(cat o5)" "more lines in"
 
+# ---------------------------------------------------------------- state in a directory the job has not made yet
+out=$($WJ --log 'logs/*.log' --every 0.2 --for 0 --state notyet/watch.state 2>&1); eq "state dir missing: exit 2 at start" "$?" 2
+has "state dir missing: says so" "$out" "its directory does not exist"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

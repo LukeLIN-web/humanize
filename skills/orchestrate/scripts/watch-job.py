@@ -227,6 +227,9 @@ def main():
     ap.add_argument("--for", dest="duration", type=float, default=1740, help="seconds before EXPIRED (exit 1), to be re-armed")
     ap.add_argument("--check", action="store_true", help="dry run over the whole logs, then exit")
     a = ap.parse_args()
+    if a.state and not os.path.isdir(os.path.dirname(os.path.abspath(a.state))):
+        ap.error(f"--state {a.state}: its directory does not exist; put it where it exists now (the launch directory), "
+                 "not in a directory the job will make")
     anyof = lambda rx: "|".join(f"(?:{r})" for r in rx)   # repeated --match / --ignore: a line passes if any of them matches
     pattern = re.compile(f"{anyof(a.match)}|{ALERT}" if a.match else ALERT)
     ignore = re.compile(anyof(a.ignore)) if a.ignore else None
