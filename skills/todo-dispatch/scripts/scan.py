@@ -376,10 +376,12 @@ def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, ou
     return f"派单员 {len(there)}/{len(want)} 张"
 
 
-def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None) -> dict:
+def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None,
+                   heads=frozenset()) -> dict:
     """What reached each card's timeline since the last round. For a card of `outs` (key -> the
     lines it goes to): hitting a usage limit, Stop hook loops and what a person typed; with `outs`
-    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take.
+    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take,
+    and a dispatcher (a name in `heads`) hitting any limit: nobody below the lead acts on that.
     Returns the timelines of the cards of `outs`, key -> events, oldest first."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
 
@@ -400,7 +402,10 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
         # only what the card itself wrote: one that reads another card's notice has not stopped
         hit = next((e for e in reversed(fresh) if e.get("kind") == "assistant_text"
                     and dispatch.LIMIT.search(e.get("text") or "")), None)
-        if hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
+        if hit and not outs and name in heads:
+            out.append(f"派单员撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」："
+                       "照「主派单员」第 1 步关掉、换账号重开")
+        elif hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
             out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」")
         if mine is None:
             continue
@@ -758,7 +763,9 @@ def main() -> int:
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
         repo_of = [in_repo(t) for t in tops]
-        scan_timelines(snap, last.get("ts", ""), {}, out, lambda w: any(p(w) for p in repo_of))
+        heads = {os.path.basename(t) + "-dispatcher" for t in tops}
+        scan_timelines(snap, last.get("ts", ""), {}, out,
+                       lambda w: w.get("name") not in heads and any(p(w) for p in repo_of), heads)
         scan_fable(snap, out, notes)
         try:
             with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
