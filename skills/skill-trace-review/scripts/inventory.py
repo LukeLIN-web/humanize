@@ -1,7 +1,8 @@
 """What has grown since the last round, and what is installed where against what is used.
 
     python3 inventory.py growth <run dir | since YYYY-MM-DD> <repo> [<repo> ...]
-      (a run dir stands for the date of the round before it: the previous dated directory beside it)
+      (a run dir stands for the time the round before it took its diffs: the mtime of growth.tsv,
+       else skills.tsv, in the previous dated directory beside it; else that directory's date)
     python3 inventory.py installs <skills.tsv from `extract.py <dir> --list --days 30`>
 
 growth: each skill whose SKILL.md or references/ has commits since <since>: the bytes of SKILL.md
@@ -47,12 +48,12 @@ def refs_bytes(repo, rev, rel):
 def growth(since, repos):
     rows = []
     for repo in repos:
-        base = git(repo, "rev-list", "-1", f"--before={since} 00:00", "HEAD")
+        base = git(repo, "rev-list", "-1", f"--before={since}", "HEAD")
         for name in sorted(os.listdir(os.path.join(repo, "skills"))):
             rel, refs = f"skills/{name}/SKILL.md", f"skills/{name}/references"
             if not os.path.isfile(os.path.join(repo, rel)):
                 continue
-            subjects = git(repo, "log", f"--since={since} 00:00", "--format=%s", "--", rel, refs).splitlines()
+            subjects = git(repo, "log", f"--since={since}", "--format=%s", "--", rel, refs).splitlines()
             if not subjects:
                 continue
             old = git(repo, "cat-file", "-s", f"{base}:{rel}") if base else ""
@@ -159,15 +160,21 @@ def installs(tsv):
 
 
 def since_of(arg):
-    """A date stays a date; a run dir gives the name of the previous dated directory beside it."""
+    """A date means its midnight. A run dir means the time the previous round beside it took its diffs
+    (mtime of its growth.tsv, else skills.tsv), so commits that round already reviewed are not counted
+    again; a previous round with neither file falls back to its date."""
     if not os.path.isdir(arg):
-        return arg
+        return f"{arg} 00:00"
     run = os.path.abspath(arg)
     name, parent = os.path.basename(run), os.path.dirname(run)
     before = sorted(d for d in os.listdir(parent) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and d < name)
     if not before:
         sys.exit(f"growth: no earlier round beside {run}; give the date instead")
-    return before[-1]
+    for f in ("growth.tsv", "skills.tsv"):
+        path = os.path.join(parent, before[-1], f)
+        if os.path.isfile(path):
+            return f"@{int(os.path.getmtime(path))}"
+    return f"{before[-1]} 00:00"
 
 
 def main():
