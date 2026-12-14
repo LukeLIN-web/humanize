@@ -20,7 +20,10 @@
 #   anything else (watch.sh crashed)      send, run again after 60 s
 # Text identical to the previous round's is not sent again (a crash that repeats every minute).
 # board-send.py is $CLAUDE_BOARD_DIR/scripts/board-send.py, else under board.dir of the fleet
-# config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml). A failed send is logged, not retried.
+# config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml). It sends through the fleet's board as
+# todo-dispatch's dispatch.py reaches it (a host's own board shows only its own cards unless it has
+# peers, so a card that moved to another host would not be found); if that board cannot be reached,
+# through this host's. A failed send is logged, not retried.
 
 set -u
 [ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
@@ -31,6 +34,7 @@ BOARD=${CLAUDE_BOARD_DIR:-$(python3 -c 'import os, yaml
 p = os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
 print(os.path.expanduser(((yaml.safe_load(open(p)) or {}).get("board") or {}).get("dir", "")))' 2>/dev/null)}
 BS=$BOARD/scripts/board-send.py
+DSP=$(dirname "$SELF")/../../todo-dispatch/scripts
 [ -n "$BOARD" ] && [ -f "$BS" ] || {
   echo "relay-watch: no board-send.py at '$BS': set CLAUDE_BOARD_DIR to the claude-board checkout" >&2; exit 2; }
 
@@ -45,7 +49,9 @@ while :; do
   echo "$(date -Is) watch rc=$rc, $(grep -c . <<<"$msg") lines to send"
   if [ -n "$msg" ] && [ "$msg" != "$last" ]; then
     printf '%s\n' "$msg"
-    printf '%s %s\n' "$TITLE" "$msg" | timeout 60 python3 "$BS" "$TO" -; src=$?
+    fleet=$(timeout 30 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print(dispatch.URL); print(dispatch.TOKEN)' "$DSP" 2>/dev/null) || fleet=""
+    url=${fleet%%$'\n'*}; tok=${fleet#*$'\n'}; [ -n "$fleet" ] || tok=""
+    printf '%s %s\n' "$TITLE" "$msg" | CLAUDE_BOARD_URL=$url CLAUDE_BOARD_TOKEN=$tok timeout 60 python3 "$BS" "$TO" -; src=$?
     if [ $src = 0 ]; then echo "$(date -Is) SENT"; else echo "$(date -Is) SEND_FAILED rc=$src"; fi
   fi
   last=$msg
