@@ -33,8 +33,10 @@ refuses any other host.
 The session name is the card's address (todo claims, issue start comments, SendMessage), and
 Claude Code derives it as `<project dir>-<2 hex>`: 256 values, never checked for clashes, so any
 session started later in the same dir can come up with the card's name. Every new card is renamed
-(`/rename`) before the prompt goes in, to a name no other card on the board has and Claude Code
-never derives: `<project dir>-w<2 hex>`, or the --name given (a repo's dispatcher is opened as
+(`/rename`) before the prompt goes in, to a name no other card on the board has, Claude Code
+never derives, and no earlier card of the checkout had (its run record keeps the name; the todo
+ledger and handoffs go on naming that card, so a reused name draws messages meant for it):
+`<project dir>-w<3 hex>`, or the --name given (a repo's dispatcher is opened as
 `<project dir>-dispatcher`; a name another card has is not taken). If the board never shows the new
 name, the prompt still goes in and the printed JSON carries a `warning`.
 
@@ -200,16 +202,19 @@ def type_in(key: str, text: str) -> dict:
 
 
 def claim_unique_name(key: str, cwd: str, want: str | None = None) -> tuple[str | None, str | None]:
-    """`/rename` card `key` to `want`, by default a `<basename of cwd>-w<2 hex>`, that no other
-    card on the board has. Returns (name, warning); the warning says the card still has its
-    derived name because the board never showed the new one, or `want` was taken."""
+    """`/rename` card `key` to `want`, by default a `<basename of cwd>-w<3 hex>` that no other
+    card on the board has and no earlier card of the checkout had (a run record's directory ends in
+    its card's name). Returns (name, warning); the warning says the card still has its derived name
+    because the board never showed the new one, or `want` was taken."""
     now = cards()
     name = now.get(key, {}).get("name")
     taken = {w.get("name") for k, w in now.items() if k != key}
     if want and want in taken:  # `want` unset is no name asked for: a nameless card on the board does not take it
         return name, f"{want!r} is another card's name: the card keeps {name!r}"
+    d = runs.runs_dir(cwd)
+    had = {n.split("-", 1)[1] for n in os.listdir(d) if "-" in n} if os.path.isdir(d) else set()
     base = os.path.basename(cwd)
-    want = want or random.choice([n for n in (f"{base}-w{i:02x}" for i in range(256)) if n not in taken])
+    want = want or random.choice([n for n in (f"{base}-w{i:03x}" for i in range(4096)) if n not in taken | had])
     r = type_in(key, f"/rename {want}")
     if r.get("ok"):
         for _ in range(15):
