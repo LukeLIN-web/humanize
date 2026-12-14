@@ -1,7 +1,7 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
 read one's timeline, close one that has handed over or stopped on a usage limit.
 
-    python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>]
+    python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>] [--skill <skill>]
 
 <host> is the board's label for the machine (the `host` field of /api/windows, e.g. "box1");
 the board's own label spawns locally, a peer label spawns on that peer. Prints the new
@@ -21,7 +21,12 @@ the board read the mark as every heading, and an account at its weekly cap read 
 and got a card that stopped at once. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
-as each account's own week is what has to be used up before it resets. A
+as each account's own week is what has to be used up before it resets. A task that runs a
+skill (`--skill <name>`, else the `/<plugin>:<skill>` or `/<skill>` its prompt starts with) whose
+SKILL_COST row gives a p90 per invocation also skips the accounts whose 5-hour window, so scaled, has
+less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole window or more opens
+only where the window is empty (user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」);
+with no row it picks as above. A
 host whose home is not reachable at `dispatch.homes` (not on the shared disk) is never picked:
 name it. Each account's readings go to stderr. The board is reached at $CLAUDE_BOARD_URL with
 $CLAUDE_BOARD_TOKEN; either one unset comes from the board checkout's own loader
@@ -68,7 +73,7 @@ open a card, it prints the `python3 dispatch.py …` lines of this docstring and
     python3 dispatch.py close <key|name> [--wait <seconds>]
     python3 dispatch.py say <key|name> <text…>
     python3 dispatch.py model <key|name> <model>
-    python3 dispatch.py usage
+    python3 dispatch.py usage [--skill <skill>]
 
 `cards` prints one line per card (key, name, host, triage, model, cwd), only the lines holding
 <text> when given. `tl` prints the card's last timeline events in time order, one line each;
@@ -76,7 +81,7 @@ open a card, it prints the `python3 dispatch.py …` lines of this docstring and
 what it asks the user and what it handed over. `model` switches the card's session to <model>
 (fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
 why. `usage` prints one line per Claude account of the hosts cards open on, the readings `auto`
-picks by. `close` closes a
+picks by (for a task running <skill> with --skill). `close` closes a
 card once it has handed over or stopped: a line it wrote holds HANDOFF or is a usage-limit notice
 (LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
@@ -89,6 +94,7 @@ did not land, or without typing when the card sits on a dialog (an AskUserQuesti
 permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).
 """
+import csv
 import datetime
 import functools
 import json
@@ -173,6 +179,19 @@ SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen
                       # Max 5x account at 62% filled the window in 47 minutes and stopped all three
 PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
 RECENT = 15 * 60      # an account that got a card this recently (s) goes after the ones that did not
+WINDOW_TOKENS = 28e6  # input-equivalent tokens (extract.py --cost's weights) that fill a Max PLAN_REF 5-hour window.
+                      # Provisional: the median of the 23 windows that filled (a "hit your 5-hour limit" notice) in
+                      # the 30 days to 2026-12-14, all on two accounts whose plan does not read (plan_scale None,
+                      # so taken as PLAN_REF); most held 22-33M, the one the weekly skill-trace-review card filled
+                      # that day 29M; their usage readings against what they had spent agree (median 28M). No
+                      # Max 20x account filled a window in those days, though some spent 100-180M within 5 hours,
+                      # and one's few readings put its window near 60M (spread 28-219M): on Max 20x accounts this
+                      # skips more than it needs to. Re-measure on a window that filled: extract.py --spent <its
+                      # host's home> <its reset - 5 h> <the notice's time>, times PLAN_REF / plan_scale.
+# p90 input-equivalent tokens per invocation of each skill: extract.py --cost's table, which the weekly
+# skill-trace-review run (weekly.py) rewrites; a cache of the transcripts in this checkout's .humanize/
+SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
+                                           ".humanize", "skill-cost.tsv"))
 
 
 def call(method: str, path: str, body: dict | None = None):
@@ -284,10 +303,28 @@ def reset_at(text: str | None, now: float) -> float:
     return math.inf
 
 
-def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]]:
+def task_cost(text: str, skill: str | None = None) -> tuple[str, float] | None:
+    """(skill, p90 input-equivalent tokens of one invocation) of a task: `skill`, else the skill its prompt
+    `text` starts with (`/<plugin>:<skill>` or `/<skill>`); None when SKILL_COST has no row for it."""
+    m = re.match(r"/(?:[\w-]+:)?([\w-]+)", text)
+    skill = (skill or (m and m[1]) or "").split(":")[-1]
+    try:
+        with open(SKILL_COST, encoding="utf-8") as f:
+            rows = csv.DictReader((line for line in f if not line.startswith("#")), delimiter="\t")
+            p90 = next((float(r["p90"]) for r in rows if r["skill"] == skill), None)
+    except OSError:
+        return None
+    return None if p90 is None else (skill, p90)
+
+
+def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = None) -> tuple[str | None, dict, list[str]]:
     """The host `auto` opens a card on, among `hosts`, with its account's usage limits and one line
-    of readings per account (see the module docstring for the order)."""
+    of readings per account (see the module docstring for the order); `cost` is the task's task_cost."""
     now, lines = time.time(), []
+    need = cost and 100 * cost[1] / WINDOW_TOKENS  # % of a Max PLAN_REF window
+    if cost:
+        lines.append(f"{cost[0]} 一次的 p90：{cost[1] / 1e6:.1f}M 等效输入 token，按 {PLAN_REF}x 算占 5 小时窗 {need:.0f}%"
+                     f"（窗容量 {WINDOW_TOKENS / 1e6:.0f}M，暂定）" + ("，一整窗装不下，只开在 5 小时窗还空着的账号" if need >= 100 else ""))
     homes = FLEET.get("dispatch", {}).get("homes")
     far = [h for h in hosts if homes and not os.path.isdir(homes.replace("<NN>", h))]
     if far:
@@ -328,7 +365,9 @@ def pick_host(snap: dict, hosts: list[str]) -> tuple[str | None, dict, list[str]
              "cards": sum(cards[h] for h in a["hosts"]), "fresh": sum(fresh[h] for h in a["hosts"])}
         r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
-        r["skip"] = (f"周额度到 {WEEK_FULL}%" if (r["week"] or 0) >= WEEK_FULL else r["window"] if r["session"] >= SESSION_FULL else None)
+        r["skip"] = (f"周额度到 {WEEK_FULL}%" if (r["week"] or 0) >= WEEK_FULL else r["window"] if r["session"] >= SESSION_FULL
+                     else f"{r['window']}，剩 {100 - r['session']:.0f}% 装不下 {cost[0]} 一次的 p90（{need:.0f}%）"
+                     if cost and r["session"] + min(need, 100) > 100 else None)
         rows.append(r)
     ok = [r for r in rows if not r["skip"]]
     best = None
@@ -457,7 +496,8 @@ def show_usage(said: list[str]) -> int:
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
-    print("\n".join(pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts])[2]))
+    cost = task_cost("", said[said.index("--skill") + 1]) if "--skill" in said else None
+    print("\n".join(pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts], cost)[2]))
     return 0
 
 
@@ -532,9 +572,14 @@ def main() -> int:
     if len(sys.argv) < 4 or sys.argv[1] in ("-h", "--help"):
         print(usage_lines())
         return 0 if sys.argv[1:2] in (["-h"], ["--help"]) else 1
-    host, cwd, prompt_file = sys.argv[1:4]
-    flow = sys.argv[5] if sys.argv[4:5] == ["--hmz"] else None
-    want = sys.argv[5] if sys.argv[4:5] == ["--name"] else None
+    args, skill = sys.argv[1:], None
+    if "--skill" in args[3:]:
+        at = args.index("--skill", 3)
+        skill = args[at + 1]
+        del args[at:at + 2]
+    host, cwd, prompt_file = args[:3]
+    flow = args[4] if args[3:4] == ["--hmz"] else None
+    want = args[4] if args[3:4] == ["--name"] else None
     with open(prompt_file, encoding="utf-8") as f:
         text = f.read().strip()
     if goal_too_long(text):
@@ -543,7 +588,8 @@ def main() -> int:
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
     if host == "auto":
-        host, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts])
+        host, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts],
+                                   task_cost(text, skill))
         print("\n".join(f"auto: {x}" for x in lines), file=sys.stderr)
         if not host:
             print("auto: no account to open a card on", file=sys.stderr)
@@ -555,7 +601,7 @@ def main() -> int:
         print(f"host {host!r} is not in dispatch.card_hosts {allowed} of the fleet config", file=sys.stderr)
         return 1
     cwd = os.path.realpath(os.path.expanduser(cwd))
-    if flow and sys.argv[6:] and (why := hmz_setup(host, cwd, flow, sys.argv[6:])):
+    if flow and args[5:] and (why := hmz_setup(host, cwd, flow, args[5:])):
         print(f"hmz not set up: {why}", file=sys.stderr)
         return 1
     before = {w["key"] for w in snap["windows"]}

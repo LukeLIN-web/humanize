@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Offline tests for what extract.py --cost counts per invocation, on transcripts written here.
+
+Run:  python3 skills/skill-trace-review/scripts/test-extract.py   (exit 0 = all pass)
+"""
+import atexit
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+try:
+    import yaml  # noqa: F401  (extract.py needs it only to read a fleet config)
+except ImportError:
+    sys.modules["yaml"] = types.ModuleType("yaml")
+spec = importlib.util.spec_from_file_location("extract", os.path.join(HERE, "extract.py"))
+extract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(extract)
+TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)
+
+
+def at(minute: int) -> str:
+    return f"2026-12-14T10:{minute:02d}:00.000Z"
+
+
+def slash(minute: int, skill: str, **row) -> dict:
+    return {"type": "user", "timestamp": at(minute), **row,
+            "message": {"content": f"<command-message>{skill}</command-message>\n<command-name>/{skill}</command-name>"}}
+
+
+def said(minute: int, text: str, **row) -> dict:
+    return {"type": "user", "timestamp": at(minute), "message": {"content": text}, **row}
+
+
+def call(minute: int, mid: str, blocks: list | None = None, **usage) -> dict:
+    return {"type": "assistant", "timestamp": at(minute),
+            "message": {"id": mid, "content": blocks or [{"type": "text", "text": "."}], "usage": usage}}
+
+
+def session(name: str, rows: list[dict], subagent: list[dict] | None = None) -> list:
+    path = os.path.join(TMP, name + ".jsonl")
+    for p, rs in ((path, rows), (os.path.join(TMP, name, "subagents", "agent-a.jsonl"), subagent)):
+        if rs is not None:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rs) + "\n")
+    return [(s, n) for _, s, n in extract.costs(path, rows)]
+
+
+class Cost(unittest.TestCase):
+    def test_an_invocation_spends_its_turn_and_its_subagents_in_that_time(self):
+        skill_y = {"type": "tool_use", "name": "Skill", "input": {"skill": "plugin:y"}}
+        got = session("s1", [
+            slash(1, "x"),
+            call(2, "m1", input_tokens=100, output_tokens=10),  # one call, two rows: counted once
+            call(3, "m1", input_tokens=100, output_tokens=10),
+            said(4, "<task-notification>\n<status>completed</status>", turnOrigin="task_notification"),  # not the user
+            call(5, "m2", cache_read_input_tokens=1000),
+            call(6, "m3", [skill_y], input_tokens=7),  # x's, not y's: y starts after it
+            call(7, "m4", cache_creation_input_tokens=8),
+            said(9, "next"),  # the user: both turns end
+            call(10, "m5", input_tokens=1000),
+        ], subagent=[call(8, "a1", output_tokens=2), call(11, "a2", output_tokens=100)])
+        self.assertEqual(got, [("x", 100 + 50 + 100 + 7 + 10 + 10), ("y", 10 + 10)])
+
+    def test_a_scheduled_reinvocation_ends_the_last_one_and_starts_its_own(self):
+        got = session("s2", [slash(1, "x"), call(2, "m1", input_tokens=1),
+                             slash(3, "x", turnOrigin="scheduled"), call(4, "m2", input_tokens=2)])
+        self.assertEqual(got, [("x", 1), ("x", 2)])
+
+    def test_what_is_not_a_user_message(self):
+        self.assertTrue(extract.is_human(said(1, "do it")))
+        for row in (said(1, "<task-notification>\n<summary>done</summary>"), said(1, "go", isMeta=True),
+                    said(1, "This session is being continued", isCompactSummary=True),
+                    slash(1, "x", turnOrigin="scheduled")):
+            self.assertFalse(extract.is_human(row), row)
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=2).result
+    failed = len(result.failures) + len(result.errors)
+    print(f"\nPassed: {result.testsRun - failed}, Failed: {failed}")
+    sys.exit(0 if result.wasSuccessful() else 1)

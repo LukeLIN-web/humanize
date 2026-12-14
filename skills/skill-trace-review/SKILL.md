@@ -8,7 +8,7 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 
 每次调用都会把 SKILL.md 全文读进上下文，有的 skill 循环里每轮都读一遍。判断一句话有没有用，看 trace：模型照它做了什么，user 对结果说了什么。不看它读起来像不像有用。
 
-产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务是 `scripts/weekly.py`：它挑一台有余量的主机开卡，卡里跑本 skill。
+产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务是 `scripts/weekly.py`：它先用 `extract.py --cost` 重写各 skill 每次调用花多少 token 的表，再用 todo-dispatch 的 `dispatch.py auto` 开卡（和别的卡同一套选机器规则：5 小时窗剩下的装不下本 skill 一次花费的 p90 的账号不开，user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」），卡里跑本 skill。
 
 `<run>` 指本 skill 所在仓库根下的 `.humanize/skill-trace/<YYYY-MM-DD>/`，不入库。定时任务已经建好了这个目录，手动跑就自己建。上一轮的目录在它旁边。
 

@@ -3,6 +3,8 @@
     python3 extract.py <out_dir> --list [--days 7]
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
     python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N] [--text]
+    python3 extract.py --cost <tsv> [--days 30]
+    python3 extract.py --spent <home> <from> <to>
 
 --list writes <out_dir>/skills.tsv: each skill invoked in the last --days days (by the time of the
 invocation itself, not of the file it sits in) that resolves to a SKILL.md here (the cwd repo's .claude/skills, ~/.claude/skills, this repo's skills, the ARIS checkout's skills), with its Claude invocation count (Skill calls and slash commands), its path reads
@@ -17,6 +19,21 @@ characters of its result. --grep keeps the calls whose input matches; the last l
 the count, so counting a command is one call. --text also prints, in order, what the user wrote
 (`[user]`; a task notification is cut to its status and summary) and the model's text (`[model]`),
 whole; --grep then keeps the texts that match too.
+
+--cost writes <tsv>: for each skill that resolves as for --list, what one Skill call or slash command of it
+spent, over the invocations of the last --days days: n, median, p90, max, largest p90 first. An invocation
+spends every model call of its session after it, until the session's next user message (is_human: a task
+notification, hook output, scheduled prompt or compaction summary is not one) or the next invocation of the
+same skill there, plus the calls in that time of the session's subagent transcripts (<session>/subagents/).
+Tokens are input-equivalent, at API prices relative to uncached input: input + 1.25 cache_creation + 0.1
+cache_read + 5 output; models are not weighted, a call written as several rows counts once, and compaction
+calls (kept outside the transcripts) are not counted. A Read(path) is not counted: reading a SKILL.md is not
+always running it. The weekly run (weekly.py) writes it to todo-dispatch's SKILL_COST, where `dispatch.py
+auto` reads it: a cache of the transcripts, regenerated and never edited.
+
+--spent prints the input-equivalent tokens of every model call under <home>/.claude/projects, subagents
+included, from <from> to <to> (UTC without a zone, e.g. 2026-12-14T10:20): how todo-dispatch's WINDOW_TOKENS
+is measured.
 
 With skill names, one file per skill, <out_dir>/<skill>.txt: for each invocation (newest first,
 the newest --keep) the transcript path, how it was invoked (Skill tool call, /slash command typed by the user (a command tag quoted inside a
@@ -39,8 +56,12 @@ as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see, or that
 <home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read go to stderr, with a warning
 when no fleet config was found (only this host is read then).
 """
+import bisect
+import datetime
 import glob
+import itertools
 import json
+import math
 import os
 import re
 import subprocess
@@ -226,13 +247,17 @@ def typed(content) -> str:
 
 
 def is_human(e):
-    if e.get("type") != "user" or e.get("isMeta"):
+    """A message the user sent (or a script typed in as the user). Not one: a tool result, a meta row (a
+    skill's text, hook output, another session's message, most scheduled prompts), a scheduled slash
+    command, a compaction summary, a task notification."""
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary") or e.get("turnOrigin") == "scheduled":
         return False
     c = e.get("message", {}).get("content")
     if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
         return False
     t = text_of(c, 400)
-    return bool(t.strip()) and not t.startswith("<local-command") and "<system-reminder>" not in t[:30]
+    return (bool(t.strip()) and not t.lstrip().startswith(("<local-command", "<task-notification>"))
+            and "<system-reminder>" not in t[:30])
 
 
 CMD = re.compile(r"<command-name>/(?:[\w-]+:)?([\w-]+)</command-name>")
@@ -360,6 +385,91 @@ def list_skills(out_dir, days):
     print(open(os.path.join(out_dir, "skills.tsv")).read(), end="")
 
 
+WEIGHTS = {"input_tokens": 1, "cache_creation_input_tokens": 1.25, "cache_read_input_tokens": 0.1, "output_tokens": 5}
+
+
+def model_calls(ev) -> dict:
+    """{id: (time, input-equivalent tokens)} per model call. A call is written as one row per content
+    block, each with the whole call's usage: it counts once, at its first row's time."""
+    out = {}
+    for e in ev:
+        u = e.get("message", {}).get("usage") if e.get("type") == "assistant" else None
+        k = u and (e["message"].get("id") or e.get("uuid"))
+        if k and k not in out:
+            out[k] = (e.get("timestamp", ""), sum(w * (u.get(n) or 0) for n, w in WEIGHTS.items()))
+    return out
+
+
+def costs(f, ev):
+    """(time, skill, input-equivalent tokens) per Skill call or slash command of transcript `f` (events `ev`),
+    as --cost counts them."""
+    invs = [(i, s) for i, s, how in session_invocations(ev) if not how.startswith("Read(path)")]
+    if not invs:
+        return
+    calls = model_calls(ev)
+    for g in glob.glob(f[:-len(".jsonl")] + "/subagents/**/*.jsonl", recursive=True):
+        try:
+            with open(g, errors="ignore") as fh:
+                calls.update(model_calls(events(fh.read())))
+        except OSError:
+            pass
+    calls = sorted(calls.values())
+    times, total = [ts for ts, _ in calls], [0, *itertools.accumulate(n for _, n in calls)]
+    humans, starts = [j for j, e in enumerate(ev) if is_human(e)], {}
+    for i, s in invs:
+        starts.setdefault(s, []).append(i)
+    for i, s in invs:  # until the next user message or the next invocation of the same skill
+        end = min((l[k] for l in (humans, starts[s]) if (k := bisect.bisect_right(l, i)) < len(l)), default=None)
+        t0, t1 = ev[i].get("timestamp", ""), "~" if end is None else ev[end].get("timestamp", "")  # "~" sorts last
+        yield t0, s, total[bisect.bisect_left(times, t1)] - total[bisect.bisect_right(times, t0)]
+
+
+def rank(v, q):
+    """The nearest-rank q-quantile of v."""
+    return sorted(v)[max(0, math.ceil(q * len(v)) - 1)]
+
+
+def list_costs(path, days):
+    since = time.time() - days * 86400
+    since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
+    spent = {}
+    for f in files(".claude/projects", since):
+        try:
+            raw = open(f, errors="ignore").read()
+        except OSError:
+            continue
+        if '"name":"Skill"' not in raw and "<command-name>" not in raw:
+            continue
+        for t0, s, n in costs(f, list(events(raw))):
+            if t0 >= since_iso:
+                spent.setdefault(s, []).append(n)
+    rows = sorted(((rank(v, .9), s, len(v), rank(v, .5), max(v)) for s, v in spent.items() if skill_file(s)),
+                  reverse=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path + ".new", "w") as fh:
+        fh.write(f"# input-equivalent tokens one Skill call or slash command spent, invocations of the {days} days "
+                 f"to {time.strftime('%Y-%m-%d', time.gmtime())}; written by extract.py --cost, not edited\n"
+                 "skill\tn\tmedian\tp90\tmax\n")
+        for p90, s, n, med, mx in rows:
+            fh.write(f"{s}\t{n}\t{med:.0f}\t{p90:.0f}\t{mx:.0f}\n")
+    os.replace(path + ".new", path)  # dispatch.py never reads a half-written table
+    print(open(path).read(), end="")
+
+
+def spent_between(home, t0, t1):
+    since = datetime.datetime.fromisoformat(t0).replace(tzinfo=datetime.timezone.utc).timestamp()
+    calls = {}
+    for f in glob.glob(os.path.join(home, ".claude", "projects") + "/**/*.jsonl", recursive=True):
+        try:
+            if os.path.getmtime(f) >= since:
+                with open(f, errors="ignore") as fh:
+                    calls.update(model_calls(events(fh.read())))
+        except OSError:
+            continue
+    mine = [n for ts, n in calls.values() if t0 <= ts < t1]
+    print(f"{len(mine)} model calls, {sum(mine):.0f} input-equivalent tokens")
+
+
 def extract_codex(out_dir, skills, since):
     """<skill>.codex.txt for each skill some Codex rollout started since `since` read."""
     blocks = {s: [] for s in skills}
@@ -452,10 +562,11 @@ def tool_calls(path):
     calls, by_id, texts = [], {}, []
     for e in events(open(path, errors="ignore").read()):
         p, ts = e.get("payload") or {}, e.get("timestamp", "")
-        if e.get("type") == "user" and is_human(e):
-            t = typed(e.get("message", {}).get("content")).strip()
-            if t.startswith("<task-notification>"):
-                t = "<task-notification> " + " | ".join(m.group(2).strip() for m in NOTE.finditer(t))
+        t = typed(e.get("message", {}).get("content")).strip() if e.get("type") == "user" else ""
+        if t.startswith("<task-notification>"):
+            texts.append((len(calls), ts, "user", "<task-notification> " + " | ".join(
+                m.group(2).strip() for m in NOTE.finditer(t))))
+        elif is_human(e):
             texts.append((len(calls), ts, "user", t))
         elif p.get("type") == "message" and p.get("role") in ("user", "assistant"):
             t = "\n".join(b.get("text", "") for b in p.get("content") or [] if isinstance(b, dict)).strip()
@@ -512,6 +623,12 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--calls"] and len(args) > 1:
         return show_calls(args[1:])
+    if args[:1] == ["--spent"] and len(args) == 4:
+        return spent_between(*args[1:])
+    if args[:1] == ["--cost"] and len(args) > 1:
+        days = opt(args, "--days", 30)
+        announce()
+        return list_costs(args[1], days)
     listing = "--list" in args
     if listing:
         args.remove("--list")
