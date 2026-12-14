@@ -81,6 +81,12 @@ eq "crash: still waiting to retry when stopped" "$rc" "124"
 eq "crash: watch.sh not relaunched within the pause" "$(cat "$L/runs")" "1"
 has "crash: the traceback is sent" "$(cat "$T/sent")" "Traceback"
 
+# ---------------------------------------------------------------- a send the board refuses: board-send's exit code logged
+mkdir -p "$T/badboard/scripts"; printf 'import sys\nsys.exit(2)\n' >"$T/badboard/scripts/board-send.py"
+launch "$L" '0:DONE: ok'
+(cd "$L" && CLAUDE_BOARD_DIR="$T/badboard" timeout 20 bash "$RELAY" watch.sh dispatcher t)
+has "send refused: board-send's exit code logged" "$(cat "$L"/relay.*.log)" "SEND_FAILED rc=2"
+
 # ---------------------------------------------------------------- board-send.py from the fleet config; none found
 launch "$L" '0:DONE: ok'
 printf 'board:\n  dir: %s\n' "$T/board" >"$T/fleet.yaml"
