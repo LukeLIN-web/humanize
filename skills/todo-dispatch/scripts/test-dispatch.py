@@ -507,9 +507,9 @@ class DispatchAuto(unittest.TestCase):
         self.addCleanup(setattr, BOARD, "peers", [{"host": "h2", "online": True}])
         self.addCleanup(BOARD.usage.clear)
 
-    def auto(self, fleet: dict | None = None) -> tuple[int, dict, str]:
+    def auto(self, fleet: dict | None = None, prompt: str = PROMPT, *more: str) -> tuple[int, dict, str]:
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "argv", ["dispatch.py", "auto", PROJ, PROMPT]), \
+        with mock.patch.object(sys, "argv", ["dispatch.py", "auto", PROJ, prompt, *more]), \
                 mock.patch.object(dispatch.time, "sleep"), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err), \
                 mock.patch.object(dispatch, "FLEET", {"dispatch": {"card_hosts": ["a", "b", "c"], **(fleet or {})}}), \
@@ -617,6 +617,39 @@ class DispatchAuto(unittest.TestCase):
         self.assertIn("b、c：home 不在共享盘上", err)
         self.assertIn("no account", err)
         self.assertNotIn("b:999", BOARD.windows)
+
+    def test_a_skills_p90_skips_the_accounts_whose_window_cannot_hold_it(self):
+        table = os.path.join(TMP, "skill-cost.tsv")
+        with open(table, "w") as f:
+            f.write(f"# a comment\nskill\tn\tmedian\tp90\tmax\nheavy\t5\t1\t{0.6 * dispatch.WINDOW_TOKENS:.0f}\t9\n")
+        slash = os.path.join(TMP, "slash.txt")
+        with open(slash, "w") as f:
+            f.write("/humanize:heavy\n")
+        self.addCleanup(setattr, dispatch, "SKILL_COST", dispatch.SKILL_COST)
+        dispatch.SKILL_COST = table
+        BOARD.usage.update(a=reading(10, session=45), b=reading(40, fable=40, session=10), c=reading(100))
+        self.assertEqual(self.auto()[1]["host"], "a")  # no skill: as before
+        for prompt, more in ((slash, ()), (PROMPT, ("--skill", "humanize:heavy"))):
+            BOARD.windows.clear()
+            rc, out, err = self.auto(None, prompt, *more)
+            self.assertEqual(out["host"], "b")
+            self.assertIn("heavy 一次的 p90", err)
+            self.assertIn("跳过：5 小时窗 45%，剩 55% 装不下 heavy 一次的 p90（60%）", err)
+        BOARD.windows.clear()
+        self.assertEqual(self.auto(None, PROMPT, "--skill", "light")[1]["host"], "a")  # no row for it: as before
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dispatch.py", "usage", "--skill", "heavy"]), contextlib.redirect_stdout(out), \
+                mock.patch.object(dispatch, "FLEET", {"dispatch": {"card_hosts": ["a", "b", "c"]}}):
+            dispatch.main()
+        self.assertRegex(out.getvalue(), r"账号 a：[^\n]*跳过：5 小时窗 45%，剩 55% 装不下 heavy")
+        with open(table, "w") as f:  # more than a whole window: only an empty window takes it
+            f.write(f"skill\tn\tmedian\tp90\tmax\nheavy\t5\t1\t{1.2 * dispatch.WINDOW_TOKENS:.0f}\t9\n")
+        BOARD.usage.update(a=reading(10, session=1), b=reading(40, fable=40, session=0), c=reading(100))
+        BOARD.windows.clear()
+        rc, out, err = self.auto(None, slash)
+        self.assertEqual(out["host"], "b")
+        self.assertIn("一整窗装不下，只开在 5 小时窗还空着的账号", err)
+        self.assertIn("跳过：5 小时窗 1%，剩 99% 装不下 heavy 一次的 p90（120%）", err)
 
     def test_reset_times_read(self):
         now = datetime.datetime(2026, 11, 27, 15, 0, tzinfo=datetime.timezone.utc).timestamp()
@@ -776,7 +809,7 @@ class Usage(unittest.TestCase):
                 self.assertEqual(dispatch.main(), rc, argv)
             lines = out.getvalue().splitlines()
             self.assertTrue(lines and all(x.startswith("python3 dispatch.py ") for x in lines), lines)
-            for form in ("--name", "--hmz", "cards", "tl", "last", "close", "say", "model", "usage"):
+            for form in ("--name", "--skill", "--hmz", "cards", "tl", "last", "close", "say", "model", "usage"):
                 self.assertTrue(any(form in x.replace("[", " ").split() for x in lines), form)
 
 
