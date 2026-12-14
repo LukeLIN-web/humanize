@@ -78,7 +78,8 @@ picks by. `close` closes a
 card once it has handed over or stopped: a line it wrote holds HANDOFF or is a usage-limit notice
 (LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
-typed (person_typed) and made no tool call; else it closes nothing, prints why
+typed (person_typed) or `say` typed from this card (asked_by: a request after the handover waits
+for a newer one) and made no tool call; else it closes nothing, prints why
 and exits 5. `--wait` polls the timeline every 20 s up to that long until it can close (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
@@ -478,14 +479,21 @@ def say(said: list[str]) -> int:
     return 0 if r.get("ok") else 3
 
 
+def asked_by(e: dict, mine: str) -> bool:
+    """A line this script typed from card `mine` (say): asking a card for something after its
+    handover makes that handover stale until it writes a newer one."""
+    return bool(mine) and e.get("kind") == "user_text" and (e.get("extra") or {}).get("by") == mine
+
+
 def close_card(said: list[str]) -> int:
-    w = find_card(said[0])
+    w, mine = find_card(said[0]), me()
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
     while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
         events = timeline(w["key"])
         at = max((i for i, e in enumerate(events) if e.get("kind") == "assistant_text"
                   and (HANDOFF in (e.get("text") or "") or LIMIT.search(e.get("text") or ""))), default=None)
-        typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e)] if at is not None else []
+        typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e) or asked_by(e, mine)
+                 ] if at is not None else []
         acted = [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"] if at is not None else []
         if (at is not None and not typed and not acted) or time.time() >= deadline:
             break
