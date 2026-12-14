@@ -6,7 +6,10 @@ The /loop stays; this only adds a round between its ticks. Every --every seconds
 call, it checks each repo for
 - an item of the work-tree ledger that became done since the last check (read with scan.ledger),
   while the ledger still has an open, unclaimed item (one that may have waited on it);
-- a GitHub issue that closed since the last check and blocks an issue that is still open.
+- a GitHub issue that closed since the last check and blocks an issue that is still open;
+- a relay log (orchestrate's relay-watch.sh) that an open item names and that logged SEND_FAILED or
+  RELAY_END, or went quiet, since the last check (scan.scan_relays): a relay started on another host
+  cannot reach the dispatcher's card when that host's board does not see it, and its job waits.
 On either it types `todo dispatch（…）` into the dispatcher's card, the line the /loop sends, with
 what was done. Only into an idle card: a busy one is mid-round, so the events wait for the next
 check (the state is not advanced until the line went in). The card is --card, else the one
@@ -54,10 +57,11 @@ def blocks_open(top: str, n: int) -> list[int]:
     return [i["number"] for i in got if i.get("state") == "open"]
 
 
-def check(top: str, todo: str, last: dict, keep: dict) -> list[str]:
+def check(top: str, todo: str, last: dict, keep: dict, now: float) -> list[str]:
     """What became done in `top` since `last`, as lines for the wake message; fills `keep`."""
+    path = os.path.join(top, todo)
     try:
-        with open(os.path.join(top, todo), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             items = scan.ledger(f.read())
     except OSError:
         items = {}
@@ -72,6 +76,12 @@ def check(top: str, todo: str, last: dict, keep: dict) -> list[str]:
         for n in sorted(closed - set(last["closed"])):
             if blocked := blocks_open(top, n):
                 said.append(f"#{n} 关了，解锁 " + "、".join(f"#{b}" for b in blocked))
+    relays: list[str] = []
+    if items:
+        scan.scan_relays(path, last, relays, keep, now)
+    if relays and "relays" in last:
+        kinds = [x.split("（", 1)[0] for x in relays]
+        said.append("接力：" + "、".join(f"{k} {kinds.count(k)} 件" for k in dict.fromkeys(kinds)))
     return said
 
 
@@ -90,7 +100,7 @@ def tick(name: str, tops: list[str], todo: str, state: str, now: float) -> str:
     for top in tops:
         keep["repos"][top] = {}
         said += [f"[{os.path.basename(top)}] {x}" if len(tops) > 1 else x
-                 for x in check(top, todo, last.get("repos", {}).get(top, {}), keep["repos"][top])]
+                 for x in check(top, todo, last.get("repos", {}).get(top, {}), keep["repos"][top], now)]
     w = card(name)
     if w:
         keep["seen"] = now

@@ -118,6 +118,23 @@ class Wake(unittest.TestCase):
         self.blocking = {8: [{"number": 10, "state": "closed"}]}
         self.assertEqual(self.tick(), "quiet")
 
+    def test_a_relay_that_could_not_send_wakes_once(self):
+        log = os.path.join(self.repo, "run", "relay.h1.log")
+        os.makedirs(os.path.dirname(log))
+        with open(log, "w") as f:
+            f.write("2026-12-13T18:19:59-08:00 RELAY_START pgid=1 to=proj-dispatcher\n")
+        self.write(LEDGER.replace("：do it", f"：do it，接力日志 `{log}`"))
+        self.assertEqual(self.tick(), "quiet")
+        with open(log, "a") as f:
+            f.write("2026-12-13T20:10:08-08:00 watch rc=0, 1 lines to send\nSERVE_READY\n"
+                    "board-send: no card matches 'proj-dispatcher'\n2026-12-13T20:10:08-08:00 SEND_FAILED rc=0\n"
+                    "2026-12-13T20:11:08-08:00 RELAY_END done\n")
+        self.assertIn("sent", self.tick())
+        self.assertEqual(len(self.board.sent), 1)
+        self.assertIn("接力：接力没发出去 1 件、接力结束 1 件", self.board.sent[0])
+        self.assertEqual(self.tick(), "quiet")
+        self.assertEqual(len(self.board.sent), 1)
+
     def test_without_a_name_the_card_is_the_one_holding_this_session(self):
         with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="s1"), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
