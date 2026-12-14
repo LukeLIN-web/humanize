@@ -10,6 +10,7 @@
 # <card> is what claude-board's board-send.py takes (a session name, such as a repo's dispatcher).
 # Stop the session's Monitor on the same watch.sh first: the two would share --state.
 # Writes relay.pgid and relay.<host>.log next to watch.sh. Stop: kill -TERM -- -$(cat relay.pgid).
+# One relay per directory: a second one started there while the first runs logs RELAY_REFUSED and exits 2.
 # The log's RELAY_START line ends with the command that starts this relay again, and every run of
 # watch.sh logs a `watch rc=` line: todo-dispatch's scan.py reads the log a ledger item names.
 #
@@ -39,6 +40,16 @@ DSP=$(dirname "$SELF")/../../todo-dispatch/scripts
   echo "relay-watch: no board-send.py at '$BS': set CLAUDE_BOARD_DIR to the claude-board checkout" >&2; exit 2; }
 
 exec >>"$D/relay.$(hostname -s).log" 2>&1
+# one relay per directory: a second one would take over relay.pgid and the log of a relay still running
+old=$(cat "$D/relay.pgid" 2>/dev/null)
+if [ -n "$old" ] && mapfile -d '' -t a 2>/dev/null </proc/"$old"/cmdline && [ "${a[1]##*/}" = relay-watch.sh ]; then
+  w=${a[2]}; [ "${w:0:1}" = / ] || w=$(readlink /proc/"$old"/cwd)/$w
+  if [ "$(dirname "$(readlink -f "$w")")" = "$D" ]; then
+    echo "$(date -Is) RELAY_REFUSED: relay $old still watches from $D. One relay per directory: give the other its own" \
+      "directory with a one-line watch.sh (exec bash $(printf %q "$W") <its arguments> \"\$@\") and start it there."
+    exit 2
+  fi
+fi
 ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
 echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") to=$TO restart: cd $(printf %q "$D");" \
   "CLAUDE_BOARD_DIR=$(printf %q "$BOARD") setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
