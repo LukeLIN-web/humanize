@@ -91,7 +91,9 @@ def alive(pid):
 
 
 def files_of(pattern):
-    return sorted(glob.glob(pattern))
+    # relay-watch.sh writes relay.<host>.log into the launch directory: a `<dir>/*.log` glob would read the
+    # relay's own `watch rc=1` lines as failures and wake the dispatcher every expiry
+    return sorted(p for p in glob.glob(pattern) if not re.fullmatch(r"relay\.[^/]*\.log", os.path.basename(p)))
 
 
 def size_of(path):
