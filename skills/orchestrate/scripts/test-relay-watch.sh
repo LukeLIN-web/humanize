@@ -87,6 +87,17 @@ launch "$L" '0:DONE: ok'
 (cd "$L" && CLAUDE_BOARD_DIR="$T/badboard" timeout 20 bash "$RELAY" watch.sh dispatcher t)
 has "send refused: board-send's exit code logged" "$(cat "$L"/relay.*.log)" "SEND_FAILED rc=2"
 
+# ---------------------------------------------------------------- a second relay in the same directory is refused
+mkdir -p "$T/two"; printf 'sleep 30; echo DONE: late; exit 0\n' >"$T/two/watch.sh"
+(cd "$T/two" && setsid bash "$RELAY" watch.sh dispatcher first </dev/null >/dev/null 2>&1 &)
+for _ in $(seq 50); do [ -s "$T/two/relay.pgid" ] && break; sleep 0.2; done
+first=$(cat "$T/two/relay.pgid")
+(cd "$T/two" && timeout 20 bash "$RELAY" watch.sh dispatcher second other); rc=$?
+eq "second relay: exits 2" "$rc" "2"
+eq "second relay: relay.pgid still the first's" "$(cat "$T/two/relay.pgid")" "$first"
+has "second relay: the log says why and what to do" "$(cat "$T/two"/relay.*.log)" "RELAY_REFUSED: relay $first still watches"
+kill -TERM -- "-$first" 2>/dev/null
+
 # ---------------------------------------------------------------- board-send.py from the fleet config; none found
 launch "$L" '0:DONE: ok'
 printf 'board:\n  dir: %s\n' "$T/board" >"$T/fleet.yaml"
