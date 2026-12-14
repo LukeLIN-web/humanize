@@ -45,11 +45,8 @@ while :; do
   echo "$(date -Is) watch rc=$rc, $(grep -c . <<<"$msg") lines to send"
   if [ -n "$msg" ] && [ "$msg" != "$last" ]; then
     printf '%s\n' "$msg"
-    if printf '%s %s\n' "$TITLE" "$msg" | timeout 60 python3 "$BS" "$TO" -; then
-      echo "$(date -Is) SENT"
-    else
-      echo "$(date -Is) SEND_FAILED rc=$?"
-    fi
+    printf '%s %s\n' "$TITLE" "$msg" | timeout 60 python3 "$BS" "$TO" -; src=$?
+    if [ $src = 0 ]; then echo "$(date -Is) SENT"; else echo "$(date -Is) SEND_FAILED rc=$src"; fi
   fi
   last=$msg
   case $rc in
