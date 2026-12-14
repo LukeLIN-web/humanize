@@ -186,14 +186,14 @@ class DispatchNames(unittest.TestCase):
         (k1, rename), (k2, prompt) = BOARD.prompts
         self.assertEqual((k1, k2, prompt), ("h2:999", "h2:999", "do the item"))
         new = rename.removeprefix("/rename ")
-        self.assertRegex(new, r"^proj-w[0-9a-f]{2}$")
+        self.assertRegex(new, r"^proj-w[0-9a-f]{3}$")
         self.assertEqual(out["name"], new)
 
     def test_missing_name_is_given_one(self):
         BOARD.new_name = None
         rc, out = run()
         self.assertEqual(rc, 0)
-        self.assertRegex(out["name"], r"^proj-w[0-9a-f]{2}$")
+        self.assertRegex(out["name"], r"^proj-w[0-9a-f]{3}$")
         self.assertEqual(len(BOARD.prompts), 2)
 
     def test_a_nameless_card_on_the_board_does_not_stop_the_rename(self):
@@ -202,17 +202,25 @@ class DispatchNames(unittest.TestCase):
         rc, out = run()
         self.assertEqual(rc, 0)
         self.assertNotIn("warning", out)
-        self.assertRegex(out["name"], r"^proj-w[0-9a-f]{2}$")
+        self.assertRegex(out["name"], r"^proj-w[0-9a-f]{3}$")
 
-    def test_rename_picks_the_one_free_name(self):
-        for i in range(256):
-            if i != 0x5e:
-                BOARD.add(f"h1:{1000 + i}", f"proj-w{i:02x}")
+    def test_rename_picks_the_one_name_no_card_has_or_had(self):
+        os.makedirs(RUNS, exist_ok=True)
+        for i in range(4096):
+            if i == 0x5e:
+                continue
+            if i % 2:
+                BOARD.add(f"h1:{1000 + i}", f"proj-w{i:03x}")
+            else:                             # an earlier card of the checkout: its run record keeps the name
+                os.makedirs(os.path.join(RUNS, f"20261201T000000.{i:03d}Z-proj-w{i:03x}"), exist_ok=True)
         BOARD.new_name = "proj-00"
-        rc, out = run()
+        try:
+            rc, out = run()
+        finally:
+            shutil.rmtree(RUNS, True)
         self.assertEqual(rc, 0)
-        self.assertEqual(BOARD.prompts[0], ("h2:999", "/rename proj-w5e"))
-        self.assertEqual(out["name"], "proj-w5e")
+        self.assertEqual(BOARD.prompts[0], ("h2:999", "/rename proj-w05e"))
+        self.assertEqual(out["name"], "proj-w05e")
 
     def test_a_given_name_is_taken(self):
         BOARD.new_name = "proj-3b"
@@ -233,7 +241,7 @@ class DispatchNames(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out["name"], "proj-cc")
         self.assertIn("proj-cc", out["warning"])
-        self.assertRegex(out["warning"], r"/rename proj-w[0-9a-f]{2}")
+        self.assertRegex(out["warning"], r"/rename proj-w[0-9a-f]{3}")
         self.assertEqual(BOARD.prompts[-1], ("h2:999", "do the item"))
 
     def test_rename_refused_warns_and_still_sends_the_prompt(self):
