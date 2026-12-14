@@ -17,4 +17,4 @@ python3 <本 skill>/scripts/inventory.py installs <run>/inventory/skills.tsv > <
 
 每条写建议（关掉、并进哪个、补链到哪几台）和不动的代价，清点做完就照 SKILL.md 第 5 节「当场问」发给 user，不等收尾。
 
-user 定了关的：每台的 `~/.claude/settings.json` 先备份，用 python 合并，在 `skillOverrides` 里设 `"off"`；插件里的同名 skill 另设 `<插件名>:<skill 名>`。删掉那一项就恢复。
+user 定了关的：每台的 `~/.claude/settings.json` 先备份，用 python 合并，在 `skillOverrides` 里设 `"off"`，删掉那一项就恢复。插件里的 skill 不受 `skillOverrides` 管（官方 skills 文档：「Plugin skills are not affected by `skillOverrides`」），要从模型的清单里拿掉，只能在插件仓库里给它的 frontmatter 加 `disable-model-invocation: true`；这会改到每个装这个插件的人，先问 user。

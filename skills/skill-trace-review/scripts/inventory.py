@@ -15,8 +15,9 @@ installs: one row per skill a session can be offered: by a host's ~/.claude/skil
 fleet config, as in extract.py), the cwd repo's .claude/skills, or this repo's skills (the plugin).
 Columns: status (unused: no calls nor path reads and not turned off everywhere; off; used), calls and path reads in the skills.tsv window, description bytes (every session lists
 the description), SKILL.md bytes, hosts whose ~/.claude/skills links it, where skillOverrides turns
-it off (host names, `repo` for the cwd repo's .claude/settings*.json, `<host>:plugin` for a
-`<plugin>:<name>` key), whether the cwd repo links
+it off (host names, `repo` for the cwd repo's .claude/settings*.json, `<host>:plugin-ignored` for a
+`<plugin>:<name>` key, which does not hide a plugin skill: only its own `disable-model-invocation: true`
+does), whether the cwd repo links
 it, and its real path. Skills with no use that are not turned off everywhere come first.
 """
 import json
@@ -89,10 +90,17 @@ def settings(path):
 
 
 def turned_off(st, where, off):
-    """skillOverrides "off": `<name>` turns off the skill a home or repo links, `<plugin>:<name>` the plugin's."""
+    """skillOverrides "off" on `<name>` turns off the skill a home or repo links. A `<plugin>:<name>` key
+    is listed as `<where>:plugin-ignored`: plugin skills are not affected by skillOverrides."""
     for k, v in (st.get("skillOverrides") or {}).items():
         if v == "off":
-            off.setdefault(k.split(":")[-1], set()).add(where + (":plugin" if ":" in k else ""))
+            off.setdefault(k.split(":")[-1], set()).add(where + (":plugin-ignored" if ":" in k else ""))
+
+
+def model_hidden(skill_md):
+    """A plugin skill leaves the model's listing only through `disable-model-invocation: true`."""
+    m = re.match(r"---\n(.*?)\n---", open(skill_md, encoding="utf-8").read(), re.S)
+    return bool(m and re.search(r"^disable-model-invocation:\s*true\s*$", m.group(1), re.M))
 
 
 def installs(tsv):
@@ -148,7 +156,7 @@ def installs(tsv):
         o = off.get(name, set())
         all_hosts = {h for h, _ in hosts}
         everywhere = "repo" in o or ((s["hosts"] | (all_hosts if s["repo"] else set())) <= o
-                                     and (not s["plugin"] or {h + ":plugin" for h in plugin_hosts} <= o))
+                                     and (not s["plugin"] or not plugin_hosts or model_hidden(s["path"])))
         status = "off" if everywhere else "unused" if calls + reads == 0 else "used"
         rows.append(("unused off used".split().index(status), calls + reads, name, status, calls, reads,
                      description_bytes(s["path"]), os.path.getsize(s["path"]), ",".join(sorted(s["hosts"])) or "-",
