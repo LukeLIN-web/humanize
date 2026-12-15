@@ -67,6 +67,13 @@ given is kept under the card's key in CARD_NAMES of <cwd>: scan.py and the verbs
 card's name, run in that checkout, find the card by it (the idea2todo timed card is found as the
 previous one by its name).
 
+    python3 dispatch.py auto <cwd> <prompt-file> --claude-or-codex [--name <name>] [--skill <skill>]
+
+is for a task either CLI can do: the Claude and the Codex accounts are ranked together, by the order
+above, and the card opens as a Claude card or a Codex card on the account that wins, so it goes to
+the side with more quota left (user 2026-12-15「是比两边余量.」). The prompt must then read right on
+both. The readings name each account's CLI.
+
     python3 dispatch.py <host> <cwd> <prompt-file> --hmz <flow> [<role>=<cli>/<model>:<effort> ...] [budget.<what>=<value> ...]
 
 opens an hmz card instead and gives it the prompt as that flow's task (a flow of your own is
@@ -88,14 +95,14 @@ open a card, it prints the `python3 dispatch.py …` lines of this docstring and
     python3 dispatch.py close <key|name> [--wait <seconds>]
     python3 dispatch.py say <key|name> <text…>
     python3 dispatch.py model <key|name> <model>
-    python3 dispatch.py usage [--skill <skill>] [--codex]
+    python3 dispatch.py usage [--skill <skill>] [--codex | --claude-or-codex]
 
 `cards` prints one line per card (key, name, host, triage, model, cwd), only the lines holding
 <text> when given. `tl` prints the card's last timeline events in time order, one line each;
 `last` prints the last things the card itself wrote (assistant_text only), line breaks kept:
 what it asks the user and what it handed over. `model` switches the card's session to <model>
 (fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
-why. `usage` prints one line per Claude account (Codex with --codex) of the hosts cards open on,
+why. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
 the readings `auto` picks by (for a task running <skill> with --skill). `close` closes a
 card once it has handed over or stopped: a line it wrote holds HANDOFF or is a usage-limit notice
 (LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
@@ -385,10 +392,12 @@ def task_cost(text: str, skill: str | None = None) -> tuple[str, float] | None:
 
 
 def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = None,
-              cli: str = "claude") -> tuple[str | None, dict, list[str]]:
-    """The host `auto` opens a `cli` card on, among `hosts`, with its account's usage limits and one
-    line of readings per account (see the module docstring for the order); `cost` is the task's task_cost."""
+              clis: tuple[str, ...] = ("claude",)) -> tuple[str | None, str | None, dict, list[str]]:
+    """The host and CLI `auto` opens a card on, among `hosts` and the accounts of `clis`, with its
+    account's usage limits and one line of readings per account (see the module docstring for the
+    order); `cost` is the task's task_cost. Given both CLIs, their accounts are ranked together."""
     now, lines = time.time(), []
+    tag = (lambda cli: "Codex " if cli == "codex" else "Claude ") if len(clis) > 1 else (lambda cli: "")
     need = cost and 100 * cost[1] / WINDOW_TOKENS  # % of a Max PLAN_REF window
     if cost:
         lines.append(f"{cost[0]} 一次的 p90：{cost[1] / 1e6:.1f}M 等效输入 token，按 {PLAN_REF}x 算占 5 小时窗 {need:.0f}%"
@@ -398,40 +407,42 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     if far:
         lines.append(f"{'、'.join(far)}：home 不在共享盘上，auto 不挑（要开在那台就写明主机）")
 
-    def read(h: str) -> tuple[str, dict]:
+    def read(job: tuple[str, str]) -> tuple[tuple[str, str], dict]:
         try:
-            return h, usage(h, cli)
+            return job, usage(job[1], job[0])
         except OSError as e:
-            return h, {"error": str(e)}
+            return job, {"error": str(e)}
 
     with ThreadPoolExecutor(8) as pool:
-        reads = dict(pool.map(read, [h for h in hosts if h not in far]))
-    accounts: dict[str, dict] = {}
-    for h, r in reads.items():
+        reads = dict(pool.map(read, [(c, h) for c in clis for h in hosts if h not in far]))
+    accounts: dict[tuple[str, str], dict] = {}
+    for (cli, h), r in reads.items():
         if "limits" not in r:
-            lines.append(f"{h}：用量没读到（{r.get('error') or r}）")
+            lines.append(f"{tag(cli)}{h}：用量没读到（{r.get('error') or r}）")
             continue
         odd = next((x.get("label") for x in r["limits"]
                     if not str(x.get("label")).startswith("Current ")), None) if cli == "claude" else None
         if odd is not None:
-            lines.append(f"{h}：用量没读到（一行的行名读成 {odd!r}，/usage 面板变了样，board 的解析要跟着改）")
+            lines.append(f"{tag(cli)}{h}：用量没读到（一行的行名读成 {odd!r}，/usage 面板变了样，board 的解析要跟着改）")
             continue
         who = (r.get("account") or {}).get("email") or h
-        accounts.setdefault(who, {"who": who, "hosts": [], "limits": r["limits"]})["hosts"].append(h)
-    windows = [w for w in snap["windows"] if not w.get("hidden") and (w.get("platform") or "claude") == cli]
-    cards = Counter(str(w.get("host")) for w in windows)
-    fresh = Counter(str(w.get("host")) for w in windows if (w.get("started_at") or 0) / 1000 > now - RECENT)
+        accounts.setdefault((cli, who), {"cli": cli, "who": who, "hosts": [], "limits": r["limits"]})["hosts"].append(h)
+    windows = [w for w in snap["windows"] if not w.get("hidden")]
+    cards = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows)
+    fresh = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows
+                    if (w.get("started_at") or 0) / 1000 > now - RECENT)
     rows = []
     for a in accounts.values():
+        cli = a["cli"]
         week, lim = row(a["limits"], WEEK_ROW[cli]), a["limits"]
         scale = next(filter(None, map(plan_scale, a["hosts"])), None) if cli == "claude" else None
         used = (row(lim, SESSION_ROW[cli]) or {}).get("used", 0)
         reset = reset_at(week and week.get("resets"), now)
-        r = {"hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
+        r = {"cli": cli, "hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
              "fable": (row(lim, "Current week (Fable)") or {}).get("used", 0),
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
              "reset": reset, "pace": (100 - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
-             "cards": sum(cards[h] for h in a["hosts"]), "fresh": sum(fresh[h] for h in a["hosts"])}
+             "cards": sum(cards[cli, h] for h in a["hosts"]), "fresh": sum(fresh[cli, h] for h in a["hosts"])}
         r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
         barred = (FLEET.get("dispatch", {}).get("no_codex_accounts") or {}) if cli == "codex" else {}
@@ -449,17 +460,22 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
         first = min(map(tier, ok))
         pool = [r for r in ok if tier(r) == first]
         best = min(pool, key=lambda r: (-r["pace"], r["cards"]))
-    for r in sorted(rows, key=lambda r: r["hosts"]):
+    for r in sorted(rows, key=lambda r: (r["cli"], r["hosts"])):
         when = (datetime.datetime.fromtimestamp(r["reset"], datetime.timezone.utc).strftime("%m-%d %H:%M UTC 重置")
                 if r["reset"] != math.inf else "重置时刻没读出")
         week = "无周上限" if r["week"] is None else f"周 {r['week']}%（{when}，每小时可用 {r['pace']:.2f}%）"
-        lines.append(f"账号 {'+'.join(r['hosts'])}：{week}、" + (f"Fable {r['fable']}%、" if cli == "claude" else "")
-                     + f"{r['window']}；"
+        lines.append(f"{tag(r['cli'])}账号 {'+'.join(r['hosts'])}：{week}、"
+                     + (f"Fable {r['fable']}%、" if r["cli"] == "claude" else "") + f"{r['window']}；"
                      f"卡 {r['cards']} 张，{RECENT // 60} 分钟内新开 {r['fresh']} 张"
                      + (f"；跳过：{r['skip']}" if r["skip"] else "；选中" if r is best else ""))
     if not best:
-        return None, {}, lines
-    return min(best["hosts"], key=lambda h: cards[h]), best["limits"], lines
+        return None, None, {}, lines
+    return min(best["hosts"], key=lambda h: cards[best["cli"], h]), best["cli"], best["limits"], lines
+
+
+def clis_of(args: list[str]) -> tuple[str, ...]:
+    """The CLIs whose accounts a card may open on: Claude, Codex with --codex, either with --claude-or-codex."""
+    return ("claude", "codex") if "--claude-or-codex" in args else ("codex",) if "--codex" in args else ("claude",)
 
 
 def hmz_setup(host: str, cwd: str, flow: str, said: list[str]) -> str | None:
@@ -571,7 +587,7 @@ def show_usage(said: list[str]) -> int:
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
     cost = task_cost("", said[said.index("--skill") + 1]) if "--skill" in said else None
     print("\n".join(pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts], cost,
-                              "codex" if "--codex" in said else "claude")[2]))
+                              clis_of(said))[3]))
     return 0
 
 
@@ -656,9 +672,9 @@ def main() -> int:
         at = args.index("--autocompact", 3)
         claude_args = ["--autocompact", args[at + 1]]
         del args[at:at + 2]
-    cli = "codex" if "--codex" in args[3:] else "claude"
-    if cli == "codex":
-        args.remove("--codex")
+    clis = clis_of(args[3:])
+    args = args[:3] + [a for a in args[3:] if a not in ("--codex", "--claude-or-codex")]
+    cli = clis[0]
     host, cwd, prompt_file = args[:3]
     flow = args[4] if args[3:4] == ["--hmz"] else None
     want = args[4] if args[3:4] == ["--name"] else None
@@ -670,12 +686,15 @@ def main() -> int:
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
     if host == "auto":
-        host, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts],
-                                   task_cost(text, skill), cli)
+        host, cli, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts],
+                                        task_cost(text, skill), clis)
         print("\n".join(f"auto: {x}" for x in lines), file=sys.stderr)
         if not host:
             print("auto: no account to open a card on", file=sys.stderr)
             return 1
+    elif len(clis) > 1:
+        print("--claude-or-codex picks the account, and with it the host: give `auto`", file=sys.stderr)
+        return 1
     if host not in hosts:
         print(f"no host {host!r} on the board at {URL} (online: {sorted(hosts)})", file=sys.stderr)
         return 1

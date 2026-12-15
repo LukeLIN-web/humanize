@@ -53,6 +53,7 @@ class FakeBoard:
         self.create_args: list = []
         self.peers = [{"host": "h2", "online": True}]
         self.usage: dict[str, dict] = {}  # a host's whole /api/usage reading, when the test sets one
+        self.codex_usage: dict[str, dict] = {}  # the same, of the host's Codex account
         self.timelines: dict[str, list[list[dict]]] = {}  # per card, what each read returns; the last one stays
         self.closed: list[str] = []
         board = self
@@ -91,8 +92,9 @@ class FakeBoard:
                                           "platform": body["platform"],
                                           **board.session}
                     return self._reply({"ok": True, "pane_id": "%9"})
-                if self.path == "/api/usage" and body["host"] in board.usage:
-                    return self._reply({"ok": True, **board.usage[body["host"]]})
+                read = board.codex_usage if body.get("cli") == "codex" else board.usage
+                if self.path == "/api/usage" and body["host"] in read:
+                    return self._reply({"ok": True, **read[body["host"]]})
                 if self.path == "/api/usage":
                     return self._reply({"ok": True, "limits": [
                         {"label": "Current week (all models)", "used": 40, "resets": "Nov 14"},
@@ -531,6 +533,7 @@ class DispatchAuto(unittest.TestCase):
         BOARD.peers = [{"host": h, "online": True} for h in ("a", "b", "c")]
         self.addCleanup(setattr, BOARD, "peers", [{"host": "h2", "online": True}])
         self.addCleanup(BOARD.usage.clear)
+        self.addCleanup(BOARD.codex_usage.clear)
 
     def auto(self, fleet: dict | None = None, prompt: str = PROMPT, *more: str) -> tuple[int, dict, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -675,6 +678,36 @@ class DispatchAuto(unittest.TestCase):
         self.assertEqual(out["host"], "b")
         self.assertIn("一整窗装不下，只开在 5 小时窗还空着的账号", err)
         self.assertIn("跳过：5 小时窗 1%，剩 99% 装不下 heavy 一次的 p90（120%）", err)
+
+    def test_either_cli_opens_on_the_side_with_more_quota_left(self):
+        def codex(week: int) -> dict:
+            return {"limits": [{"label": "5h limit", "used": 0, "resets": "6pm (UTC)"},
+                               {"label": "Weekly limit", "used": week, "resets": resets_in(48)}]}
+        BOARD.new_name = None
+        BOARD.session = {"session_id": "t-2", "transcript_path": "/h/.codex/sessions/rollout-t-2.jsonl"}
+        self.addCleanup(setattr, BOARD, "session", {})
+        BOARD.usage.update(a=reading(90), b=reading(100), c=reading(100))
+        BOARD.codex_usage.update(a=codex(20), b=codex(30), c=codex(100))
+        rc, out, err = self.auto(None, PROMPT, "--claude-or-codex")
+        self.assertEqual((rc, out["host"], out["name"], BOARD.platforms[-1]), (0, "a", "codex:t-2", "codex"))
+        self.assertRegex(err, r"Codex 账号 a：周 20%[^\n]*；选中")
+        self.assertRegex(err, r"Claude 账号 a：周 90%[^\n]*卡 0 张")
+        BOARD.windows.clear()
+        BOARD.usage.update(a=reading(10))
+        rc, out, err = self.auto(None, PROMPT, "--claude-or-codex")
+        self.assertEqual((rc, out["host"], out["model"], BOARD.platforms[-1]), (0, "a", "opus", "claude"))
+        self.assertRegex(err, r"Claude 账号 a：周 10%[^\n]*；选中")
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dispatch.py", "usage", "--claude-or-codex"]), contextlib.redirect_stdout(out), \
+                mock.patch.object(dispatch, "FLEET", {"dispatch": {"card_hosts": ["a", "b", "c"]}}):
+            dispatch.main()
+        self.assertIn("Codex 账号 b：周 30%", out.getvalue())
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["dispatch.py", "a", PROJ, PROMPT, "--claude-or-codex"]), \
+                contextlib.redirect_stderr(err), \
+                mock.patch.object(dispatch, "FLEET", {"dispatch": {"card_hosts": ["a", "b", "c"]}}):
+            self.assertEqual(dispatch.main(), 1)
+        self.assertIn("give `auto`", err.getvalue())
 
     def test_reset_times_read(self):
         now = datetime.datetime(2026, 11, 27, 15, 0, tzinfo=datetime.timezone.utc).timestamp()
