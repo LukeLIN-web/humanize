@@ -57,12 +57,15 @@ default model, `model` null and a `warning`.
 The card's run record (runs.py) is opened once the prompt is in, and the JSON prints its
 directory as `run`; a record that could not be written is a `warning`, never a failed dispatch.
 
-    python3 dispatch.py <host> <cwd> <prompt-file> --codex [--skill <skill>]
+    python3 dispatch.py <host> <cwd> <prompt-file> --codex [--name <name>] [--skill <skill>]
 
 opens a Codex card instead (the board starts it on its own Codex model and effort). `auto` then
 picks by the hosts' Codex accounts, read the same way (their weekly row, and a 5-hour one when the
 account shows it), skipping the accounts `dispatch.no_codex_accounts` of the fleet config names. Codex has no /rename: the card is not renamed or switched, gets no run record, and its name is
-printed as `codex:<thread id>`, the id the card claims todo items and signs handovers with.
+printed as `codex:<thread id>`, the id the card claims todo items and signs handovers with. A --name
+given is kept under the card's key in CARD_NAMES of <cwd>: scan.py and the verbs below that take a
+card's name, run in that checkout, find the card by it (the idea2todo timed card is found as the
+previous one by its name).
 
     python3 dispatch.py <host> <cwd> <prompt-file> --hmz <flow> [<role>=<cli>/<model>:<effort> ...] [budget.<what>=<value> ...]
 
@@ -216,6 +219,53 @@ def call(method: str, path: str, body: dict | None = None):
 
 def cards() -> dict:
     return {w["key"]: w for w in call("GET", "/api/windows")["windows"]}
+
+
+# The names --name gave to cards that cannot take a session name (Codex has no /rename), by card key, in
+# the checkout the card was opened in.
+CARD_NAMES = os.path.join(".humanize", "dispatch-scan", "card-names.json")
+
+
+def card_names(top: str) -> dict:
+    try:
+        with open(os.path.join(top, CARD_NAMES), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_name(top: str, key: str, name: str, live) -> None:
+    """Record `name` for card `key` in checkout `top`, dropping the cards no longer on the board (`live`)."""
+    names = {k: v for k, v in card_names(top).items() if k in live}
+    names[key] = name
+    path = os.path.join(top, CARD_NAMES)
+    ignored_dir(os.path.dirname(path))
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(names, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".new", path)
+
+
+def ignored_dir(d: str) -> None:
+    """Make `d`, a directory that git-ignores itself (scan.py's state, CARD_NAMES)."""
+    os.makedirs(d, exist_ok=True)
+    if not os.path.exists(os.path.join(d, ".gitignore")):
+        with open(os.path.join(d, ".gitignore"), "w") as f:
+            f.write("*\n")
+
+
+def named(ws: list[dict], top: str) -> list[dict]:
+    """The board's cards `ws`, a nameless one given the name CARD_NAMES of checkout `top` keeps for it."""
+    names = card_names(top)
+    for w in ws:
+        if not w.get("name") and w["key"] in names:
+            w["name"] = names[w["key"]]
+    return ws
+
+
+def windows() -> list[dict]:
+    """The board's cards as named in the checkout this runs in (`named`)."""
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
+    return named(call("GET", "/api/windows")["windows"], top or os.getcwd())
 
 
 @functools.cache
@@ -459,7 +509,7 @@ def person_typed(e: dict) -> bool:
 
 def find_card(said: str) -> dict:
     """The card a key or a session name names; exits when none or several do."""
-    ws = call("GET", "/api/windows")["windows"]
+    ws = windows()
     hit = [w for w in ws if w["key"] == said] or [w for w in ws if w.get("name") == said]
     if len(hit) != 1:
         sys.exit(f"{len(hit) or 'no'} card(s) with key or name {said!r} on the board")
@@ -476,7 +526,7 @@ def one_line(text: str, n: int) -> str:
 
 
 def list_cards(said: list[str]) -> int:
-    for w in sorted(call("GET", "/api/windows")["windows"], key=lambda w: (str(w.get("host")), w.get("name") or "")):
+    for w in sorted(windows(), key=lambda w: (str(w.get("host")), w.get("name") or "")):
         line = "\t".join(str(x or "-") for x in (w["key"], w.get("name"), w.get("host"), w.get("triage") or w.get("status"),
                                                    w.get("model_label") or w.get("model"), w.get("cwd")))
         if not w.get("hidden") and (not said or said[0] in line):
@@ -692,7 +742,8 @@ def main() -> int:
         card: dict = {}
         for _ in range(15):  # the thread id (the card's name for claims) comes once the prompt is taken
             time.sleep(2)
-            card = cards().get(key, {})
+            now = cards()
+            card = now.get(key, {})
             if card.get("transcript_path"):
                 break
         sid = card.get("session_id") or ""
@@ -700,6 +751,12 @@ def main() -> int:
                "model": card.get("model") or None, "prompt": r}
         if not out["name"]:
             out["warning"] = "no thread id on the board within 30 s: read the card's name off `cards` later"
+        if want:
+            try:
+                keep_name(cwd, key, want, now)
+            except OSError as e:
+                why = f"--name {want!r} not kept ({e}): the card is found only by its key"
+                out["warning"] = "; ".join(filter(None, [out.get("warning"), why]))
         print(json.dumps(out, ensure_ascii=False))
         return 0 if r.get("ok") else 3
     try:
