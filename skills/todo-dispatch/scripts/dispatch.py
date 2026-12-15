@@ -1,7 +1,7 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
 read one's timeline, close one that has handed over or stopped on a usage limit.
 
-    python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>] [--skill <skill>]
+    python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>] [--skill <skill>] [--autocompact <tokens>]
 
 <host> is the board's label for the machine (the `host` field of /api/windows, e.g. "box1");
 the board's own label spawns locally, a peer label spawns on that peer. Prints the new
@@ -44,6 +44,11 @@ ledger and handoffs go on naming that card, so a reused name draws messages mean
 `<project dir>-w<3 hex>`, or the --name given (a repo's dispatcher is opened as
 `<project dir>-dispatcher`; a name another card has is not taken). If the board never shows the new
 name, the prompt still goes in and the printed JSON carries a `warning`.
+
+`--autocompact <tokens>` starts the card's claude with that auto-compact window (at least 100000), for
+that card only: a repo's dispatcher card runs /loop for days, and at the window every card shares its
+context sits near 270K on every turn (user 2026-12-14). A board older than claude-board 08bde47 drops it
+without a word.
 
 Each new card then switches, for that session only, to Opus (user 2026-12-10「之后还是优先开 Opus 吧。fable
 开销太大了。」), and the JSON prints the `model` it switched to; a failed switch leaves the card on its
@@ -596,6 +601,11 @@ def main() -> int:
         at = args.index("--skill", 3)
         skill = args[at + 1]
         del args[at:at + 2]
+    claude_args: list[str] = []
+    if "--autocompact" in args[3:]:
+        at = args.index("--autocompact", 3)
+        claude_args = ["--autocompact", args[at + 1]]
+        del args[at:at + 2]
     cli = "codex" if "--codex" in args[3:] else "claude"
     if cli == "codex":
         args.remove("--codex")
@@ -628,7 +638,10 @@ def main() -> int:
         return 1
     before = {w["key"] for w in snap["windows"]}
     since = time.time() * 1000 - 5000
-    r = call("POST", "/api/windows/create", {"cwd": cwd, "platform": "hmz" if flow else cli, "host": host})
+    body = {"cwd": cwd, "platform": "hmz" if flow else cli, "host": host}
+    if claude_args:
+        body["args"] = claude_args
+    r = call("POST", "/api/windows/create", body)
     if not r.get("ok"):
         print(f"create failed: {r}", file=sys.stderr)
         return 1

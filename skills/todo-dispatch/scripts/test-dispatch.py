@@ -50,6 +50,7 @@ class FakeBoard:
         self.keys: list[tuple[str, list[str]]] = []
         self.session: dict = {}  # what the board knows of a new card's session
         self.platforms: list[str] = []
+        self.create_args: list = []
         self.peers = [{"host": "h2", "online": True}]
         self.usage: dict[str, dict] = {}  # a host's whole /api/usage reading, when the test sets one
         self.timelines: dict[str, list[list[dict]]] = {}  # per card, what each read returns; the last one stays
@@ -83,6 +84,7 @@ class FakeBoard:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/api/windows/create":
                     board.platforms.append(body["platform"])
+                    board.create_args.append(body.get("args"))
                     key = f"{body['host']}:999"
                     board.windows[key] = {"key": key, "host": body["host"], "cwd": body["cwd"],
                                           "started_at": time.time() * 1000, "name": board.new_name,
@@ -226,6 +228,11 @@ class DispatchNames(unittest.TestCase):
         BOARD.new_name = "proj-3b"
         rc, out = run("--name", "proj-dispatcher")
         self.assertEqual((rc, out["name"], BOARD.prompts[0][1]), (0, "proj-dispatcher", "/rename proj-dispatcher"))
+
+    def test_autocompact_goes_on_the_new_cards_command_line(self):
+        BOARD.new_name = "proj-3b"
+        rc, out = run("--autocompact", "180000", "--name", "proj-dispatcher")
+        self.assertEqual((rc, out["name"], BOARD.create_args[-1]), (0, "proj-dispatcher", ["--autocompact", "180000"]))
 
     def test_a_given_name_another_card_has_is_not_taken(self):
         BOARD.new_name = "proj-3b"
