@@ -45,6 +45,10 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
 
 - Read the pane (a prompt or a TUI; rrun already returns shell output): `$T capture-pane -p -t "$S" | grep -v '^$' | tail -20`.
 - Completion: an rrun that times out (exit 124) leaves its command running in the pane, and a further rrun queues behind it; rrun with the command `true` and a longer timeout waits for it. Start long jobs detached (`setsid … > log 2>&1 &`) and judge their completion by artifacts (files appearing, byte counts growing), not by pane text.
+- **Waiting for a long job**: don't check on it with one tool call per look (`sleep`, `tail`, `nvidia-smi`): every look re-reads the whole conversation. Start one waiter with `run_in_background` that exits only when the job has finished or stopped making progress, and prints a few lines; the harness wakes you when it exits. If the job's files are on a disk this machine also sees, the waiter is a local loop over them; otherwise run it through rrun in a second session (`$S-wait`), so it does not block the pane you work in:
+  ```bash
+  until [ -e <done-file> ] || [ $(( $(date +%s) - $(stat -c %Y <log>) )) -gt 1800 ]; do sleep 60; done; tail -5 <log>
+  ```
 
 ## Teardown and discipline
 
