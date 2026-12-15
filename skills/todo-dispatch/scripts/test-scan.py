@@ -36,6 +36,7 @@ except ImportError:
 sys.path.insert(0, HERE)
 import scan  # noqa: E402
 
+JOB = {"pid": 1, "cmd": "python3 job.py"}  # a process on a card, as the board reports one
 LEDGER = """# todo
 
 - [ ] **open item A**：do A
@@ -299,14 +300,14 @@ class Scan(unittest.TestCase):
         self.assertNotIn("Opus b", out)
 
     def test_gpu_rows_and_plan_times(self):
-        host = {"host": "h", "stale": False, "cards": [{"index": 0, "procs": []}, {"index": 1, "procs": [{}]}],
+        host = {"host": "h", "stale": False, "cards": [{"index": 0, "procs": []}, {"index": 1, "procs": [JOB]}],
                 "claims": [], "waiting": []}
         self.board.gpus = [host]
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-dispatcher"}]
         self.lead()
         self.assertQuiet(self.lead())
         self.scan()
-        host["cards"][0]["procs"] = [{}]
+        host["cards"][0]["procs"] = [JOB]
         host["waiting"] = [{"card": "", "cwd": "/w/job", "cmd": "gpu_wait --need-gb 40 --num-gpus 2 -- x"}]
         self.assertNotIn("GPU", self.scan())  # GPUs are the lead's
         out = self.lead()
@@ -321,6 +322,19 @@ class Scan(unittest.TestCase):
             out = self.lead()
         self.assertIn(f"GPU 排程到点（{soon:%H:%M}）：约 {soon:%H:%M} 放 0-3 给 job", out)
         self.assertNotIn("已提醒", out)
+
+    def test_a_card_with_only_the_mps_daemon_is_free_elsewhere(self):
+        mps = {"pid": 2, "cmd": "nvidia-cuda-mps-control -d"}
+        wait = {"card": "", "cwd": "/w/job", "cmd": "gpu_wait --num-gpus 4 -- x",
+                "started_at": time.time() - scan.ELSEWHERE - 60}
+        self.board.gpus = [{"host": "h", "stale": False, "cards": [{"index": 0, "procs": [JOB]}], "claims": [],
+                            "waiting": [wait]},
+                           {"host": "m", "stale": False, "claims": [{"card": "", "cwd": "/w/x", "cuda": [2]}],
+                            "waiting": [], "cards": [{"index": i, "total_mb": 275000, "procs": procs} for i, procs in
+                                                     enumerate([[mps], [mps, JOB], [mps]])]}]
+        out = self.lead()
+        self.assertIn("GPU 别处有空卡：job --num-gpus 4 在 h 排了", out)
+        self.assertIn("空着的有 m smi 0（268G）", out)  # the daemon is no job; card 1 runs one, card 2 is claimed
 
     def test_a_holders_claims_are_one_span_and_a_change_is_one_bit(self):
         host = {"host": "h", "stale": False, "cards": [], "waiting": [],
@@ -367,7 +381,7 @@ class Scan(unittest.TestCase):
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "working"},
                               {"key": "h:2", "host": "h", "cwd": "/elsewhere", "name": "other-x"}]
         wait = {"card": "h:1", "cwd": "/w/job", "cmd": "gpu_wait --num-gpus 2 -- x", "started_at": now - 3600}
-        self.board.gpus = [{"host": "h", "stale": False, "cards": [{"index": 0, "procs": [{}]}], "claims": [],
+        self.board.gpus = [{"host": "h", "stale": False, "cards": [{"index": 0, "procs": [JOB]}], "claims": [],
                             "waiting": [wait, dict(wait, card="h:2")]},
                            {"host": "g", "stale": False, "cards": [], "claims": [],
                             "waiting": [dict(wait, started_at=now - scan.STILL - 60)]}]
@@ -417,7 +431,7 @@ class Scan(unittest.TestCase):
         events = timeline(t0, STUCK) + [at(t0 + 5, "tool_use", "", command=f"cd {self.repo} && ssh g 'cd {run}/ && "
                                                                        f"setsid ./go.sh > /tmp/go.log'"),
                                          at(t0 + 7, "tool_use", "", command="ssh g 'ls /w/runs/other/job-b'")]
-        proc = {"card": "h:1", "cwd": "/w/runs/proj/elsewhere", "started_at": t0 + 60}
+        proc = dict(JOB, card="h:1", cwd="/w/runs/proj/elsewhere", started_at=t0 + 60)
         host = {"host": "g", "stale": False, "cards": [{"index": 0, "procs": [proc]}], "claims": [], "waiting": []}
         self.board.gpus = [host]
         idle = [0, 150, 330]  # the rounds that list a card with nothing of its own
