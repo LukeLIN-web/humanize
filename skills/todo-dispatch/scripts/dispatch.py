@@ -15,7 +15,11 @@ new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
 until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
 fewer cards. Fable use does not rank. An account with no
-weekly row (no weekly cap) comes after the capped ones. A reading with a limit whose heading is not
+weekly row (no weekly cap) comes after the capped ones, and so does an Enterprise seat (the
+reading's account login says so): its weekly bar stays at 0% however much the seat is used
+(2026-12-15: 0% on day 7 of 7, with the 5-hour window at 35%), so taken as a cap it read as a whole
+week unused and about to be lost, and every card went to it (user 2026-12-15「Claude 是错的, 实际上是
+Claude Enterprise account」). A reading with a limit whose heading is not
 a "Current …" one is taken as not read: a redrawn /usage panel once put a pace mark in each bar,
 the board read the mark as every heading, and an account at its weekly cap read as one with none
 and got a card that stopped at once. The
@@ -426,7 +430,9 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
             lines.append(f"{tag(cli)}{h}：用量没读到（一行的行名读成 {odd!r}，/usage 面板变了样，board 的解析要跟着改）")
             continue
         who = (r.get("account") or {}).get("email") or h
-        accounts.setdefault((cli, who), {"cli": cli, "who": who, "hosts": [], "limits": r["limits"]})["hosts"].append(h)
+        seat = cli == "claude" and "Enterprise" in str((r.get("account") or {}).get("login"))
+        accounts.setdefault((cli, who), {"cli": cli, "who": who, "seat": seat, "hosts": [],
+                                         "limits": r["limits"]})["hosts"].append(h)
     windows = [w for w in snap["windows"] if not w.get("hidden")]
     cards = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows)
     fresh = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows
@@ -434,11 +440,11 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     rows = []
     for a in accounts.values():
         cli = a["cli"]
-        week, lim = row(a["limits"], WEEK_ROW[cli]), a["limits"]
+        week, lim = None if a["seat"] else row(a["limits"], WEEK_ROW[cli]), a["limits"]
         scale = next(filter(None, map(plan_scale, a["hosts"])), None) if cli == "claude" else None
         used = (row(lim, SESSION_ROW[cli]) or {}).get("used", 0)
         reset = reset_at(week and week.get("resets"), now)
-        r = {"cli": cli, "hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
+        r = {"cli": cli, "seat": a["seat"], "hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
              "fable": (row(lim, "Current week (Fable)") or {}).get("used", 0),
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
              "reset": reset, "pace": (100 - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
@@ -463,7 +469,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     for r in sorted(rows, key=lambda r: (r["cli"], r["hosts"])):
         when = (datetime.datetime.fromtimestamp(r["reset"], datetime.timezone.utc).strftime("%m-%d %H:%M UTC 重置")
                 if r["reset"] != math.inf else "重置时刻没读出")
-        week = "无周上限" if r["week"] is None else f"周 {r['week']}%（{when}，每小时可用 {r['pace']:.2f}%）"
+        week = "无周上限" + ("（Enterprise 席位，周那行不计）" if r["seat"] else "") if r["week"] is None else f"周 {r['week']}%（{when}，每小时可用 {r['pace']:.2f}%）"
         lines.append(f"{tag(r['cli'])}账号 {'+'.join(r['hosts'])}：{week}、"
                      + (f"Fable {r['fable']}%、" if r["cli"] == "claude" else "") + f"{r['window']}；"
                      f"卡 {r['cards']} 张，{RECENT // 60} 分钟内新开 {r['fresh']} 张"
