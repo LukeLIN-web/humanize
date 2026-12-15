@@ -101,7 +101,7 @@ goal 的主体是几小时的训练 / 评测 / 采集时，按这个形状跑（
 1. **搭**：runner、分析脚本、结果页骨架并行派（文件不相交）。子 agent 不发 GPU 作业、不连远端机器。
 2. **发射前审**（见门禁），然后真入口冒烟，每个分支至少一局；再照目标仓库 `CLAUDE.md` 起长任务前「先量一局、先提速」那条量一局、提速，才放量。
    把整场队列挂上去、拿它的头几分钟当「量一局」不算：能续跑、怕空卡被占都不是先发射后审的理由，要占卡就先 `gpu_wait --hold` 领住，审完、量完再放队列。领住期间照审阅意见改发射件时，已经在跑的启动脚本（领卡、起服务的那几个）不原地改，哪怕只改注释：写新文件、在跑它的那台机器上 `mv` 覆盖：原地改会让跑着的 bash 按旧偏移读到错位的行；共享盘是 NFS 时在别的机器上 `mv`，跑着的 bash 再读脚本得 `Stale file handle`。
-3. **发射归你**：`setsid nohup` 挂在盒子上、验 `ppid=1`（见 `background-tasks-freeze-with-session`）；远端 shell 里写成 `cd X; setsid nohup … &`，写 `cd X && setsid nohup … &` 时父进程是后台子 shell、不是 init；每次发射一份代码快照、一个新输出目录；记下进程组号，停作业用它，
+3. **发射归你**：`setsid nohup` 挂在盒子上、验 `ppid=1`（见 `background-tasks-freeze-with-session`）；远端 shell 和本机的 Bash 工具里都写成 `cd X; setsid nohup … &`（`&` 前那条命令单独一句），写 `cd X && … && setsid nohup … &` 时整串进了后台子 shell，父进程是它、不是 init；每次发射一份代码快照、一个新输出目录；记下进程组号，停作业用它，
    不按命令行匹配进程。
 4. **盯**：一个 Monitor 跑本 skill 目录的 `scripts/watch-job.py`（`watch-job.py --log '<日志 glob>' … --match '<要你动手的行>'
    --ignore '<健康也打的行>' --alive '<产物 glob>' --pid <作业进程号> --done '<判完成的 shell 命令>' --state <文件>`，另有 `--every <秒>`（默认 60）、`--stall <秒>`（默认 1800）、`--for <秒>`（默认 1740，到点 EXPIRED 再挂）、`--check`（在已有日志上空跑一遍就退出）；退出码 DONE 0、EXPIRED 1、EXITED 和 NO_PID 2；照这一行就能挂，不用读脚本开头；
