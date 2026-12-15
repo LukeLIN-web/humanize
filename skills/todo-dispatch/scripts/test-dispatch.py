@@ -709,6 +709,17 @@ class DispatchAuto(unittest.TestCase):
             self.assertEqual(dispatch.main(), 1)
         self.assertIn("give `auto`", err.getvalue())
 
+    def test_an_enterprise_seat_ranks_as_having_no_weekly_cap(self):
+        seat = reading(0, session=35, resets=resets_in(10))
+        seat["account"] = {"login": "Claude Enterprise account", "email": "s"}
+        BOARD.usage.update(a=seat, b=reading(60, fable=60), c=reading(100))
+        rc, out, err = self.auto()
+        self.assertEqual(out["host"], "b")  # read as a cap, a's untouched week lost in 10 h would win
+        self.assertRegex(err, r"账号 a：无周上限（Enterprise 席位，周那行不计）")
+        BOARD.windows.clear()
+        BOARD.usage.update(b=reading(96))
+        self.assertEqual(self.auto()[1]["host"], "a")  # still opens when no capped account can
+
     def test_reset_times_read(self):
         now = datetime.datetime(2026, 11, 27, 15, 0, tzinfo=datetime.timezone.utc).timestamp()
         self.assertEqual(dispatch.reset_at("Dec 2, 9pm (UTC)", now),
