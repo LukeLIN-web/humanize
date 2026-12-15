@@ -69,6 +69,8 @@ from concurrent.futures import ThreadPoolExecutor
 import dispatch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "gpu-priority", "scripts"))
+import board_gpus  # noqa: E402  its free_cards is what a free card is (no job, no claim; MPS daemons are no job)
 SKILLS = {"todo-dispatch": os.path.join(HERE, "..", "SKILL.md"),
           "gpu-priority": os.path.join(HERE, "..", "..", "gpu-priority", "SKILL.md")}
 ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
@@ -610,7 +612,7 @@ def gpu_state(snap: dict) -> dict:
 
     return {h["host"]: {
         "stale": bool(h["stale"]),
-        "free": sorted(c["index"] for c in h["cards"] if not c["procs"]),
+        "free": board_gpus.free_cards(h),
         "claims": claims(h),
         "waits": sorted(" ".join([who(w), *NEED.findall(w["cmd"])]) for w in h["waiting"])}
         for h in snap.get("gpus", [])}
@@ -677,7 +679,7 @@ def scan_gpus(snap: dict, plan: str, last: dict, out: list[str], keep: dict, now
         bits += [f"排队 +{x}" for x in g["waits"] if x not in p["waits"]] + [f"排队 -{x}" for x in p["waits"] if x not in g["waits"]]
         out.append(f"GPU {host}：" + "；".join(bits))
     names = {w["key"]: w.get("name") for w in snap["windows"]}
-    free = {h["host"]: [c for c in h["cards"] if not c["procs"]] for h in snap.get("gpus", []) if not h["stale"]}
+    free = {h["host"]: [c for c in h["cards"] if c["index"] in board_gpus.free_cards(h)] for h in snap.get("gpus", []) if not h["stale"]}
     keep["elsewhere"] = []
     for h in snap.get("gpus", []):
         for x in h["waiting"]:
