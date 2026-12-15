@@ -476,6 +476,24 @@ class DispatchRun(unittest.TestCase):
             self.assertEqual(dispatch.main(), 1)
         self.assertEqual(BOARD.platforms, [])
 
+    def test_a_codex_card_answers_to_the_name_it_was_opened_with_in_its_checkout(self):
+        BOARD.new_name = None  # Codex has no session name, and no /rename
+        BOARD.session = {"session_id": "t-1", "transcript_path": "/h/.codex/sessions/rollout-t-1.jsonl"}
+        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
+        rc, out = run("--codex", "--name", "proj-idea2todo-1215-0410")
+        self.assertEqual((rc, out["name"], BOARD.platforms[-1], BOARD.prompts), (0, "codex:t-1", "codex",
+                                                                               [("h2:999", "do the item")]))
+        self.assertEqual(dispatch.card_names(PROJ), {"h2:999": "proj-idea2todo-1215-0410"})
+        here = os.getcwd()
+        os.chdir(PROJ)
+        try:
+            self.assertEqual(dispatch.find_card("proj-idea2todo-1215-0410")["key"], "h2:999")
+        finally:
+            os.chdir(here)
+        BOARD.windows.pop("h2:999")
+        dispatch.keep_name(PROJ, "h2:1000", "proj-idea2todo-1215-0610", BOARD.windows)
+        self.assertEqual(dispatch.card_names(PROJ), {"h2:1000": "proj-idea2todo-1215-0610"})  # gone cards dropped
+
     def test_record_that_cannot_be_written_warns_and_still_sends_the_prompt(self):
         with mock.patch.object(dispatch.runs, "open_run", side_effect=OSError("disk full")):
             rc, out = run()

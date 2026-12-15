@@ -35,7 +35,7 @@ git, gh and the board are only read. What it compares with the last round:
 - (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
   lead's own included, at 95%: once it hits the limit it cannot switch);
 - (a dispatcher) every IDEA2TODO, a card to open that runs /idea2todo, once the previous one
-  (`<repo dir>-idea2todo-…`) stopped working;
+  (`<repo dir>-idea2todo-…`; a Codex card by the --name dispatch.py kept for it) stopped working;
 - (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule). Whose a
   GPU process, claim or gpu_wait is: the card of the session that started it, else, for one started
   over ssh (it carries no session), every card whose tool calls name its working directory;
@@ -759,6 +759,8 @@ def main() -> int:
         snap = dispatch.call("GET", "/api/windows")
     except OSError as e:
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
+    for t in tops:
+        dispatch.named(snap["windows"], t)
     if a.lead:
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
@@ -792,11 +794,10 @@ def main() -> int:
             print(f"等 user 的旧问题 {keep['old_asks']} 件（今天第一轮列过、还没答）：这一轮的汇报里一个字不写")
     else:
         print(f"无变化：{tail}。这一轮到此收尾。")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    ignore = os.path.join(os.path.dirname(path), ".gitignore")
-    if not a.state and not os.path.exists(ignore):
-        with open(ignore, "w") as f:
-            f.write("*\n")
+    if a.state:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    else:
+        dispatch.ignored_dir(os.path.dirname(path))
     with open(path + ".new", "w", encoding="utf-8") as f:
         json.dump(keep, f, ensure_ascii=False, indent=1)
     os.replace(path + ".new", path)
