@@ -68,7 +68,9 @@ directory as `run`; a record that could not be written is a `warning`, never a f
 
 opens a Codex card instead (the board starts it on its own Codex model and effort). `auto` then
 picks by the hosts' Codex accounts, read the same way (their weekly row, and a 5-hour one when the
-account shows it), skipping the accounts `dispatch.no_codex_accounts` of the fleet config names. Codex has no /rename: the card is not renamed or switched, gets no run record, and its name is
+account shows it), skipping the accounts `dispatch.no_codex_accounts` of the fleet config names. An account
+`dispatch.week_caps` of the fleet config gives a cap (`<account>: <%>`, either CLI) is skipped at that
+weekly use instead of WEEK_FULL, and its quota left per hour counts only up to the cap. Codex has no /rename: the card is not renamed or switched, gets no run record, and its name is
 printed as `codex:<thread id>`, the id the card claims todo items and signs handovers with. A --name
 given is kept under the card's key in CARD_NAMES of <cwd>: scan.py and the verbs below that take a
 card's name, run in that checkout, find the card by it (the idea2todo timed card is found as the
@@ -450,17 +452,19 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
                  if cli == "claude" else None)
         used = (row(lim, SESSION_ROW[cli]) or {}).get("used", 0)
         reset = reset_at(week and week.get("resets"), now)
+        caps = FLEET.get("dispatch", {}).get("week_caps") or {}
+        cap = caps.get(a["who"], WEEK_FULL)
         r = {"cli": cli, "seat": a["seat"], "hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
              "fable": (row(lim, "Current week (Fable)") or {}).get("used", 0),
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
-             "reset": reset, "pace": (100 - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
+             "reset": reset, "pace": (caps.get(a["who"], 100) - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
              "cards": sum(cards[cli, h] for h in a["hosts"]), "fresh": sum(fresh[cli, h] for h in a["hosts"])}
         plan = "Enterprise，约 1/6 个 Max 20x" if a["seat"] else f"Max {scale}x"
         r["window"] = (f"5 小时窗 {used}%" + (f"（{plan}，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
         barred = (FLEET.get("dispatch", {}).get("no_codex_accounts") or {}) if cli == "codex" else {}
         r["skip"] = ("fleet 配置 no_codex_accounts 不用这个账号" if a["who"] in barred
-                     else f"周额度到 {WEEK_FULL}%" if (r["week"] or 0) >= WEEK_FULL
+                     else f"周额度到 {cap}%" if (r["week"] or 0) >= cap
                      else r["window"] if (used if a["seat"] else r["session"]) >= SESSION_FULL
                      else f"{r['window']}，剩 {100 - r['session']:.0f}% 装不下 {cost[0]} 一次的 p90（{need:.0f}%）"
                      if cost and r["session"] + min(need, 100) > 100 else None)
