@@ -73,8 +73,9 @@ account shows it), skipping the accounts `dispatch.no_codex_accounts` of the fle
 weekly use instead of WEEK_FULL, and its quota left per hour counts only up to the cap. Codex has no /rename: the card is not renamed or switched, gets no run record, and its name is
 printed as `codex:<thread id>`, the id the card claims todo items and signs handovers with. A --name
 given is kept under the card's key in CARD_NAMES of <cwd>: scan.py and the verbs below that take a
-card's name, run in that checkout, find the card by it (the idea2todo timed card is found as the
-previous one by its name).
+card's name, run in that checkout or in any of `dispatch.repos`, find the card by it (the idea2todo
+timed card is found as the previous one by its name; a Codex dispatcher by `<repo>-dispatcher`).
+--autocompact is a Claude Code flag: a Codex card, which compacts on its own, is opened without it.
 
     python3 dispatch.py auto <cwd> <prompt-file> --claude-or-codex [--name <name>] [--skill <skill>]
 
@@ -281,18 +282,28 @@ def named(ws: list[dict], top: str) -> list[dict]:
 
 
 def windows() -> list[dict]:
-    """The board's cards as named in the checkout this runs in (`named`)."""
+    """The board's cards as named in the checkout this runs in and in each of `dispatch.repos` (`named`),
+    so a nameless card (Codex) opened with --name in one repo is found by that name from another."""
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-    return named(call("GET", "/api/windows")["windows"], top or os.getcwd())
+    ws = call("GET", "/api/windows")["windows"]
+    for t in dict.fromkeys([top or os.getcwd(), *map(str, FLEET.get("dispatch", {}).get("repos") or [])]):
+        named(ws, t)
+    return ws
+
+
+def session_id() -> str | None:
+    """This session's id as the board shows it on its card: Claude Code's session id, or the thread id
+    of a Codex card. None outside a session."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or None
 
 
 @functools.cache
 def me() -> str:
-    """The card this script runs in, by name: the one holding this Claude session's id, as scan.py
-    finds the dispatcher's own card. Empty outside a session. Read once, before the first line goes
-    in, so a board that stops answering reads later still gets the lines."""
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    return next((w.get("name") or w["key"] for w in cards().values() if sid and w.get("session_id") == sid), "")
+    """The card this script runs in, by name: the one holding this session's id (session_id), as
+    scan.py finds the dispatcher's own card. Empty outside a session. Read once, before the first line
+    goes in, so a board that stops answering reads later still gets the lines."""
+    sid = session_id()
+    return next((w.get("name") or w["key"] for w in windows() if sid and w.get("session_id") == sid), "")
 
 
 def type_in(key: str, text: str) -> dict:
@@ -728,7 +739,7 @@ def main() -> int:
     before = {w["key"] for w in snap["windows"]}
     since = time.time() * 1000 - 5000
     body = {"cwd": cwd, "platform": "hmz" if flow else cli, "host": host}
-    if claude_args:
+    if claude_args and cli == "claude":
         body["args"] = claude_args
     r = call("POST", "/api/windows/create", body)
     if not r.get("ok"):

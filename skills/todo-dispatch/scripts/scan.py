@@ -264,7 +264,7 @@ def scan_hosts(snap: dict, last: dict, out: list[str], keep: dict) -> set[str]:
 
 def in_repo(top: str):
     """A repo's cards: cwd in the repo or named `<repo dir>-…`; not this session's, not the lead's."""
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    me = dispatch.session_id()
     base = os.path.basename(top) + "-"
 
     def pick(w: dict) -> bool:
@@ -385,7 +385,7 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
     empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take,
     and a dispatcher (a name in `heads`) hitting any limit: nobody below the lead acts on that.
     Returns the timelines of the cards of `outs`, key -> events, oldest first."""
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    me = dispatch.session_id()
 
     def timeline(w: dict) -> tuple[dict, list]:
         try:
@@ -552,7 +552,7 @@ def scan_turns(snap: dict, cards: dict, events: dict, owners, last: dict, out: l
 
 
 def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    me = dispatch.session_id()
     on_fable = [w for w in snap["windows"] if "fable" in (w.get("model") or "").lower()]
     groups = [set(map(str, g)) for g in dispatch.FLEET.get("dispatch", {}).get("shared_accounts", [])]
     accounts: dict[str, list[dict]] = {}
