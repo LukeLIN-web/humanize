@@ -720,6 +720,24 @@ class DispatchAuto(unittest.TestCase):
         BOARD.usage.update(b=reading(96))
         self.assertEqual(self.auto()[1]["host"], "a")  # still opens when no capped account can
 
+    def test_an_enterprise_seat_window_counts_as_a_sixth_of_max_20x(self):
+        def seat(session):
+            r = reading(0, session=session)
+            r["account"] = {"login": "Claude Enterprise account", "email": f"s{session}"}
+            return r
+        BOARD.usage.update(a=seat(0), b=reading(60, fable=60, session=45), c=reading(100))
+        rc, out, err = self.auto()
+        self.assertEqual(out["host"], "b")  # an empty seat holds less than half a Max 20x window
+        self.assertIn("5 小时窗 0%（Enterprise，约 1/6 个 Max 20x，按 20x 算 83%）", err)
+        BOARD.windows.clear()
+        BOARD.usage.update(a=seat(40), b=reading(96), c=seat(10))
+        self.assertEqual(self.auto()[1]["host"], "c")  # still opens on a seat, the emptier one
+        BOARD.windows.clear()
+        BOARD.usage.update(a=seat(80), c=seat(85))
+        rc, out, err = self.auto()
+        self.assertNotEqual(rc, 0)
+        self.assertRegex(err, r"账号 a：[^\n]*跳过：5 小时窗 80%")
+
     def test_reset_times_read(self):
         now = datetime.datetime(2026, 11, 27, 15, 0, tzinfo=datetime.timezone.utc).timestamp()
         self.assertEqual(dispatch.reset_at("Dec 2, 9pm (UTC)", now),
