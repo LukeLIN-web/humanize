@@ -25,7 +25,10 @@ the board read the mark as every heading, and an account at its weekly cap read 
 and got a card that stopped at once. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
-as each account's own week is what has to be used up before it resets. A task that runs a
+as each account's own week is what has to be used up before it resets. An Enterprise seat's window
+is taken as ENTERPRISE_SCALE (a sixth of Max 20x), so it goes after any Max account with its window
+less than half used; as even an empty one so scaled is past SESSION_FULL, a seat is skipped on its
+own reading reaching SESSION_FULL instead, and of two seats the emptier goes first. A task that runs a
 skill (`--skill <name>`, else the `/<plugin>:<skill>` or `/<skill>` its prompt starts with) whose
 SKILL_COST row gives a p90 per invocation also skips the accounts whose 5-hour window, so scaled, has
 less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole window or more opens
@@ -205,15 +208,17 @@ SESSION_BUSY = 50     # a window this full (%) goes after the emptier ones: seen
                       # Max 5x account at 62% filled the window in 47 minutes and stopped all three
 PLAN_REF = 20         # both are % of a Max 20x window, the plan they were set on; see plan_scale
 RECENT = 15 * 60      # an account that got a card this recently (s) goes after the ones that did not
-WINDOW_TOKENS = 28e6  # input-equivalent tokens (extract.py --cost's weights) that fill a Max PLAN_REF 5-hour window.
-                      # Provisional: the median of the 23 windows that filled (a "hit your 5-hour limit" notice) in
-                      # the 30 days to 2026-12-14, all on two accounts whose plan does not read (plan_scale None,
-                      # so taken as PLAN_REF); most held 22-33M, the one the weekly skill-trace-review card filled
-                      # that day 29M; their usage readings against what they had spent agree (median 28M). No
-                      # Max 20x account filled a window in those days, though some spent 100-180M within 5 hours,
-                      # and one's few readings put its window near 60M (spread 28-219M): on Max 20x accounts this
-                      # skips more than it needs to. Re-measure on a window that filled: extract.py --spent <its
-                      # host's home> <its reset - 5 h> <the notice's time>, times PLAN_REF / plan_scale.
+ENTERPRISE_SCALE = PLAN_REF / 6  # an Enterprise seat's 5-hour window, as a Max plan multiple: a seat's window
+                      # held about 30M (two that filled on 2026-12-15: 30.4M and 29.7M, extract.py --spent), and
+                      # no Max 20x one filled in 30 days though some spent 100-180M within 5 hours. Provisional
+                      # (user 2026-12-15「可以先按 1/6 来算。然后我们先观察一下，看看对不对。」): re-measure when a
+                      # Max 20x window fills
+WINDOW_TOKENS = 168e6 # input-equivalent tokens (extract.py --cost's weights) that fill a Max PLAN_REF 5-hour window.
+                      # Provisional: 28M, the median of the 23 windows that filled (a "hit your 5-hour limit" notice)
+                      # in the 30 days to 2026-12-14, all on the two Enterprise seats (most held 22-33M, and their
+                      # usage readings against what they had spent agree), times PLAN_REF / ENTERPRISE_SCALE.
+                      # Re-measure on a window that filled: extract.py --spent <its host's home> <its reset - 5 h>
+                      # <the notice's time>, times PLAN_REF / its scale.
 # p90 input-equivalent tokens per invocation of each skill: extract.py --cost's table, which the weekly
 # skill-trace-review run (weekly.py) rewrites; a cache of the transcripts in this checkout's .humanize/
 SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
@@ -441,7 +446,8 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     for a in accounts.values():
         cli = a["cli"]
         week, lim = None if a["seat"] else row(a["limits"], WEEK_ROW[cli]), a["limits"]
-        scale = next(filter(None, map(plan_scale, a["hosts"])), None) if cli == "claude" else None
+        scale = (ENTERPRISE_SCALE if a["seat"] else next(filter(None, map(plan_scale, a["hosts"])), None)
+                 if cli == "claude" else None)
         used = (row(lim, SESSION_ROW[cli]) or {}).get("used", 0)
         reset = reset_at(week and week.get("resets"), now)
         r = {"cli": cli, "seat": a["seat"], "hosts": a["hosts"], "limits": lim, "week": week and week.get("used", 0),
@@ -449,12 +455,13 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
              "reset": reset, "pace": (100 - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
              "cards": sum(cards[cli, h] for h in a["hosts"]), "fresh": sum(fresh[cli, h] for h in a["hosts"])}
-        r["window"] = (f"5 小时窗 {used}%" + (f"（Max {scale}x，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
+        plan = "Enterprise，约 1/6 个 Max 20x" if a["seat"] else f"Max {scale}x"
+        r["window"] = (f"5 小时窗 {used}%" + (f"（{plan}，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
         barred = (FLEET.get("dispatch", {}).get("no_codex_accounts") or {}) if cli == "codex" else {}
         r["skip"] = ("fleet 配置 no_codex_accounts 不用这个账号" if a["who"] in barred
                      else f"周额度到 {WEEK_FULL}%" if (r["week"] or 0) >= WEEK_FULL
-                     else r["window"] if r["session"] >= SESSION_FULL
+                     else r["window"] if (used if a["seat"] else r["session"]) >= SESSION_FULL
                      else f"{r['window']}，剩 {100 - r['session']:.0f}% 装不下 {cost[0]} 一次的 p90（{need:.0f}%）"
                      if cost and r["session"] + min(need, 100) > 100 else None)
         rows.append(r)
@@ -465,7 +472,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
             return r["session"] >= SESSION_BUSY, r["fresh"], r["week"] is None
         first = min(map(tier, ok))
         pool = [r for r in ok if tier(r) == first]
-        best = min(pool, key=lambda r: (-r["pace"], r["cards"]))
+        best = min(pool, key=lambda r: (-r["pace"], r["session"], r["cards"]))
     for r in sorted(rows, key=lambda r: (r["cli"], r["hosts"])):
         when = (datetime.datetime.fromtimestamp(r["reset"], datetime.timezone.utc).strftime("%m-%d %H:%M UTC 重置")
                 if r["reset"] != math.inf else "重置时刻没读出")
