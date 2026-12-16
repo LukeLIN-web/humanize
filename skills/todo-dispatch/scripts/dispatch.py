@@ -539,7 +539,10 @@ def find_card(said: str) -> dict:
 
 
 def timeline(key: str) -> list[dict]:
-    return sorted(call("GET", f"/api/windows/{key}/timeline")["events"], key=lambda e: e.get("ts") or "")
+    r = call("GET", f"/api/windows/{key}/timeline")
+    if "events" not in r:  # the card left the board, e.g. its session exited during `close --wait`
+        sys.exit(f"card {key} has no timeline on the board (gone?): {one_line(json.dumps(r, ensure_ascii=False), 200)}")
+    return sorted(r["events"], key=lambda e: e.get("ts") or "")
 
 
 def one_line(text: str, n: int) -> str:
