@@ -238,7 +238,8 @@ expect "an overseer's own session never spawns one" "$out" ""
 
 echo "== a usage limit moves the overseer (a real tmux server; codex and ssh are fakes)"
 # ssh [-opts] HOST CMD: runs CMD here, as if on HOST. codex: records the host it ran
-# on and its prompt, and is out of quota on the hosts in $FAKE_LIMITED. With
+# on and its prompt, is out of quota on the hosts in $FAKE_LIMITED and shows the
+# sign-in screen on the hosts in $FAKE_NOLOGIN. With
 # $FAKE_DIR/turns present it runs a 1 s turn on every line typed into it, and that
 # file names the hosts out of quota.
 FAKE="$TEST_DIR/fake"
@@ -255,6 +256,9 @@ printf '%s\n' "${@: -1}" > "$FAKE_DIR/prompt.$h"
 echo launched >> "$FAKE_DIR/launches.$h"
 [ -e "$FAKE_DIR/turns" ] && FAKE_LIMITED="$(cat "$FAKE_DIR/turns")"
 printf '%s\n' "${FLEET_PASSIVE-unset}" > "$FAKE_DIR/passive.$h"
+case " $FAKE_NOLOGIN " in
+  *" $h "*) printf '%s\n' "  Welcome to Codex" "> 1. Sign in with ChatGPT" "  2. Sign in with Device Code"; exec sleep 300 ;;
+esac
 case " $FAKE_LIMITED " in
   *" $h "*) echo "■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Nov 20th, 2026 11:15 AM." ;;
 esac
@@ -283,7 +287,7 @@ live() {
 settle() { for _ in $(seq 30); do grep -Eq "$2" "$1" 2>/dev/null && return 0; sleep 1; done; return 1; }
 if command -v tmux >/dev/null 2>&1; then
   ORIGIN="$(hostname -s)"
-  env FAKE_DIR="$TEST_DIR" FAKE_LIMITED="origin h1" "${TMX[@]}" new-session -d -s target "sleep 300"
+  env FAKE_DIR="$TEST_DIR" FAKE_LIMITED="origin h1" FAKE_NOLOGIN="h5" "${TMX[@]}" new-session -d -s target "sleep 300"
   TPANE="$("${TMX[@]}" display-message -p -t target '#{pane_id}')"
 
   m="$(live 7e57bee1-0000-4000-8000-000000000001 "h1 h2 h3")"
@@ -305,6 +309,11 @@ if command -v tmux >/dev/null 2>&1; then
   log="$STATE_DIR/$m.drive.log"
   settle "$log" "no host left" || true
   expect "with no host to move to it stays" "$(cat "$log")" "usage limit on $ORIGIN, no host left to move to"
+
+  m="$(live 7e57bee6-0000-4000-8000-000000000001 "h5 h6")"
+  log="$STATE_DIR/$m.drive.log"
+  settle "$log" "moved to h6" || true
+  expect "a host with no Codex login is left like one out of quota" "$(cat "$log")" "no Codex login on h5: overseer moved to h6$"
 
   echo "== a session that ran its ticks is replaced by a fresh one"
   : > "$TEST_DIR/turns"

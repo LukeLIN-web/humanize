@@ -95,7 +95,8 @@
 #                             everywhere. A Codex overseer never does: it already is Codex)
 #   GOAL_MONITOR_CODEX_REVIEW_MODEL (default gpt-6.1-sol:high — MODEL:EFFORT)
 #   GOAL_MONITOR_CODEX_HOSTS  (space-separated short hostnames a Codex overseer moves to,
-#                             in order, when its Codex hits the usage limit — one per
+#                             in order, when its Codex hits the usage limit or has no
+#                             login on the host it runs on — one per
 #                             Codex login; each must reach this host by ssh and see the
 #                             target's cwd at the same path. Default goal_monitor.codex_hosts
 #                             of the fleet config; none = it stays and waits for the reset)
@@ -122,7 +123,8 @@ fi
 # types DIR/MON.tick — one `--no-schedule` tick, written by spawn() — into window 0 and
 # checks that a turn started. A tick never lands on a turn still running: it waits up
 # to one more period for that turn to end, then skips. When Codex ends a turn on its
-# usage limit, the driver moves the overseer to the first of HOSTS it has not run on
+# usage limit, or shows its sign-in screen because the host has no Codex login, the
+# driver moves the overseer to the first of HOSTS it has not run on
 # yet (another host is another Codex login, so another quota): it names that host in
 # DIR/MON.move and stops Codex, and the pane's wrapper (DIR/MON.run) starts it again
 # there. An overseer's context grows with every tick, so after GOAL_MONITOR_SESSION_TICKS
@@ -133,7 +135,7 @@ fi
 # itself once window 0 is back at a shell. Every send, move and fresh session is logged
 # to DIR/MON.drive.log.
 drive() {
-  local mon="$1" every="$2" dir="$3" hosts="$4" pane step due waited cur tried="" stuck=""
+  local mon="$1" every="$2" dir="$3" hosts="$4" pane step due waited cur tried="" stuck="" why=""
   local fresh="${GOAL_MONITOR_SESSION_TICKS:-6}" ticks=1
   pane="$("${TM[@]}" display-message -p -t "=$mon:0.0" '#{pane_id}' 2>/dev/null)" || exit 1
   say() { printf '%s %s\n' "$(date '+%F %T %Z')" "$*" >> "$dir/$mon.drive.log"; }
@@ -141,9 +143,18 @@ drive() {
   bottom() { "${TM[@]}" capture-pane -p -t "$pane" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12; }
   # Codex shows "esc to interrupt" in its status line for as long as a turn runs.
   busy() { [[ "$(bottom)" == *"esc to interrupt"* ]]; }
-  # A turn that ran out of quota ends on "You've hit your usage limit … try again at
-  # <T>". Codex wraps that line itself, so the rows are joined before matching.
-  limited() { ! busy && bottom | tr -s '[:space:]' ' ' | grep -q "hit your usage limit"; }
+  # Why Codex cannot run here, in $why: a turn that ran out of quota ends on "You've
+  # hit your usage limit … try again at <T>"; a host with no Codex login shows the
+  # sign-in screen instead of a prompt, and every tick typed into it is lost. Codex
+  # wraps lines itself, so the rows are joined before matching.
+  limited() {
+    busy && return 1
+    case "$(bottom | tr -s '[:space:]' ' ')" in
+      *"hit your usage limit"*) why="usage limit" ;;
+      *"Sign in with ChatGPT"*) why="no Codex login" ;;
+      *) return 1 ;;
+    esac
+  }
   # Polled each second: a turn can show its status line only briefly.
   started() {
     for _ in $(seq 15); do busy && return 0; sleep 1; done
@@ -170,19 +181,19 @@ drive() {
       case " $tried " in *" $h "*) ;; *) next="$h"; break ;; esac
     done
     if [ -z "$next" ]; then
-      say "usage limit on $cur, no host left to move to (tried:$tried); staying"
+      say "$why on $cur, no host left to move to (tried:$tried); staying"
       stuck=1; return 1
     fi
     if ! restart "$next"; then
-      say "usage limit on $cur, but Codex could not be stopped"; stuck=1; return 1
+      say "$why on $cur, but Codex could not be stopped"; stuck=1; return 1
     fi
-    say "usage limit on $cur: overseer moved to $next"
+    say "$why on $cur: overseer moved to $next"
     cur="$next"; ticks=1
   }
   cur="$(hostname -s 2>/dev/null)"
   step=$(( every < 60 ? every : 60 ))
   due=$(( SECONDS + every ))
-  say "driver up: pane $pane, a tick every ${every}s${hosts:+, on a usage limit moves to: $hosts}"
+  say "driver up: pane $pane, a tick every ${every}s${hosts:+, on a usage limit or no login moves to: $hosts}"
   while sleep "$step"; do
     up || { say "overseer exited, driver stops"; exit 0; }
     # A moved overseer starts with a tick of its own: its prompt says to run one now.
@@ -492,7 +503,7 @@ moved() {
   cat <<NOTE
 
 
-MOVED: the Codex that ran this overseer hit its usage limit, so the tick driver restarted it on $1, with its own login and quota, and the prompt above. You run on $1; the target session and everything you inspect or act on are on $origin: its ~/.claude transcript and session files, its tmux pane (the tmux server named above), its processes and GPUs, and the findings log under /tmp. Run every shell command there, the self-teardown kill-session included:
+MOVED: the Codex that ran this overseer hit its usage limit or had no login where it ran, so the tick driver restarted it on $1, with its own login and quota, and the prompt above. You run on $1; the target session and everything you inspect or act on are on $origin: its ~/.claude transcript and session files, its tmux pane (the tmux server named above), its processes and GPUs, and the findings log under /tmp. Run every shell command there, the self-teardown kill-session included:
 
     ssh -o BatchMode=yes $origin bash -s <<'EOF'
     <commands>
