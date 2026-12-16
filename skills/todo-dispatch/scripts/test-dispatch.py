@@ -496,6 +496,31 @@ class DispatchRun(unittest.TestCase):
         dispatch.keep_name(PROJ, "h2:1000", "proj-idea2todo-1215-0610", BOARD.windows)
         self.assertEqual(dispatch.card_names(PROJ), {"h2:1000": "proj-idea2todo-1215-0610"})  # gone cards dropped
 
+    def test_autocompact_is_left_off_a_codex_cards_command_line(self):
+        BOARD.new_name = None
+        BOARD.session = {"session_id": "t-2", "transcript_path": "/h/.codex/sessions/rollout-t-2.jsonl"}
+        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
+        rc, out = run("--codex", "--autocompact", "180000", "--name", "proj-dispatcher")
+        self.assertEqual((rc, out["name"], BOARD.create_args[-1]), (0, "codex:t-2", None))
+
+    def test_a_codex_dispatcher_is_found_by_name_from_another_repo_and_finds_itself(self):
+        BOARD.windows["h2:7"] = {"key": "h2:7", "host": "h2", "cwd": PROJ, "started_at": 0, "name": None,
+                                 "session_id": "t-7"}
+        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
+        dispatch.keep_name(PROJ, "h2:7", "proj-dispatcher", BOARD.windows)
+        here = os.getcwd()
+        os.chdir(TMP)  # another checkout: PROJ's names come in through dispatch.repos
+        dispatch.me.cache_clear()
+        self.addCleanup(dispatch.me.cache_clear)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        try:
+            with mock.patch.object(dispatch, "FLEET", {"dispatch": {"repos": [PROJ]}}), \
+                    mock.patch.dict(os.environ, {**env, "CODEX_THREAD_ID": "t-7"}, clear=True):
+                self.assertEqual(dispatch.find_card("proj-dispatcher")["key"], "h2:7")
+                self.assertEqual(dispatch.me(), "proj-dispatcher")
+        finally:
+            os.chdir(here)
+
     def test_record_that_cannot_be_written_warns_and_still_sends_the_prompt(self):
         with mock.patch.object(dispatch.runs, "open_run", side_effect=OSError("disk full")):
             rc, out = run()

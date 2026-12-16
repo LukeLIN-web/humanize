@@ -38,11 +38,12 @@ class Board:
     def __init__(self):
         self.status = "idle"
         self.present = True
+        self.name = "proj-dispatcher"  # None: a Codex card, which the board shows nameless
         self.sent: list[str] = []
 
     def call(self, method, path, body=None):
         if path == "/api/windows":
-            return {"windows": [{"key": "k1", "name": "proj-dispatcher", "session_id": "s1", "status": self.status}] if self.present else []}
+            return {"windows": [{"key": "k1", "name": self.name, "session_id": "s1", "status": self.status}] if self.present else []}
         if path == "/api/windows/k1/prompt":
             self.sent.append(body["text"])
             return {"ok": True}
@@ -69,9 +70,9 @@ class Wake(unittest.TestCase):
             return [{"number": n} for n in self.closed]
         return self.blocking.get(int(args[1].split("/")[-3]), [])
 
-    def tick(self, now=1000.0):
+    def tick(self, now=1000.0, every=0, lead=False):
         with mock.patch.object(wake.dispatch, "call", self.board.call), mock.patch.object(wake, "gh", self.gh):
-            return wake.tick("proj-dispatcher", [self.repo], "docs/todo.md", self.state, now)
+            return wake.tick("proj-dispatcher", [self.repo], "docs/todo.md", self.state, now, every, lead)
 
     def test_first_check_only_records(self):
         self.write(LEDGER.replace("[ ] **first", "[x] **first"))
@@ -138,10 +139,53 @@ class Wake(unittest.TestCase):
     def test_without_a_name_the_card_is_the_one_holding_this_session(self):
         with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="s1"), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertEqual(wake.card("")["key"], "k1")
+            self.assertEqual(wake.card("", self.repo)["key"], "k1")
         with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="other"), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertIsNone(wake.card(""))
+            self.assertIsNone(wake.card("", self.repo))
+
+    def test_a_codex_card_is_found_by_its_thread_id_and_by_its_kept_name(self):
+        self.board.name = None
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        with mock.patch.dict(os.environ, {**env, "CODEX_THREAD_ID": "s1"}, clear=True), \
+                mock.patch.object(wake.dispatch, "call", self.board.call):
+            self.assertEqual(wake.card("", self.repo)["key"], "k1")
+        with mock.patch.object(wake.dispatch, "call", self.board.call):
+            self.assertIsNone(wake.card("proj-dispatcher", self.repo))
+            wake.dispatch.keep_name(self.repo, "k1", "proj-dispatcher", {"k1"})
+            self.assertEqual(wake.card("proj-dispatcher", self.repo)["key"], "k1")
+
+    def test_round_sends_the_loop_line_once_due_and_restarts_the_count(self):
+        self.assertEqual(self.tick(now=1000.0, every=1800), "quiet")
+        self.assertEqual(self.tick(now=1000.0 + 1799, every=1800), "quiet")
+        self.assertIn("sent", self.tick(now=1000.0 + 1800, every=1800))
+        self.assertEqual(self.board.sent, ["todo dispatch"])
+        self.assertEqual(self.tick(now=1000.0 + 1800 + 1799, every=1800), "quiet")
+        self.assertEqual(len(self.board.sent), 1)
+
+    def test_a_due_round_waits_for_a_busy_card(self):
+        self.tick(now=1000.0, every=1800)
+        self.board.status = "busy"
+        self.assertTrue(self.tick(now=3000.0, every=1800).startswith("held"))
+        self.board.status = "idle"
+        self.assertIn("sent", self.tick(now=3100.0, every=1800))
+        self.assertEqual(self.board.sent, ["todo dispatch"])
+
+    def test_an_event_line_restarts_the_round_count(self):
+        self.tick(now=1000.0, every=1800)
+        self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+        self.tick(now=2000.0, every=1800)
+        self.assertTrue(self.board.sent[0].startswith("todo dispatch（做完「first」"), self.board.sent)
+        self.assertEqual(self.tick(now=2900.0, every=1800), "quiet")  # past 1000 + 1800, before 2000 + 1800
+        self.assertIn("sent", self.tick(now=3800.0, every=1800))
+        self.assertEqual(self.board.sent[1], "todo dispatch")
+
+    def test_lead_sends_todo_lead_and_never_checks_the_repo(self):
+        self.tick(now=1000.0, every=1800, lead=True)
+        self.write(LEDGER.replace("[ ] **first", "[x] **first"))
+        self.assertEqual(self.tick(now=1500.0, every=1800, lead=True), "quiet")
+        self.assertIn("sent", self.tick(now=2800.0, every=1800, lead=True))
+        self.assertEqual(self.board.sent, ["todo lead"])
 
     def test_stops_once_the_card_is_gone_an_hour(self):
         self.tick(now=1000.0)
