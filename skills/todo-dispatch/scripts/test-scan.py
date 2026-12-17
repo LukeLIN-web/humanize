@@ -491,18 +491,6 @@ class Scan(unittest.TestCase):
         self.assertIn("上一张还在：proj-idea2todo-1212-1300", out)
         self.assertQuiet(self.scan())
 
-    def test_a_codex_idea2todo_card_is_known_by_the_name_it_was_opened_with(self):
-        self.assertIn("idea2todo 到点", self.scan())
-        card = {"key": "h:2", "host": "h", "cwd": self.repo, "name": None, "triage": "working"}  # Codex: no /rename
-        self.board.windows = [card]
-        scan.dispatch.keep_name(self.repo, "h:2", "proj-idea2todo-1215-0410", {"h:2"})
-        self.assertIn("卡 新出现：proj-idea2todo-1215-0410", self.scan())
-        self.edit_state(idea2todo=time.time() - scan.IDEA2TODO - 1)
-        self.assertQuiet(self.scan())  # the last one is still working
-        card.update(status="idle", triage="completed", triage_reason="写完了")
-        self.assertIn("上一张还在：proj-idea2todo-1215-0410", self.scan())
-        self.assertEqual(git(self.repo, "status", "--porcelain"), "")  # the kept names stay out of git
-
     def test_a_relay_log_an_open_item_names_is_checked_every_round(self):
         log = os.path.join(self.root, "run", "relay.h1.log")
         os.makedirs(os.path.dirname(log))

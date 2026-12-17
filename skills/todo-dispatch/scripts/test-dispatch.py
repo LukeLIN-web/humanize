@@ -304,6 +304,8 @@ class DispatchRun(unittest.TestCase):
         BOARD.windows.clear()
         BOARD.prompts.clear()
         BOARD.new_name = "proj-3b"
+        BOARD.honor_rename = True
+        BOARD.refuse_rename = False
         BOARD.fable_used = 0
         BOARD.refuse_model = set()
         BOARD.models.clear()
@@ -478,48 +480,34 @@ class DispatchRun(unittest.TestCase):
             self.assertEqual(dispatch.main(), 1)
         self.assertEqual(BOARD.platforms, [])
 
-    def test_a_codex_card_answers_to_the_name_it_was_opened_with_in_its_checkout(self):
-        BOARD.new_name = None  # Codex has no session name, and no /rename
+    def test_a_codex_card_is_renamed_to_the_name_it_was_opened_with(self):
+        BOARD.new_name = None  # Codex titles the thread itself only after its first turn
         BOARD.session = {"session_id": "t-1", "transcript_path": "/h/.codex/sessions/rollout-t-1.jsonl"}
-        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
         rc, out = run("--codex", "--name", "proj-idea2todo-1215-0410")
-        self.assertEqual((rc, out["name"], BOARD.platforms[-1], BOARD.prompts), (0, "codex:t-1", "codex",
-                                                                               [("h2:999", "do the item")]))
-        self.assertEqual(dispatch.card_names(PROJ), {"h2:999": "proj-idea2todo-1215-0410"})
-        here = os.getcwd()
-        os.chdir(PROJ)
-        try:
-            self.assertEqual(dispatch.find_card("proj-idea2todo-1215-0410")["key"], "h2:999")
-        finally:
-            os.chdir(here)
-        BOARD.windows.pop("h2:999")
-        dispatch.keep_name(PROJ, "h2:1000", "proj-idea2todo-1215-0610", BOARD.windows)
-        self.assertEqual(dispatch.card_names(PROJ), {"h2:1000": "proj-idea2todo-1215-0610"})  # gone cards dropped
+        self.assertEqual((rc, out["name"], BOARD.platforms[-1], BOARD.prompts), (0, "codex:t-1", "codex", [
+            ("h2:999", "/rename proj-idea2todo-1215-0410"), ("h2:999", "do the item")]))
+        self.assertEqual(dispatch.find_card("proj-idea2todo-1215-0410")["key"], "h2:999")
+
+    def test_a_codex_card_with_no_name_asked_for_is_not_renamed(self):
+        BOARD.new_name = None
+        BOARD.session = {"session_id": "t-3", "transcript_path": "/h/.codex/sessions/rollout-t-3.jsonl"}
+        rc, out = run("--codex")
+        self.assertEqual((rc, out["name"], BOARD.prompts), (0, "codex:t-3", [("h2:999", "do the item")]))
 
     def test_autocompact_is_left_off_a_codex_cards_command_line(self):
         BOARD.new_name = None
         BOARD.session = {"session_id": "t-2", "transcript_path": "/h/.codex/sessions/rollout-t-2.jsonl"}
-        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
         rc, out = run("--codex", "--autocompact", "180000", "--name", "proj-dispatcher")
         self.assertEqual((rc, out["name"], BOARD.create_args[-1]), (0, "codex:t-2", None))
 
-    def test_a_codex_dispatcher_is_found_by_name_from_another_repo_and_finds_itself(self):
-        BOARD.windows["h2:7"] = {"key": "h2:7", "host": "h2", "cwd": PROJ, "started_at": 0, "name": None,
+    def test_a_codex_dispatcher_finds_itself_by_its_thread_id(self):
+        BOARD.windows["h2:7"] = {"key": "h2:7", "host": "h2", "cwd": PROJ, "started_at": 0, "name": "proj-dispatcher",
                                  "session_id": "t-7"}
-        self.addCleanup(shutil.rmtree, os.path.join(PROJ, ".humanize"), True)
-        dispatch.keep_name(PROJ, "h2:7", "proj-dispatcher", BOARD.windows)
-        here = os.getcwd()
-        os.chdir(TMP)  # another checkout: PROJ's names come in through dispatch.repos
         dispatch.me.cache_clear()
         self.addCleanup(dispatch.me.cache_clear)
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
-        try:
-            with mock.patch.object(dispatch, "FLEET", {"dispatch": {"repos": [PROJ]}}), \
-                    mock.patch.dict(os.environ, {**env, "CODEX_THREAD_ID": "t-7"}, clear=True):
-                self.assertEqual(dispatch.find_card("proj-dispatcher")["key"], "h2:7")
-                self.assertEqual(dispatch.me(), "proj-dispatcher")
-        finally:
-            os.chdir(here)
+        with mock.patch.dict(os.environ, {**env, "CODEX_THREAD_ID": "t-7"}, clear=True):
+            self.assertEqual(dispatch.me(), "proj-dispatcher")
 
     def test_record_that_cannot_be_written_warns_and_still_sends_the_prompt(self):
         with mock.patch.object(dispatch.runs, "open_run", side_effect=OSError("disk full")):

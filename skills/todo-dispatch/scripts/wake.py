@@ -17,10 +17,10 @@ what was done. Only into an idle card: a busy one is mid-round, so the events wa
 check (the state is not advanced until the line went in). With --round, the card also gets
 the line its /loop would send, `todo dispatch` (`todo lead` with --lead), once no line went in from
 here for that many seconds: Codex has no /loop or CronCreate, so this is its timer. Any line it types
-restarts the count, and a busy card gets the line once idle, as a /loop does. --lead wakes the lead's
+restarts the count, and a busy card gets the line once idle, as a /loop does; each line tells the board
+the count (`every`), which shows the timer on the card as it shows a /loop. --lead wakes the lead's
 card: no repo checks, only the round line, with its own wake-lead.json / wake-lead.pid, so it runs
-beside the dispatcher's copy in the same checkout. The card is --card (a key, or a name, a --name
-dispatch.py kept included), else the one holding this session (dispatch.session_id: Claude Code's
+beside the dispatcher's copy in the same checkout. The card is --card (a key or a name), else the one holding this session (dispatch.session_id: Claude Code's
 session id, a Codex card's thread id), i.e. the session that started it, so a rename does not lose it. Its
 own state is <first repo>/.humanize/dispatch-scan/wake.json, apart from scan.py's, so a wake never
 takes a change away from the round it starts. One copy runs per first repo, and one --lead (wake.pid there, as
@@ -93,11 +93,10 @@ def check(top: str, todo: str, last: dict, keep: dict, now: float) -> list[str]:
     return said
 
 
-def card(said: str, top: str) -> dict | None:
-    """The card named by key or name (as named in checkout `top`); with `said` empty, the one holding
-    this session."""
+def card(said: str) -> dict | None:
+    """The card named by key or name; with `said` empty, the one holding this session."""
     sid = dispatch.session_id()
-    return next((w for w in dispatch.named(dispatch.call("GET", "/api/windows")["windows"], top)
+    return next((w for w in dispatch.cards().values()
                  if ((w.get("name") == said or w["key"] == said) if said else sid and w.get("session_id") == sid)), None)
 
 
@@ -110,7 +109,7 @@ def tick(name: str, tops: list[str], todo: str, state: str, now: float, every: f
         keep["repos"][top] = {}
         said += [f"[{os.path.basename(top)}] {x}" if len(tops) > 1 else x
                  for x in check(top, todo, last.get("repos", {}).get(top, {}), keep["repos"][top], now)]
-    w = card(name, tops[0])
+    w = card(name)
     if w:
         keep["seen"] = now
     elif now - keep["seen"] > GONE:
@@ -122,7 +121,8 @@ def tick(name: str, tops: list[str], todo: str, state: str, now: float, every: f
         if not w or w.get("status") != "idle":
             return f"held（{'卡不在' if not w else w.get('status')}）：{why}"
         r = dispatch.call("POST", f"/api/windows/{w['key']}/prompt",
-                          {"text": scan.short(f"{line}（{why}）" if said else line, 600), "by": "todo-wake"})
+                          {"text": scan.short(f"{line}（{why}）" if said else line, 600), "by": "todo-wake",
+                           "every": every})
         if not r.get("ok"):
             return f"NOT sent: {r.get('error')}"
         keep["sent"] = now

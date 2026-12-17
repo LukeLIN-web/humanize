@@ -14,7 +14,7 @@ user 的原话（2026-10-14）：「你的任务就是看 todo，然后把没人
 
 定时跑：派单员 `/loop 30m todo dispatch`，主派单员 `/loop 30m todo lead`，写纯文本，不写 `/todo-dispatch`：斜杠形式每轮把整篇正文重新注入一次，上下文涨到撑爆为止。本 skill 在会话开头用 Skill 调一次（插件装法下叫 `humanize:todo-dispatch`），之后何时重读见「每轮开头：扫描」。每轮按扫描和那一层的步骤走完再停，不在两轮之间常驻。`/loop` 起的定时会到期（`CronCreate` 的回执写着几天），到期后自己删掉、不报错，之后一轮都不跑，会话退出也跟着没了：每天第一轮（本地 0 点那个小时）`CronList` 找到这条，`CronDelete` 掉再 `CronCreate` 一条同样的，就到不了期。没有 `/loop` 可打的（被主派单员开出来的卡）直接 `CronCreate`，分钟错开别的派单员。
 
-**Codex 卡当派单员**：Codex 没有 `/loop`、`CronCreate`、Skill 工具。skill 正文在会话开头用 `$humanize:todo-dispatch` 带进来一次，之后只在「每轮开头：扫描」说要重读时读这个 SKILL.md 文件，不在每轮的话里写 `$…`（写了就把整篇正文再注入一次）。定时交给 `wake.py --round 1800`（下面「前置一做完就叫醒你」那条再加这个参数；主派单员是 `wake.py --lead --round 1800`）：它在会话外面跑，不调模型，隔 30 分钟往卡里打一行 `todo dispatch`（`todo lead`），和 `/loop` 打的一样；卡忙就等它闲下来再打。会话开头起一次就行，不会到期，不用每天续。wake.py 要从卡自己的 shell 里起，它靠继承来的 `$CODEX_THREAD_ID` 认出这张卡。别的 Claude 专有工具照 Codex 的工具对应表换：subagent 用 `spawn_agent`，给别的会话发话用 `dispatch.py say`，Monitor 换成长等待的 exec。
+**Codex 卡当派单员**：Codex 没有 `/loop`、`CronCreate`、Skill 工具。skill 正文在会话开头用 `$humanize:todo-dispatch` 带进来一次，之后只在「每轮开头：扫描」说要重读时读这个 SKILL.md 文件，不在每轮的话里写 `$…`（写了就把整篇正文再注入一次）。定时交给 `wake.py --round 1800`（下面「前置一做完就叫醒你」那条再加这个参数；主派单员是 `wake.py --lead --round 1800`）：它在会话外面跑，不调模型，隔 30 分钟往卡里打一行 `todo dispatch`（`todo lead`），和 `/loop` 打的一样；卡忙就等它闲下来再打；board 上这张卡因此也挂 🔁 横幅，和 `/loop` 的一样。会话开头起一次就行，不会到期，不用每天续。wake.py 要从卡自己的 shell 里起，它靠继承来的 `$CODEX_THREAD_ID` 认出这张卡。别的 Claude 专有工具照 Codex 的工具对应表换：subagent 用 `spawn_agent`，给别的会话发话用 `dispatch.py say`，Monitor 换成长等待的 exec。
 
 **会话名要手起**：会话名是别的会话找你的地址（派单里的「我是…」、issue 评论、SendMessage），也是主派单员认派单员的依据。自动起的名会和同目录的会话撞。主派单员开的派单员卡由 `dispatch.py --name` 起好名；手起的用 `claude -n <名>` 开（派单员再加 `--autocompact 180000`），已经在跑的由 user 打 `/rename <名>`。会话起头查一次自己的名：
 
@@ -23,7 +23,7 @@ p=$$; while [ "$p" -gt 1 ] && [ ! -f ~/.claude/sessions/$p.json ]; do p=$(ps -o 
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name"), d.get("nameSource"))' ~/.claude/sessions/$p.json
 ```
 
-`nameSource` 是 `derived` 的，照常跑，每轮汇报第一句请 user 打 `/rename <名>`，每轮再查，查到改好为止。Codex 卡不能改名：主派单员开卡时给的 `--name` 记在那个仓库的 card-names 里，`dispatch.py`、`scan.py` 在任一派单仓库里跑都认这个名字，不用查。认领、签名用 `codex:<$CODEX_THREAD_ID>`。
+`nameSource` 是 `derived` 的，照常跑，每轮汇报第一句请 user 打 `/rename <名>`，每轮再查，查到改好为止。Codex 卡没有这个文件：`dispatch.py cards` 里自己那张卡（session id 是 `$CODEX_THREAD_ID`）的名字不是手起的（Codex 首轮后自己起的标题）就同样请 user 打 `/rename <名>`；`dispatch.py --name` 开的已经改好。认领、签名用 `codex:<$CODEX_THREAD_ID>`。
 
 **fleet 配置**整个集群只有一份（见「目标仓库的接线」），各机经 `~/.humanize/fleet.yaml` 读到它，脚本不用另带路径。
 
@@ -70,7 +70,7 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("name")
 - **开卡**：把派单写进 scratchpad 的一个文件，跑 `python3 <本 skill>/scripts/dispatch.py <host> <仓库路径> <派单文件>`，
   它在 board 上开卡、等卡出现、把派单打进输入框，打印卡的 key、会话名和主机。新开的卡一条一卡。新卡先 `/rename` 成 board 上没人用、这个 checkout 以前的卡也没用过（台账、交接还在点那张旧卡的名）、Claude Code 也不会自动起的 `<目录名>-w<3 位十六进制>` 再打派单；输出里带 `warning` 就是改名没生效，卡还顶着自动名，认领和 SendMessage 会认错卡，汇报里报出来。改完名脚本再把这张卡（只限这个会话）切成 Opus（user 2026-12-10「之后还是优先开 Opus 吧。fable 开销太大了。」）；输出的 `model` 是切成的模型，切换失败时为 null 并带 `warning`，卡停在默认模型，汇报里报出来。
 - **run 记录**：`dispatch.py` 打完派单后给这张卡开一条 run 记录（`scripts/runs.py`，输出的 `run` 是它的目录，在那张卡所在 checkout 的 `.humanize/runs/<UTC 时刻>-<会话名>/`，不入库），把派单原文、主机、卡和会话 ID 绑在一起，会话的 transcript 只做链接不拷贝。**记录自己收尾**（卡的会话结束时由 SessionEnd 钩子写），只有要记下结局时才跑 `python3 scripts/runs.py close <会话名> <done|stopped|failed> [--pr <号>] [--note <一句原因>]`（条目做完、PR 合并、让它收尾关卡的那一轮顺手跑）。
-- **干活、debug 的开 Codex 卡**（user 2026-12-14「开一些 codex 吧, 有一些干活, debug 的让 codex 做」，又「codex 也可以写文档吧」）：条目的活是跑代码、查 bug、修环境、改脚本、发作业、读数的，开卡加 `--codex`（host 照样写 `auto`，按各机 Codex 账号的用量挑，跳过 fleet 配置的 `no_codex_accounts`；读数看 `dispatch.py usage --codex`），条目连带要写的文档它照写；只写文档的条目开 Claude 卡、Codex 卡都行，哪边账号余量多开哪边：开卡加 `--claude-or-codex`（host 写 `auto`），`dispatch.py` 把两边的账号放在一起照「选机器」排，开在胜出的那边（user 2026-12-15「是比两边余量.」；读数看 `dispatch.py usage --claude-or-codex`），派单写成两边都读得通。Codex 卡不改名、不切模型、不开 run 记录，输出的 `name` 是 `codex:<thread id>`：派单 ① 写明认领用这个名。开 Codex 卡带了 `--name` 的，`dispatch.py` 把这个名字记在那个仓库的扫描状态里，扫描和 `last`、`tl`、`say`、`close` 在那个仓库里跑时都认这个名字（board 上它仍显示「-」）。
+- **干活、debug 的开 Codex 卡**（user 2026-12-14「开一些 codex 吧, 有一些干活, debug 的让 codex 做」，又「codex 也可以写文档吧」）：条目的活是跑代码、查 bug、修环境、改脚本、发作业、读数的，开卡加 `--codex`（host 照样写 `auto`，按各机 Codex 账号的用量挑，跳过 fleet 配置的 `no_codex_accounts`；读数看 `dispatch.py usage --codex`），条目连带要写的文档它照写；只写文档的条目开 Claude 卡、Codex 卡都行，哪边账号余量多开哪边：开卡加 `--claude-or-codex`（host 写 `auto`），`dispatch.py` 把两边的账号放在一起照「选机器」排，开在胜出的那边（user 2026-12-15「是比两边余量.」；读数看 `dispatch.py usage --claude-or-codex`），派单写成两边都读得通。Codex 卡不切模型、不开 run 记录，输出的 `name` 是 `codex:<thread id>`：派单 ① 写明认领用这个名。带 `--name` 的照 Claude 卡一样 `/rename` 成这个名，board 和 `last`、`tl`、`say`、`close` 都认它；不带的由 Codex 首轮后自己起标题。
 - **开 hmz 卡**（条目要「做完再由另一个模型复审」时）：读 `references/hmz.md` 照做（命令、角色用什么模型、预算给多少）。
 - **派单**（自包含、单段，不带换行；措辞照下面的骨架填，不另加「回我」：跨机的 SendMessage 送不到，做没做完你从台账、`git log` 和那张卡的 timeline 读）：
   「我是 <你的会话名>（<主机>），按 user 的 /loop 把 todo 上没人认领的条目派给新会话。派给你的是「<条目标题>」那一条（<在哪一节>）。
