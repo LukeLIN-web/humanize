@@ -70,11 +70,10 @@ opens a Codex card instead (the board starts it on its own Codex model and effor
 picks by the hosts' Codex accounts, read the same way (their weekly row, and a 5-hour one when the
 account shows it), skipping the accounts `dispatch.no_codex_accounts` of the fleet config names. An account
 `dispatch.week_caps` of the fleet config gives a cap (`<account>: <%>`, either CLI) is skipped at that
-weekly use instead of WEEK_FULL, and its quota left per hour counts only up to the cap. Codex has no /rename: the card is not renamed or switched, gets no run record, and its name is
-printed as `codex:<thread id>`, the id the card claims todo items and signs handovers with. A --name
-given is kept under the card's key in CARD_NAMES of <cwd>: scan.py and the verbs below that take a
-card's name, run in that checkout or in any of `dispatch.repos`, find the card by it (the idea2todo
-timed card is found as the previous one by its name; a Codex dispatcher by `<repo>-dispatcher`).
+weekly use instead of WEEK_FULL, and its quota left per hour counts only up to the cap. The card is
+not switched and gets no run record. With --name it is renamed to it (`/rename`) as a Claude card is;
+without, Codex titles the thread itself. Its `name` is printed as `codex:<thread id>`, the id the card
+claims todo items and signs handovers with.
 --autocompact is a Claude Code flag: a Codex card, which compacts on its own, is opened without it.
 
     python3 dispatch.py auto <cwd> <prompt-file> --claude-or-codex [--name <name>] [--skill <skill>]
@@ -240,55 +239,12 @@ def cards() -> dict:
     return {w["key"]: w for w in call("GET", "/api/windows")["windows"]}
 
 
-# The names --name gave to cards that cannot take a session name (Codex has no /rename), by card key, in
-# the checkout the card was opened in.
-CARD_NAMES = os.path.join(".humanize", "dispatch-scan", "card-names.json")
-
-
-def card_names(top: str) -> dict:
-    try:
-        with open(os.path.join(top, CARD_NAMES), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def keep_name(top: str, key: str, name: str, live) -> None:
-    """Record `name` for card `key` in checkout `top`, dropping the cards no longer on the board (`live`)."""
-    names = {k: v for k, v in card_names(top).items() if k in live}
-    names[key] = name
-    path = os.path.join(top, CARD_NAMES)
-    ignored_dir(os.path.dirname(path))
-    with open(path + ".new", "w", encoding="utf-8") as f:
-        json.dump(names, f, ensure_ascii=False, indent=1)
-    os.replace(path + ".new", path)
-
-
 def ignored_dir(d: str) -> None:
-    """Make `d`, a directory that git-ignores itself (scan.py's state, CARD_NAMES)."""
+    """Make `d`, a directory that git-ignores itself (scan.py's state)."""
     os.makedirs(d, exist_ok=True)
     if not os.path.exists(os.path.join(d, ".gitignore")):
         with open(os.path.join(d, ".gitignore"), "w") as f:
             f.write("*\n")
-
-
-def named(ws: list[dict], top: str) -> list[dict]:
-    """The board's cards `ws`, a nameless one given the name CARD_NAMES of checkout `top` keeps for it."""
-    names = card_names(top)
-    for w in ws:
-        if not w.get("name") and w["key"] in names:
-            w["name"] = names[w["key"]]
-    return ws
-
-
-def windows() -> list[dict]:
-    """The board's cards as named in the checkout this runs in and in each of `dispatch.repos` (`named`),
-    so a nameless card (Codex) opened with --name in one repo is found by that name from another."""
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-    ws = call("GET", "/api/windows")["windows"]
-    for t in dict.fromkeys([top or os.getcwd(), *map(str, FLEET.get("dispatch", {}).get("repos") or [])]):
-        named(ws, t)
-    return ws
 
 
 def session_id() -> str | None:
@@ -303,7 +259,7 @@ def me() -> str:
     scan.py finds the dispatcher's own card. Empty outside a session. Read once, before the first line
     goes in, so a board that stops answering reads later still gets the lines."""
     sid = session_id()
-    return next((w.get("name") or w["key"] for w in windows() if sid and w.get("session_id") == sid), "")
+    return next((w.get("name") or w["key"] for w in cards().values() if sid and w.get("session_id") == sid), "")
 
 
 def type_in(key: str, text: str) -> dict:
@@ -553,7 +509,7 @@ def person_typed(e: dict) -> bool:
 
 def find_card(said: str) -> dict:
     """The card a key or a session name names; exits when none or several do."""
-    ws = windows()
+    ws = cards().values()
     hit = [w for w in ws if w["key"] == said] or [w for w in ws if w.get("name") == said]
     if len(hit) != 1:
         sys.exit(f"{len(hit) or 'no'} card(s) with key or name {said!r} on the board")
@@ -573,7 +529,7 @@ def one_line(text: str, n: int) -> str:
 
 
 def list_cards(said: list[str]) -> int:
-    for w in sorted(windows(), key=lambda w: (str(w.get("host")), w.get("name") or "")):
+    for w in sorted(cards().values(), key=lambda w: (str(w.get("host")), w.get("name") or "")):
         line = "\t".join(str(x or "-") for x in (w["key"], w.get("name"), w.get("host"), w.get("triage") or w.get("status"),
                                                    w.get("model_label") or w.get("model"), w.get("cwd")))
         if not w.get("hidden") and (not said or said[0] in line):
@@ -788,6 +744,12 @@ def main() -> int:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if r.get("ok") or epic else 3
     if cli == "codex":
+        warning = None
+        if want:
+            try:
+                warning = claim_unique_name(key, cwd, want)[1]
+            except OSError as e:
+                warning = f"session name not checked ({e}): messages by name can reach the wrong card"
         r = type_in(key, text)
         card: dict = {}
         for _ in range(15):  # the thread id (the card's name for claims) comes once the prompt is taken
@@ -800,13 +762,10 @@ def main() -> int:
         out = {"key": key, "name": f"codex:{sid}" if card.get("transcript_path") else None, "host": host,
                "model": card.get("model") or None, "prompt": r}
         if not out["name"]:
-            out["warning"] = "no thread id on the board within 30 s: read the card's name off `cards` later"
-        if want:
-            try:
-                keep_name(cwd, key, want, now)
-            except OSError as e:
-                why = f"--name {want!r} not kept ({e}): the card is found only by its key"
-                out["warning"] = "; ".join(filter(None, [out.get("warning"), why]))
+            warning = "; ".join(filter(None, [warning, "no thread id on the board within 30 s: read the card's "
+                                                       "name off `cards` later"]))
+        if warning:
+            out["warning"] = warning
         print(json.dumps(out, ensure_ascii=False))
         return 0 if r.get("ok") else 3
     try:

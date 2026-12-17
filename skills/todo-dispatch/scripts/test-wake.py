@@ -38,14 +38,16 @@ class Board:
     def __init__(self):
         self.status = "idle"
         self.present = True
-        self.name = "proj-dispatcher"  # None: a Codex card, which the board shows nameless
+        self.name = "proj-dispatcher"
         self.sent: list[str] = []
+        self.every: list[float] = []  # each line's `every`: the timer it tells the board of
 
     def call(self, method, path, body=None):
         if path == "/api/windows":
             return {"windows": [{"key": "k1", "name": self.name, "session_id": "s1", "status": self.status}] if self.present else []}
         if path == "/api/windows/k1/prompt":
             self.sent.append(body["text"])
+            self.every.append(body["every"])
             return {"ok": True}
         raise AssertionError(path)
 
@@ -139,27 +141,22 @@ class Wake(unittest.TestCase):
     def test_without_a_name_the_card_is_the_one_holding_this_session(self):
         with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="s1"), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertEqual(wake.card("", self.repo)["key"], "k1")
+            self.assertEqual(wake.card("")["key"], "k1")
         with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="other"), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertIsNone(wake.card("", self.repo))
+            self.assertIsNone(wake.card(""))
 
-    def test_a_codex_card_is_found_by_its_thread_id_and_by_its_kept_name(self):
-        self.board.name = None
+    def test_a_codex_card_is_found_by_its_thread_id(self):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
         with mock.patch.dict(os.environ, {**env, "CODEX_THREAD_ID": "s1"}, clear=True), \
                 mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertEqual(wake.card("", self.repo)["key"], "k1")
-        with mock.patch.object(wake.dispatch, "call", self.board.call):
-            self.assertIsNone(wake.card("proj-dispatcher", self.repo))
-            wake.dispatch.keep_name(self.repo, "k1", "proj-dispatcher", {"k1"})
-            self.assertEqual(wake.card("proj-dispatcher", self.repo)["key"], "k1")
+            self.assertEqual(wake.card("")["key"], "k1")
 
     def test_round_sends_the_loop_line_once_due_and_restarts_the_count(self):
         self.assertEqual(self.tick(now=1000.0, every=1800), "quiet")
         self.assertEqual(self.tick(now=1000.0 + 1799, every=1800), "quiet")
         self.assertIn("sent", self.tick(now=1000.0 + 1800, every=1800))
-        self.assertEqual(self.board.sent, ["todo dispatch"])
+        self.assertEqual((self.board.sent, self.board.every), (["todo dispatch"], [1800]))
         self.assertEqual(self.tick(now=1000.0 + 1800 + 1799, every=1800), "quiet")
         self.assertEqual(len(self.board.sent), 1)
 

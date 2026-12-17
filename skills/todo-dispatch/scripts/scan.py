@@ -761,8 +761,6 @@ def main() -> int:
         snap = dispatch.call("GET", "/api/windows")
     except OSError as e:
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
-    for t in tops:
-        dispatch.named(snap["windows"], t)
     if a.lead:
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
