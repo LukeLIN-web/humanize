@@ -38,7 +38,7 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
 
 ## Sending
 
-- **Shell commands** to a remote shell go through `<skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> <timeout_s> '<command>'`, not a wrapper of your own. Before every command it asserts the pane is on `<host>`; the command travels base64-encoded, so any quoting, `!` and multiple lines arrive intact; it prints the output and exits with the command's status. Output taller than the pane is lost (rrun says so; the command still ran): redirect it to a file and read the file.
+- **Shell commands** to a remote shell go through `<skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> <timeout_s> '<command>'`, not a wrapper of your own. Before every command it asserts the pane is on `<host>`; the command travels base64-encoded, so any quoting, `!` and multiple lines arrive intact; it prints the output and exits with the command's status. Each call runs in its own subshell, so `cd` and `export` do not carry over to the next call: put the environment a command needs in the same call as that command. Output taller than the pane is lost (rrun says so; the command still ran): redirect it to a file and read the file.
 - **Remote agents and other text** (an agent of your own started on the remote after step 4, a prompt to it, an answer to an interactive program): `references/remote-agent.md`.
 
 ## Reading output / detecting completion
