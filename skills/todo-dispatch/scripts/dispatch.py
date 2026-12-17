@@ -9,26 +9,26 @@ card's key, session name and host.
 
 <host> `auto` picks the host by the Claude account's usage (pick_host): an account whose weekly
 use (all models) is at WEEK_FULL% or more or whose 5-hour window is at SESSION_FULL% or more is
-skipped; then
+skipped; then an Enterprise seat (the reading's account login says so) comes before every other
+account: it has no weekly cap (its weekly bar stays at 0% however much the seat is used, 2026-12-15:
+0% on day 7 of 7 with the 5-hour window at 35%), so what is left of its 5-hour window at each reset
+is lost, where a capped account's unused window stays in its week (user 2026-12-17「优先把 enterprise
+用完, 因为是 5 小时刷新的不用就浪费了.」). Among the seats, and then among the other accounts:
 the accounts whose 5-hour window is under SESSION_BUSY% come first; then the accounts that got no
 new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
 until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
 fewer cards. Fable use does not rank. An account with no
-weekly row (no weekly cap) comes after the capped ones, and so does an Enterprise seat (the
-reading's account login says so): its weekly bar stays at 0% however much the seat is used
-(2026-12-15: 0% on day 7 of 7, with the 5-hour window at 35%), so taken as a cap it read as a whole
-week unused and about to be lost, and every card went to it (user 2026-12-15「Claude 是错的, 实际上是
-Claude Enterprise account」). A reading with a limit whose heading is not
+weekly row (no weekly cap) comes after the capped ones. A reading with a limit whose heading is not
 a "Current …" one is taken as not read: a redrawn /usage panel once put a pace mark in each bar,
 the board read the mark as every heading, and an account at its weekly cap read as one with none
 and got a card that stopped at once. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
 the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
 as each account's own week is what has to be used up before it resets. An Enterprise seat's window
-is taken as ENTERPRISE_SCALE (a sixth of Max 20x), so it goes after any Max account with its window
-less than half used; as even an empty one so scaled is past SESSION_FULL, a seat is skipped on its
-own reading reaching SESSION_FULL instead, and of two seats the emptier goes first. A task that runs a
+is taken as ENTERPRISE_SCALE (a sixth of Max 20x); as even an empty one so scaled is past SESSION_FULL,
+a seat is skipped on its own reading reaching SESSION_FULL instead, and of two seats the emptier goes
+first. A task that runs a
 skill (`--skill <name>`, else the `/<plugin>:<skill>` or `/<skill>` its prompt starts with) whose
 SKILL_COST row gives a p90 per invocation also skips the accounts whose 5-hour window, so scaled, has
 less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole window or more opens
@@ -440,7 +440,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     best = None
     if ok:
         def tier(r: dict) -> tuple:
-            return r["session"] >= SESSION_BUSY, r["fresh"], r["week"] is None
+            return not r["seat"], r["session"] >= SESSION_BUSY, r["fresh"], r["week"] is None
         first = min(map(tier, ok))
         pool = [r for r in ok if tier(r) == first]
         best = min(pool, key=lambda r: (-r["pace"], r["session"], r["cards"]))

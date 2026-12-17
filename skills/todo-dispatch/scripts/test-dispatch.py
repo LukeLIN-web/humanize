@@ -691,6 +691,14 @@ class DispatchAuto(unittest.TestCase):
         self.assertEqual(out["host"], "b")
         self.assertIn("一整窗装不下，只开在 5 小时窗还空着的账号", err)
         self.assertIn("跳过：5 小时窗 1%，剩 99% 装不下 heavy 一次的 p90（120%）", err)
+        with open(table, "w") as f:  # a seat goes first, but its window, a sixth of Max 20x, cannot hold 60%
+            f.write(f"skill\tn\tmedian\tp90\tmax\nheavy\t5\t1\t{0.6 * dispatch.WINDOW_TOKENS:.0f}\t9\n")
+        BOARD.usage.update(a=reading(0, session=0, account="s"))
+        BOARD.usage["a"]["account"]["login"] = "Claude Enterprise account"
+        BOARD.windows.clear()
+        rc, out, err = self.auto(None, slash)
+        self.assertEqual(out["host"], "b")
+        self.assertIn("跳过：5 小时窗 0%（Enterprise，约 1/6 个 Max 20x，按 20x 算 83%），剩 17% 装不下 heavy", err)
 
     def test_either_cli_opens_on_the_side_with_more_quota_left(self):
         def codex(week: int) -> dict:
@@ -722,33 +730,33 @@ class DispatchAuto(unittest.TestCase):
             self.assertEqual(dispatch.main(), 1)
         self.assertIn("give `auto`", err.getvalue())
 
-    def test_an_enterprise_seat_ranks_as_having_no_weekly_cap(self):
+    def test_an_enterprise_seat_goes_first(self):
         seat = reading(0, session=35, resets=resets_in(10))
         seat["account"] = {"login": "Claude Enterprise account", "email": "s"}
-        BOARD.usage.update(a=seat, b=reading(60, fable=60), c=reading(100))
+        BOARD.usage.update(a=seat, b=reading(60, fable=60, resets=resets_in(10)), c=reading(100))
         rc, out, err = self.auto()
-        self.assertEqual(out["host"], "b")  # read as a cap, a's untouched week lost in 10 h would win
-        self.assertRegex(err, r"账号 a：无周上限（Enterprise 席位，周那行不计）")
+        self.assertEqual(out["host"], "a")  # b's week waits; what is left of a seat's window is lost every 5 h
+        self.assertRegex(err, r"账号 a：无周上限（Enterprise 席位，周那行不计）[^\n]*；选中")
         BOARD.windows.clear()
-        BOARD.usage.update(b=reading(96))
-        self.assertEqual(self.auto()[1]["host"], "a")  # still opens when no capped account can
+        seat["limits"][0]["used"] = 80
+        self.assertEqual(self.auto()[1]["host"], "b")  # a seat is skipped on its own window reaching 80%
 
     def test_an_enterprise_seat_window_counts_as_a_sixth_of_max_20x(self):
         def seat(session):
             r = reading(0, session=session)
             r["account"] = {"login": "Claude Enterprise account", "email": f"s{session}"}
             return r
-        BOARD.usage.update(a=seat(0), b=reading(60, fable=60, session=45), c=reading(100))
+        BOARD.usage.update(a=seat(0), b=reading(60, fable=60, session=0), c=seat(40))
         rc, out, err = self.auto()
-        self.assertEqual(out["host"], "b")  # an empty seat holds less than half a Max 20x window
+        self.assertEqual(out["host"], "a")  # seats first, the emptier one
         self.assertIn("5 小时窗 0%（Enterprise，约 1/6 个 Max 20x，按 20x 算 83%）", err)
-        BOARD.windows.clear()
-        BOARD.usage.update(a=seat(40), b=reading(96), c=seat(10))
-        self.assertEqual(self.auto()[1]["host"], "c")  # still opens on a seat, the emptier one
+        self.assertEqual(self.auto()[1]["host"], "c")  # a got a card a moment ago: the other seat
+        BOARD.windows["a:1"] = {**BOARD.windows.pop("a:999"), "key": "a:1"}  # the fake board's next card is a:999 again
+        self.assertEqual(self.auto()[1]["host"], "a")  # both did: still a seat, the emptier
         BOARD.windows.clear()
         BOARD.usage.update(a=seat(80), c=seat(85))
         rc, out, err = self.auto()
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(out["host"], "b")
         self.assertRegex(err, r"账号 a：[^\n]*跳过：5 小时窗 80%")
 
     def test_reset_times_read(self):
