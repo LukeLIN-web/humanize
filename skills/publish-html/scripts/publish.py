@@ -1,7 +1,7 @@
 """Plan the Artifact publishes of a repo's HTML pages: which pages changed since this checkout last published them,
 which of their files to upload or remove, and which page rules a page breaks.
 
-The Artifact tool exists only inside a Claude session, so this script does not publish: the publish-html skill runs it,
+The artifact tools exist only inside a Claude session, so this script does not publish: the publish-html skill runs it,
 publishes each item, then records it with --mark. The pages and their URLs live in the repo's docs/html/publish.json;
 what was published is a local cache next to it (.published.json, untracked), and losing it only makes the next run
 publish unchanged pages again. Run from the repo root.
@@ -13,12 +13,16 @@ publish unchanged pages again. Run from the repo root.
 A page whose URL is null was never published on that account. It is left out of the list: a page is first published
 only when the user names it (user 2026-12-08: never-published pages are not published), and --new is how it is named.
 
+An item's batches are publish_files calls: each one's files and remove go into the call as they are. The page itself is
+index.html, the file its link opens, whatever its local name.
+
 Each item carries, beside its url, the account the session publishes as (the login email before the @): a URL of
 another account reads as "artifact not found", and the account name says whose page it is. allow_accounts and
 accounts are keyed by that name, since what a host can publish to follows its login, which can change. A host whose
 account is not in allow_accounts publishes nothing: the listing works out what the allowed accounts still have to
 publish (the cache is per checkout, shared by every host that mounts it), prints [] when that is nothing, and
-otherwise exits naming those pages and the page that says how to publish from another host.
+otherwise exits naming those pages and, from the fleet config, the command to run on each host that is logged in to an
+allowed account and trusts this repo.
 
 publish.json:
     {"title_prefix": "Proj_",                  # every page's <title> starts with it
@@ -30,23 +34,28 @@ publish.json:
                "code/vis/index.html": {"url": "…", "files": ["media/*.mp4"], "capabilities": {"downloads": true}},
                "docs/html/todo.html": {"url": "…", "public": false},
                "docs/html/new.html": {"url": null}}}
-    files are globs relative to the page's directory; url null is a page not yet published there (see --new); capabilities is the page's
-    runtime capability declaration, sent with every publish of it. An accounts copy takes its
-    files from the page's entry in pages and is cached apart (page@account), so two accounts never mark each other done.
+    files are globs relative to the page's directory; url null is a page not yet published there (see --new); capabilities is what
+    the page declares through declare_capabilities (a publish leaves the live declaration as it is). An accounts copy
+    takes its files from the page's entry in pages and is cached apart (page@account), so two accounts never mark each
+    other done.
 """
 import glob
 import hashlib
 import json
 import os
 import re
+import shlex
 import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "skill-trace-review", "scripts"))
+import extract  # noqa: E402
 
 MANIFEST = os.path.join("docs", "html", "publish.json")
 STATE = os.path.join("docs", "html", ".published.json")
 TEXT = (".html", ".js", ".css", ".json", ".svg")
-BATCH_BYTES = 60e6  # one publish carries at most 64 MB and 255 files
-ELSEWHERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "references",
-                         "publish-from-another-host.md")
+BATCH_BYTES = 60e6  # one publish carries at most 64 MB and 256 files
+ELSEWHERE = os.path.join(os.path.dirname(HERE), "references", "publish-from-another-host.md")
 
 
 def read(path):
@@ -92,29 +101,62 @@ def problems(cfg, page, files, public):
 
 
 def batches(files):
-    """split {published path: source or None} into publishes under the size and count limits"""
-    out, cur, size = [], {}, 0
+    """split {published path: source, or None to remove it} into publish_files calls under the size and count limits"""
+    out, size = [], 0
     for pub, path in files.items():
         n = os.path.getsize(path) if path else 0
-        if cur and (size + n > BATCH_BYTES or len(cur) >= 250):
-            out.append(cur)
-            cur, size = {}, 0
-        cur[pub] = path
+        if not out or size + n > BATCH_BYTES or len(out[-1]["files"]) + len(out[-1]["remove"]) >= 250:
+            out.append({"files": [], "remove": []})
+            size = 0
+        if path:
+            out[-1]["files"].append({"as": pub, "path": path})
+        else:
+            out[-1]["remove"].append(pub)
         size += n
-    return out + [cur]
+    return out
 
 
 def load():
     return json.loads(read(STATE)) if os.path.exists(STATE) else {}
 
 
-def account():
-    """the claude.ai account claude on this host is logged in as, or None when it has no claude.ai login"""
-    path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
+def login(home):
+    """what claude under this home is: its claude.ai account, or None without a login, and the paths it trusts"""
     try:
-        return json.loads(read(path))["oauthAccount"]["emailAddress"].split("@")[0]
-    except (OSError, KeyError, TypeError):
-        return None
+        d = json.loads(read(os.path.join(home, ".claude.json")))
+    except (OSError, ValueError):
+        return None, []
+    email = (d.get("oauthAccount") or {}).get("emailAddress")
+    return (email.split("@")[0] if email else None,
+            [p for p, v in d.get("projects", {}).items() if v.get("hasTrustDialogAccepted")])
+
+
+def elsewhere(allow, args):
+    """how to publish as one of the accounts in `allow`: a command per host logged in to one, else who each host is"""
+    fleet = extract.fleet().get("dispatch", {})
+    before, _, after = fleet.get("homes", "").partition("<NN>")
+    if not before:
+        return f"换台登录这些账号的机器发，做法见 {ELSEWHERE}"
+    commands, others = [], []
+    repo = os.stat(".").st_ino  # a symlink or an NFS mount of this repo is another path to the same inode
+    for home in extract.homes():
+        if not home.startswith(before):  # this host's own ~, which has its path under `homes` too
+            continue
+        host = home.removeprefix(before).removesuffix(after)
+        who, trusted = login(home)
+        paths = [p for p in trusted if os.path.isdir(p) and os.stat(p).st_ino == repo]
+        if host in fleet.get("no_card_hosts", {}):
+            others.append(f"{host} {who or '没登录'}（集群配置写了不在这台起 claude）")
+        elif who not in allow:
+            others.append(f"{host} {who or '没登录'}")
+        elif not paths:
+            others.append(f"{host} {who}（没信任过本仓库：先在那台的仓库根手动开一次 claude，接受提示）")
+        else:
+            commands.append(f"主机 {host}（账号 {who}）：cd {shlex.quote(paths[0])} && git log -1 --format=%h && "
+                            f"PUBLISH_HTML_MODEL=haiku bash {shlex.join([os.path.join(HERE, 'publish.sh'), *args])}")
+    if commands:
+        return "\n".join([f"在登着名单里账号的机器上跑下面的命令，做法见 {ELSEWHERE}", *commands])
+    return "没有机器登着名单里的账号，这次不发。各机登的账号：" + "、".join(others)
 
 
 def target(cfg, who):
@@ -134,12 +176,12 @@ def plan(cfg, pages, key, who, new=()):
         was = state.get(page + key, {})
         now = {pub: sha(path) for pub, path in files.items()}
         name = os.path.basename(page)
-        upload = {pub: os.path.abspath(files[pub]) for pub in now if pub != name and was.get(pub) != now[pub]}
+        upload = {pub: os.path.abspath(path) for pub, path in files.items() if pub != name and was.get(pub) != now[pub]}
         removed = {pub: None for pub in was if pub not in now}
         if was.get(name) == now[name] and not upload and not removed:
             continue
-        items.append({"page": page, "url": p["url"], "account": who, "file_path": os.path.abspath(page),
-                      "files": batches({**upload, **removed}), "capabilities": p.get("capabilities"),
+        items.append({"page": page, "url": p["url"], "account": who, "capabilities": p.get("capabilities"),
+                      "batches": batches({"index.html": os.path.abspath(page), **upload, **removed}),
                       "problems": problems(cfg, page, files, p.get("public", True))})
     return items
 
@@ -153,25 +195,27 @@ def mark(pages, key, page):
 
 if __name__ == "__main__":
     if not os.path.exists(MANIFEST):
-        sys.exit(f"没有 {MANIFEST}：在仓库根跑；项目还没接入就照 publish-html 的 SKILL.md 末段建它，格式见 {os.path.abspath(__file__)} 开头")
+        sys.exit(f"没有 {MANIFEST}：在仓库根跑；项目还没接入就照 publish-html 的 "
+                 f"references/multi-file-and-new-pages.md 建它，格式见 {os.path.abspath(__file__)} 开头")
     cfg = json.loads(read(MANIFEST))
-    who = account()
+    who, _ = login(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"))
+    args = sys.argv[1:]
+    marking = args[:1] == ["--mark"]
+    new = args[1:] if args[:1] == ["--new"] else []
     allow = cfg.get("allow_accounts")
-    if allow is not None and who not in allow:
-        waiting = [f"{item['page']}（{a}）" for a in allow for item in plan(cfg, *target(cfg, a), a)]
-        if not waiting and not sys.argv[1:]:
-            print("[]")
-            sys.exit(0)
-        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发。"
-                 + (f"名单里的账号还有这些页要发：{'、'.join(waiting)}。" if waiting else "")
-                 + f"换台登录这些账号的机器发，做法见 {ELSEWHERE}")
-    pages, key = target(cfg, who)
-    if sys.argv[1:2] == ["--mark"]:
-        for page in sys.argv[2:]:
+    allowed = allow is None or who in allow
+    accounts = [who] if allowed else allow
+    unknown = [page for page in new if not any(page in target(cfg, a)[0] for a in accounts)]
+    if unknown:
+        sys.exit(f"{', '.join(unknown)} 不在要发的页里（publish.json 的 pages 或 accounts）：先登记再 --new")
+    if allowed and marking:
+        pages, key = target(cfg, who)
+        for page in args[1:]:
             mark(pages, key, page)
-    else:
-        new = sys.argv[2:] if sys.argv[1:2] == ["--new"] else ()
-        unknown = [page for page in new if page not in pages]
-        if unknown:
-            sys.exit(f"{', '.join(unknown)} 不在这个账号要发的页里（publish.json 的 pages 或 accounts）：先登记再 --new")
-        print(json.dumps(plan(cfg, pages, key, who, new), ensure_ascii=False, indent=1))
+        sys.exit()
+    items = [item for a in accounts for item in plan(cfg, *target(cfg, a), a, new)]
+    if not allowed and (items or marking):
+        waiting = "、".join(f"{item['page']}（{item['account']}）" for item in items)
+        sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发。"
+                 + (f"名单里的账号还有这些页要发：{waiting}。" if waiting else "") + elsewhere(allow, args if new else []))
+    print(json.dumps(items, ensure_ascii=False, indent=1))
