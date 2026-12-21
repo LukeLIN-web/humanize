@@ -1,8 +1,9 @@
 """What has grown since the last round, and what is installed where against what is used.
 
     python3 inventory.py growth <run dir | since YYYY-MM-DD> <repo> [<repo> ...]
-      (a run dir stands for the time the round before it took its diffs: the mtime of growth.tsv,
-       else skills.tsv, in the previous dated directory beside it; else that directory's date)
+      (a run dir stands for the time the last finished round before it took its diffs: the mtime of
+       growth.tsv, else skills.tsv, in the latest earlier dated directory beside it that has a
+       report.md; else that directory's date)
     python3 inventory.py installs <skills.tsv from `extract.py <dir> --list --days 30`>
 
 growth: each skill whose SKILL.md or references/ has commits since <since>: the bytes of SKILL.md
@@ -168,16 +169,18 @@ def installs(tsv):
 
 
 def since_of(arg):
-    """A date means its midnight. A run dir means the time the previous round beside it took its diffs
-    (mtime of its growth.tsv, else skills.tsv), so commits that round already reviewed are not counted
-    again; a previous round with neither file falls back to its date."""
+    """A date means its midnight. A run dir means the time the last finished round beside it took its
+    diffs (mtime of its growth.tsv, else skills.tsv), so commits that round already reviewed are not
+    counted again; with neither file it falls back to its date. A round without report.md was cut off
+    and reviewed little, so its commits still count."""
     if not os.path.isdir(arg):
         return f"{arg} 00:00"
     run = os.path.abspath(arg)
     name, parent = os.path.basename(run), os.path.dirname(run)
-    before = sorted(d for d in os.listdir(parent) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and d < name)
+    before = sorted(d for d in os.listdir(parent) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and d < name
+                    and os.path.isfile(os.path.join(parent, d, "report.md")))
     if not before:
-        sys.exit(f"growth: no earlier round beside {run}; give the date instead")
+        sys.exit(f"growth: no earlier round with a report.md beside {run}; give the date instead")
     for f in ("growth.tsv", "skills.tsv"):
         path = os.path.join(parent, before[-1], f)
         if os.path.isfile(path):
