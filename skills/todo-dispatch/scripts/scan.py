@@ -22,11 +22,13 @@ git, gh and the board are only read. What it compares with the last round:
 - the default branch against origin (ls-remote), listed again only once HEAD or origin moved,
   and the commits since last round that look like friction: a revert, someone else's merge of origin;
 - the newest run of each CI workflow on the default branch, when it newly failed;
-- the repo's cards (cwd in the repo, or named `<repo dir>-…`; not the lead, `…-lead`): appeared,
+- the repo's cards (cwd in the repo, or named `<repo dir>-…`; not the lead's, scan_lead): appeared,
   gone, asking (a turn ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing
-  into one (one line per card), Stop hook feedback looping one, one hitting a usage limit; the
-  lead: the same for each dispatcher card, one that is not on the board, any card hitting the Fable
-  limit;
+  into one (one line per card), Stop hook feedback looping one, one stopped on a usage limit or a lost
+  login; the lead: the same for each dispatcher card, one that is not on the board or stopped, any card
+  hitting the Fable limit;
+- (a dispatcher) the lead's card (lead_name), every round it is not on the board or stopped, with what
+  reopens it: nobody above the lead would (2026-12-20 it answered 「Not logged in」 for 22 hours);
 - what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
   「待 user 拍板」 when it is new or edited; the first round of a day lists again every card still
   asking and every row, so the report's 等 user part is this output and nothing kept in mind; a
@@ -72,6 +74,7 @@ import gpu_queue
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "gpu-priority", "scripts"))
 import board_gpus  # noqa: E402  its free_cards is what a free card is (no job, no claim; MPS daemons are no job)
+DISPATCH = f"python3 {os.path.join(HERE, 'dispatch.py')}"
 SKILLS = {"todo-dispatch": os.path.join(HERE, "..", "SKILL.md"),
           "gpu-priority": os.path.join(HERE, "..", "..", "gpu-priority", "SKILL.md")}
 ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
@@ -270,7 +273,7 @@ def in_repo(top: str):
 
     def pick(w: dict) -> bool:
         name = w.get("name") or ""
-        return w.get("session_id") != me and not name.endswith("-lead") and (
+        return w.get("session_id") != me and not re.search("-lead(-|$)", name) and (
             os.path.realpath(w.get("cwd") or "/").startswith(top) or name.startswith(base))
     return pick
 
@@ -353,38 +356,68 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
             keep["relays"][log] = [len(data), stopped]
 
 
-def scan_idea2todo(cards: dict, base: str, last: dict, out: list[str], keep: dict, now: float) -> None:
+def scan_idea2todo(cards: dict, top: str, last: dict, out: list[str], keep: dict, now: float) -> None:
     """Every IDEA2TODO a card named `<repo dir>-idea2todo-…` runs /idea2todo on the repo. Due from the
     last time this line was printed; while the previous such card is still working it waits for it."""
     keep["idea2todo"] = last.get("idea2todo", 0)
-    mine = [c for c in cards.values() if c["name"].startswith(base + "-idea2todo-")]
+    mine = [c for c in cards.values() if c["name"].startswith(os.path.basename(top) + "-idea2todo-")]
     if now - keep["idea2todo"] < IDEA2TODO or any(c["class"] == "working" for c in mine):
         return
     keep["idea2todo"] = now
-    out.append("idea2todo 到点：照「idea2todo 定时一张」开一张卡"
-               + (f"（上一张还在：{'、'.join(c['name'] for c in mine)}，先照那一段关掉）" if mine else ""))
+    out.append(f"idea2todo 到点：`{DISPATCH} idea2todo {top}`，user 答过上一张的问题就加 `--note <原话和时间>`"
+               + (f"（上一张还在：{'、'.join(c['name'] for c in mine)}，先照「idea2todo 定时一张」关掉）" if mine else ""))
+
+
+def lead_name() -> str | None:
+    """The lead's session name: `<dir of the first of dispatch.repos>-lead`, the repo its card works in; None
+    in a fleet that lists no repos, which has no lead."""
+    repos = dispatch.FLEET.get("dispatch", {}).get("repos")
+    return os.path.basename(repos[0].rstrip("/")) + "-lead" if repos else None
+
+
+def scan_lead(snap: dict, down: set[str], last: dict, out: list[str], keep: dict) -> None:
+    """A dispatcher's view of the lead's card: every round it is gone (unless its host stopped
+    answering) or stopped on a notice, with the command that reopens it. A lead under a longer name
+    (`…-lead-<what>`, opened while the old card still held the name) counts as the lead."""
+    name = lead_name()
+    if not name:
+        return
+    cards = [w for w in snap["windows"] if re.fullmatch(re.escape(name) + "(-.*)?", w.get("name") or "")]
+    keep["lead"] = str(cards[0].get("host")) if cards else last.get("lead")
+    if any(not dispatch.notice(w.get("current_task")) for w in cards) or not cards and keep["lead"] in down:
+        return
+    top, w = dispatch.FLEET["dispatch"]["repos"][0], cards[0] if cards else None
+    out.append((f"主派单员停了：{w['name']}（{w['key']}）「{short(w['current_task'], 60)}」" if w else f"主派单员停了：{name} 不在 board 上")
+               + "。你当轮换账号重开，不问 user："
+               + (f"先 `{DISPATCH} tl {w['key']} 60 1500` 抄出它停着时收到、没处理的话，再 " if w else "")
+               + f"`{DISPATCH} auto {top} <派单文件> --name {name} --autocompact 180000`（"
+               + ("它跳过停着那张的账号、关掉那张；" if w else "") + "别的派单员已经重开就拒开，那就不用再做）。派单单段："
+               f"「我是 <你的会话名>（<主机>），派单员。你是主派单员 {name}，接着停了的上一张干：用 Skill 调 humanize:todo-dispatch "
+               "整篇读完，照「主派单员」那层做，再用 Skill 调 humanize:gpu-priority 读一次。起手：CronCreate 每 30 分钟、"
+               "prompt `todo lead`、recurring，不起 wake.py。然后跑第一轮。<上一张没处理的话，连谁发的>」")
 
 
 def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, out: list[str], keep: dict,
                      again: bool) -> str:
-    """The lead's view of each repo's dispatcher card: what scan_cards reports, and one not on the
-    board (unless its host stopped answering), every round until it is."""
+    """The lead's view of each repo's dispatcher card: what scan_cards reports, and, every round until
+    it is reopened, one not on the board (unless its host stopped answering) or stopped on a notice."""
     want = {os.path.basename(t) + "-dispatcher": t for t in tops}
     cards = scan_cards(snap, lambda w: w.get("name") in want, down, last, out, keep, again)
     there = {c["name"] for c in cards.values()}
     hidden = {p["name"] for p in last.get("cards", {}).values() if p.get("host") in down}
     for name, top in want.items():
         if name not in there | hidden:
-            out.append(f"派单员不在：{name}（{top}）：照「主派单员」开一张")
+            out.append(f"派单员不在：{name}（{top}）：照「主派单员」第 1 步开一张")
+    for w in snap["windows"]:
+        if w["key"] in cards and (why := dispatch.notice(w.get("current_task"))):
+            out.append(f"派单员停了：{w['name']}（{w['key']}）「{short(why, 60)}」：照「主派单员」第 1 步换账号重开")
     return f"派单员 {len(there)}/{len(want)} 张"
 
 
-def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None,
-                   heads=frozenset()) -> dict:
+def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: list[str], skip=None) -> dict:
     """What reached each card's timeline since the last round. For a card of `outs` (key -> the
-    lines it goes to): hitting a usage limit, Stop hook loops and what a person typed; with `outs`
-    empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take,
-    and a dispatcher (a name in `heads`) hitting any limit: nobody below the lead acts on that.
+    lines it goes to): stopping on a usage limit or a lost login, Stop hook loops and what a person typed;
+    with `outs` empty (the lead), a card hitting the Fable limit that `skip` (a dispatcher's repo) does not take.
     Returns the timelines of the cards of `outs`, key -> events, oldest first."""
     me = dispatch.session_id()
 
@@ -403,13 +436,10 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
         name, mine = w.get("name") or w["key"], outs.get(w["key"])
         fresh = sorted((e for e in events if since_iso and (e.get("ts") or "") > since_iso), key=lambda e: e["ts"])
         # only what the card itself wrote: one that reads another card's notice has not stopped
-        hit = next((e for e in reversed(fresh) if e.get("kind") == "assistant_text"
-                    and dispatch.LIMIT.search(e.get("text") or "")), None)
-        if hit and not outs and name in heads:
-            out.append(f"派单员撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」："
-                       "照「主派单员」第 1 步关掉、换账号重开")
-        elif hit and (mine is not None or not outs and "fable limit" in hit["text"].lower()):
-            out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(dispatch.LIMIT.search(hit['text'])[0], 50)}」")
+        hit = next((why for e in reversed(fresh) if e.get("kind") == "assistant_text"
+                    and (why := dispatch.notice(e.get("text")))), None)
+        if hit and (mine is not None or not outs and "fable limit" in hit.lower()):
+            out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(hit, 60)}」")
         if mine is None:
             continue
         spins = sum(1 for e in fresh if e.get("kind") == "user_text" and (e.get("text") or "").startswith("Stop hook"))
@@ -546,8 +576,8 @@ def scan_turns(snap: dict, cards: dict, events: dict, owners, last: dict, out: l
                 said = next((t["said"] for t in reversed(run) if t["said"]), "")
                 what = (f"{card['name']}（{card['host']}）{hours / 3600:.1f} 小时里只被到期的监视器、定时器这类叫醒 "
                         f"{len(run)} 次，没人输入，名下没有在跑、在排的 GPU 作业；最近一句：「{short(said, 80)}」")
-                out.append(f"卡 空等 5 小时：{what}：在等卡（排队或机器不应答）就照 5 小时那条收尾" if s["idle"][1] == STILL
-                           else f"卡 空等：{what}：读它在等什么（第 7 步「空等」）")
+                out.append(f"卡 空等 5 小时：{what}：在等卡（排队或机器不应答）就照 close-cards.md「等卡 5 小时以上」收尾" if s["idle"][1] == STILL
+                           else f"卡 空等：{what}：照 close-cards.md「等卡 5 小时以上」读它在等什么")
         if s:
             state[key] = s
 
@@ -651,7 +681,7 @@ def scan_queued(snap: dict, ours: dict[str, str], owners, last: dict, out: list[
         t0 = min(t for t, _ in xs)
         if now - t0 >= STILL > last.get("now", 0) - t0:
             out.append(f"GPU 排队 5 小时：{ours[key]}（{'、'.join(sorted({h for _, h in xs}))}，"
-                       f"排了 {(now - t0) / 3600:.1f} 小时）：照 5 小时那条收尾")
+                       f"排了 {(now - t0) / 3600:.1f} 小时）：照 close-cards.md「等卡 5 小时以上」收尾")
 
 
 def scan_gpus(snap: dict, plan: str, last: dict, out: list[str], keep: dict, now: float) -> str:
@@ -770,9 +800,7 @@ def main() -> int:
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
         repo_of = [in_repo(t) for t in tops]
-        heads = {os.path.basename(t) + "-dispatcher" for t in tops}
-        scan_timelines(snap, last.get("ts", ""), {}, out,
-                       lambda w: w.get("name") not in heads and any(p(w) for p in repo_of), heads)
+        scan_timelines(snap, last.get("ts", ""), {}, out, lambda w: any(p(w) for p in repo_of))
         scan_fable(snap, out, notes)
         try:
             with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
@@ -786,7 +814,8 @@ def main() -> int:
         down = scan_hosts(snap, last, [], keep)  # only to tell a card gone from its host not answering
         cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
         summary.append(f"本仓 {len(cards)} 张卡")
-        scan_idea2todo(cards, os.path.basename(tops[0]), last, out, keep, now)
+        scan_lead(snap, down, last, out, keep)
+        scan_idea2todo(cards, tops[0], last, out, keep, now)
         events = scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
         owners = gpu_owners(snap, events)
         scan_queued(snap, {k: c["name"] for k, c in cards.items()}, owners, last, out, now)

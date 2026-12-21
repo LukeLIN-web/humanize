@@ -284,6 +284,10 @@ class Scan(unittest.TestCase):
         # a card that reads another card's limit notice in a tool result has not hit one
         self.board.events["h:1"].append(line("--- You've hit your 5-hour limit · resets 12pm", kind="tool_result"))
         self.assertNotIn("撞限", self.scan())
+        self.board.events["h:1"].append(line("proj-w02 停在「Not logged in · Please run /login」，换账号重开", kind="assistant_text"))
+        self.assertNotIn("撞限", self.scan())  # nor has one that writes about another's
+        self.board.events["h:1"].append(line("Not logged in · Please run /login", kind="assistant_text"))
+        self.assertIn("撞限：proj-w01（h）「Not logged in · Please run /login」", self.scan())
 
     def test_fable_cards_on_a_used_up_account(self):
         self.board.windows = [{"key": "h:1", "host": "h", "cwd": "/x", "name": "a", "model": "claude-fable-5-2"},
@@ -390,7 +394,7 @@ class Scan(unittest.TestCase):
         self.edit_state(now=now - 120)  # the last round saw it queued under 5 hours on g
         out = self.scan()
         self.assertEqual(out.count("GPU 排队 5 小时"), 1)
-        self.assertIn("GPU 排队 5 小时：proj-w01（g、h，排了 5.0 小时）：照 5 小时那条收尾", out)
+        self.assertIn("GPU 排队 5 小时：proj-w01（g、h，排了 5.0 小时）：照 close-cards.md「等卡 5 小时以上」收尾", out)
         self.assertNotIn("other-x", out)
         self.assertQuiet(self.scan())
 
@@ -412,9 +416,9 @@ class Scan(unittest.TestCase):
         seen = self.rounds(t0, timeline(t0, STUCK), range(0, 601, 30))
         self.assertEqual([m for m, _ in seen], [150, 330, 570], seen)
         self.assertRegex(seen[0][1], r"^卡 空等：proj-w80（h）2\.3 小时里只被到期的监视器、定时器这类叫醒 5 次，没人输入，"
-                                     r"名下没有在跑、在排的 GPU 作业；最近一句：「Training is still waiting.*：读它在等什么")
+                                     r"名下没有在跑、在排的 GPU 作业；最近一句：「Training is still waiting.*：照 close-cards.md「等卡 5 小时以上」读它在等什么")
         self.assertRegex(seen[1][1], r"^卡 空等 5 小时：proj-w80（h）5\.3 小时里.* 12 次.*：在等卡（排队或机器不应答）"
-                                     r"就照 5 小时那条收尾$")
+                                     r"就照 close-cards.md「等卡 5 小时以上」收尾$")
         self.assertTrue(seen[2][1].startswith("卡 proj-w80 在问 user（没带【等 user 定】，连着 3 次回话都在问、没人答）："
                                               "「There's still a choice for you: wait for <host> to recover"), seen)
         self.edit_state(date="2000-01-01")
@@ -478,7 +482,7 @@ class Scan(unittest.TestCase):
         self.assertEqual(seen, [(120, "卡 proj-w80：在问：要换成 C 吗")])  # the board shows it: scan_cards' line
 
     def test_idea2todo_is_due_every_interval_and_waits_for_the_last_one(self):
-        self.assertIn("idea2todo 到点", self.scan())  # the first round: none has run yet
+        self.assertIn(f"dispatch.py idea2todo {self.repo}`", self.scan())  # the first round: none has run yet
         self.assertQuiet(self.scan())
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-idea2todo-1212-1300", "triage": "working"}
         self.board.windows = [card]
@@ -580,6 +584,40 @@ class Scan(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.scan(self.repo, side)
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_the_lead_lists_a_stopped_dispatcher_every_round_until_it_works_again(self):
+        card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-dispatcher", "triage": "working",
+                "current_task": "派了两张卡"}
+        self.board.windows = [card]
+        self.lead()
+        self.assertQuiet(self.lead())
+        for said in ("You've hit your 5-hour limit · resets 3pm", "Not logged in · Please run /login",
+                     "API Error: 403 Your role does not include access to this feature. Contact your administrator."):
+            card["current_task"] = said
+            for _ in range(2):
+                self.assertIn("派单员停了：proj-dispatcher（h:1）「" + said[:40], self.lead())
+        card["current_task"] = "side 那张停在「Not logged in · Please run /login」，已经换账号重开"
+        self.assertQuiet(self.lead())
+
+    def test_a_dispatcher_lists_a_lead_that_is_gone_or_stopped(self):
+        lead = {"key": "g:7", "host": "g", "cwd": self.repo, "name": "proj-lead", "current_task": "转了一句"}
+        self.board.windows = [lead]
+        with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"repos": [self.repo, "/elsewhere/side"]}}):
+            self.scan()
+            self.assertQuiet(self.scan())
+            lead["current_task"] = "Not logged in · Please run /login"
+            for _ in range(2):  # every round until it is reopened
+                out = self.scan()
+                self.assertIn("主派单员停了：proj-lead（g:7）「Not logged in · Please run /login」", out)
+            self.assertIn("dispatch.py tl g:7 60 1500`", out)
+            self.assertIn(f"dispatch.py auto {self.repo} <派单文件> --name proj-lead --autocompact 180000`", out)
+            self.board.windows = [lead, {**lead, "key": "g:8", "name": "proj-lead-2", "current_task": "接手了"}]
+            self.assertQuiet(self.scan())  # reopened under a longer name while the old card still had this one
+            self.board.windows = []
+            self.assertIn("主派单员停了：proj-lead 不在 board 上", self.scan())
+            with mock.patch.object(scan, "scan_hosts", lambda *a: {"g"}):
+                self.assertQuiet(self.scan())  # its host stopped answering: no telling
+        self.assertQuiet(self.scan())  # a fleet that lists no repos has no lead
 
     def test_a_newly_failed_ci_run_is_reported_once(self):
         runs = [{"databaseId": 2, "name": "ci", "status": "completed", "conclusion": "failure",

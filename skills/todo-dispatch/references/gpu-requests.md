@@ -1,0 +1,9 @@
+# GPU requests（todo-dispatch 第 6 步）
+
+**GPU requests**. Give the worker the queue command in the dispatch. Before waiting for permission, run
+`python3 <skill>/scripts/gpu_queue.py request REPO-TASK-PHASE --repo REPO --digest SHA --minutes WALL --need HOST:COUNT:CUDA,CUDA --note TEXT`.
+Use the short hostname from the target OS, the maximum concurrent claim and explicit eligible CUDA ordinals. Repeat `--need` for required hosts. Include the handoff estimate and restart unit in the note. While preparing, pass `--missing TEXT`. Repeat the same request without that option when ready. A new dispatcher inherits the original clock. Use a new phase for changed inputs. A chat message alone does not register a request.
+
+Both scans list unanswered requests every round. The lead alone decides in the fleet plan. For approval place the exact generated grant line alone under the current section. For a delay, put the output of `gpu_queue.py block JOB --minutes M REASON` there instead. Replace the previous decision. Keep explanations on separate lines. Preserve existing active lines. Only one lead signs decisions across handovers. On an expired block, conflict, wait longer than the run, scope mismatch or possible cycle, recheck the live allocation. Give the final card to the job that can finish and unblock the others first. A warning never authorizes a release.
+
+Use `gpu_queue.py check JOB --digest SHA` for readiness. Add `--wait` to park a controller off the GPU host until the lead grants it. An expired block triggers review and keeps waiting. On the target run `gpu_queue.py launch JOB --digest SHA --need-gb G [--hold] -- COMMAND ...`. It checks the plan before registration and again inside the claim. Set `--count N` for a smaller phase in that grant. Keep normal host and service preflights. Run `gpu_queue.py finish JOB --digest SHA` at final release or withdrawal. Use `status` for JSON across sessions.
