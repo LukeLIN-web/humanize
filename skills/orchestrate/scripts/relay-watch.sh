@@ -14,6 +14,10 @@
 # The log's RELAY_START line ends with the command that starts this relay again, and every run of
 # watch.sh logs a `watch rc=` line: todo-dispatch's scan.py reads the log a ledger item names.
 #
+# watch.sh runs with WATCH_JOB, the watch-job.py next to this script (the path watch.sh has for the
+# session's host may not exist on this one: it calls "${WATCH_JOB:-<that path>}"), and WATCH_RELAY=1,
+# on which watch-job.py drops a --pid that is not on this host; its PID_IGNORED line is logged once, not sent.
+#
 # After each run of watch.sh:
 #   exit 0 (DONE)                         send, exit 0
 #   exit 2 (EXITED, NO_PID, bad args)     send, exit 2: running it again cannot change it
@@ -53,10 +57,11 @@ fi
 ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
 echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") to=$TO restart: cd $(printf %q "$D");" \
   "CLAUDE_BOARD_DIR=$(printf %q "$BOARD") setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
-last=""
+last="" note=""
 while :; do
-  out=$(bash "$W" "$@" --for 600 2>&1); rc=$?
-  msg=$(grep -v '^EXPIRED' <<<"$out" | grep -v '^[[:space:]]*$' | head -c 2500)
+  out=$(WATCH_RELAY=1 WATCH_JOB=$(dirname "$SELF")/watch-job.py bash "$W" "$@" --for 600 2>&1); rc=$?
+  [ -n "$note" ] || { note=$(grep '^PID_IGNORED' <<<"$out") && echo "$note"; }
+  msg=$(grep -vE '^(EXPIRED|PID_IGNORED)' <<<"$out" | grep -v '^[[:space:]]*$' | head -c 2500)
   echo "$(date -Is) watch rc=$rc, $(grep -c . <<<"$msg") lines to send"
   if [ -n "$msg" ] && [ "$msg" != "$last" ]; then
     printf '%s\n' "$msg"

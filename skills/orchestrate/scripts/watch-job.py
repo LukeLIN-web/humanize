@@ -13,7 +13,10 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
   stops it at once with NO_PID (exit 2), the usual cause being a job on another host (give
-  --alive there), and so does a --pid with a --state written on another host;
+  --alive there), and so does a --pid with a --state written on another host. Under
+  relay-watch.sh (WATCH_RELAY=1 in the environment), which often runs on another host than
+  the job, such a --pid is dropped with a PID_IGNORED line instead, as long as there is a
+  --log or --alive to watch by: no EXITED then, and no CPU as a sign of life;
 - STALL once when the whole job shows no sign of life for --stall seconds; again only after
   something moves. A sign of life is any of: a --log file grew; a path matching --alive
   changed (its mtime; the files are never read; `**` recurses); the --pid processes with
@@ -256,11 +259,20 @@ def main():
             state = json.load(f)
     resumed = bool(state)
     host = socket.gethostname()
-    if a.pid and state.get("host", host) != host:   # e.g. a relay resuming a session's --state: its pids are not here
-        emit(f"NO_PID: --state was written on {state['host']}, this is {host}; --pid sees only this host's "
+    pid_host = state.get("host", host)   # None: a relay wrote the --state first and its host had no such --pid
+    gone = [p for p in a.pid if not alive(p)]
+    if a.pid and os.environ.get("WATCH_RELAY") == "1" and (a.log or a.alive) \
+            and (pid_host != host or (gone and not resumed)):
+        print(f"PID_IGNORED: {' '.join(map(str, a.pid))} not on {host}, where the relay runs: watching by --log and "
+              "--alive, so the job's end shows in --done and STALL only", flush=True)   # not emit: nothing to act on
+        a.pid, gone = [], []
+        pid_host = pid_host if resumed else None
+    elif a.pid and pid_host not in (host, None):   # e.g. another host's session resuming a --state
+        emit(f"NO_PID: --state was written on {pid_host}, this is {host}; --pid sees only this host's "
              "processes, so to watch from here drop --pid and give --alive")
         sys.exit(2)
-    gone = [p for p in a.pid if not alive(p)]
+    else:
+        pid_host = host
     if gone and not resumed:  # a job on another host is a pid this host does not have: say so, not EXITED
         emit(f"NO_PID: {' '.join(map(str, gone))} not running on {host} at start; "
              "--pid sees only this host's processes, so for a job on another host drop --pid and give --alive")
@@ -285,7 +297,7 @@ def main():
             with open(tmp, "w") as f:
                 json.dump({"offsets": offsets, "seen": list(seen)[-SEEN_MAX:], "stalled": ["job"] * stalled,
                            "cpu": [cpu_at, cpu_used], "cpu_moved": cpu_moved, "unread_told": unread_told,
-                           "expiries": expiries, "host": host}, f)
+                           "expiries": expiries, "host": pid_host}, f)
             os.replace(tmp, a.state)
 
     while True:

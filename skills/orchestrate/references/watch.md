@@ -20,7 +20,6 @@
 - 链按计划自己停服务（TERM 掉一个模型服务再起下一个）时，那次停打的行（退出码 143、随它退出的子进程报的 `died`）照健康也打的行写进 `--ignore`，只放 TERM 的退出码；拿一行别的退出码过 `--check`，验它仍叫醒。不带退出码、计划停和运行中故障都会打的行（如 vLLM 的 `LLM became permanently unhealthy`）不进 `--ignore`：让它叫醒，对上那次计划停再放过。
 - 健康的作业也按一定比例打的单局结果（一道题执行超时、一次请求失败后重试成功）不逐行吐：要防的是它们成片出现（机器变慢、服务挂了），就在作业旁挂一个每分钟数一次的小脚本，数最近一个窗口里出事的有几道不同的题，过了基线（上一场的率、或多道不同的题）才打一行，`--match` 只认那一行。
 - watch.sh 的参数不靠环境变量传：接力（`relay-watch.sh`）日志里那行重起命令不带环境变量，派单员照抄重起时 watch.sh 会缺参数报错退出。要分块、分场的，写一个把值写死的入口（`DONE_BLOCKS=m32 exec bash watch.sh "$@"` 存成 `watch.<块>.sh`），接力跑这个入口。
-- watch.sh 里 watch-job.py 的路径要在接力那台也有：插件缓存在各机自己的 `$HOME` 下，版本号可能不同。写死本机缓存的路径，换到派单员那台接力时 watch.sh 找不到脚本。有各机共享的 skill 仓库 checkout 就写那份的路径；没有就按版本取最新的一份（`$(ls -d ~/.claude/plugins/cache/*/humanize/*/skills/orchestrate/scripts/watch-job.py | sort -V | tail -1)`）。起接力前在那台跑一遍 `bash watch.sh --check`。
 
 ## STALL
 

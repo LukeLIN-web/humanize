@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Dry-run stand-in for nvidia-smi: the cards of DRY_CARDS, empty and with no process on them, for the
+--query-gpu and --query-compute-apps calls (csv, with -i/--id by index or UUID) and -L."""
+import argparse
+import os
+import sys
+
+from gpu_wait import cuda_uuids
+
+NAME, MIB = os.environ.get("DRY_GPU_NAME", "Fake GPU"), int(os.environ.get("DRY_GPU_MIB", "100000"))
+ap = argparse.ArgumentParser()
+ap.add_argument("-L", action="store_true")
+ap.add_argument("-i", "--id")
+ap.add_argument("--query-gpu")
+ap.add_argument("--query-compute-apps")
+ap.add_argument("--format", default="csv")
+a = ap.parse_args()
+cards = cuda_uuids()
+if a.id:
+    cards = {c: u for c, u in cards.items() if {str(c), u} & set(a.id.split(","))}
+    if not cards:
+        sys.exit("No devices were found")
+if a.L:
+    for c, u in cards.items():
+        print(f"GPU {c}: {NAME} (UUID: {u})")
+elif a.query_gpu:
+    unit = {} if "nounits" in a.format else {"memory": " MiB", "utilization": " %"}
+    rows = []
+    for c, u in cards.items():
+        row = {"index": c, "uuid": u, "gpu_uuid": u, "name": NAME, "gpu_name": NAME, "memory.total": MIB, "memory.used": 0,
+               "memory.free": MIB, "utilization.gpu": 0, "pci.bus_id": f"00000000:{c % 256:02X}:00.0", "driver_version": "0"}
+        rows.append(", ".join(str(row[f]) + unit.get(f.split(".")[0], "") if f in row
+                              else sys.exit(f'Field "{f}" is not a valid field to query.') for f in a.query_gpu.split(",")))
+    print("\n".join([a.query_gpu.replace(",", ", ")] * ("noheader" not in a.format) + rows))
+elif a.query_compute_apps:
+    if "noheader" not in a.format:
+        print(a.query_compute_apps.replace(",", ", "))
+else:
+    sys.exit("dryrun-bin nvidia-smi: only -L, --query-gpu and --query-compute-apps")

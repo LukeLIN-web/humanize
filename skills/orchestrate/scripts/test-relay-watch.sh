@@ -73,6 +73,22 @@ launch "$L" '2:NO_PID: 123 not running on this host'
 eq "exit 2: relay exits 2" "$rc" "2"
 has "exit 2: the line is sent" "$(cat "$T/sent")" "NO_PID: 123"
 
+# ---------------------------------------------------------------- what watch.sh is given; the real watch-job.py with a --pid of another host
+mkdir -p "$T/real"; echo "step 1" >"$T/real/job.log"
+echo '{"host": "elsewhere", "offsets": {"job.log": 7}}' >"$T/real/watch.state"
+cat >"$T/real/watch.sh" <<'EOF'
+cd "$(dirname "$0")" || exit 2
+echo "$WATCH_RELAY $WATCH_JOB" >>env
+[ "$(wc -l <env)" -lt 3 ] || touch finished
+exec python3 -I "${WATCH_JOB:-/no/such/watch-job.py}" --log '*.log' --pid 1 --state watch.state --done 'test -f finished' --every 0.2 "$@" --for 0
+EOF
+: >"$T/sent"
+(cd "$T/real" && timeout 60 bash "$RELAY" watch.sh dispatcher '[job k]'); rc=$?
+eq "relay env: WATCH_RELAY and the watch-job.py next to the relay" "$(sort -u "$T/real/env")" "1 $HERE/watch-job.py"
+eq "foreign --pid: the relay goes on until --done" "$rc" "0"
+eq "foreign --pid: only DONE is sent" "$(cat "$T/sent")" "dispatcher|[job k] DONE: test -f finished"
+eq "foreign --pid: the log says once that it is ignored" "$(grep -c '^PID_IGNORED: 1 not on' "$T/real"/relay.*.log)" "1"
+
 # ---------------------------------------------------------------- a crash (no EXPIRED): no immediate relaunch
 launch "$L" '1:Traceback (most recent call last):' '1:Traceback (most recent call last):'
 : >"$T/sent"
