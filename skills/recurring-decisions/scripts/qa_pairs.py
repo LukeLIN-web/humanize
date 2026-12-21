@@ -1,4 +1,4 @@
-"""Question -> answer pairs between the model and the user, from the Claude Code transcripts of every host.
+"""Question -> answer pairs between the model and the user, from the Claude Code and Codex sessions of every host.
 
     python3 qa_pairs.py <run> [--since ISO | --days N] [--project REGEX] [--archive DIR] [--chunk-kb 300]
     python3 qa_pairs.py --pending [--hours 72]
@@ -6,15 +6,16 @@
 <run> mode writes <run>/pairs.jsonl and <run>/chunk-<k>.jsonl (about --chunk-kb each, in time order), one line
 per pair: {ts, proj, sid, q, u}. It takes the pairs after a cutoff, printed first: --since (a UTC ISO time,
 compared with the pairs' `ts`), else the last --days, else the largest `ts` in the previous round's pairs.jsonl
-(the newest other directory beside <run> whose pairs.jsonl is not empty), else the last 30 days. It refuses
-(exit 3) while a directory beside <run> that has no report.md yet changed in the last hour: another session is
-running a round there.
+(the newest other round whose pairs.jsonl is not empty), else the last 30 days. Rounds are the directories beside
+<run> and under tmp/recurring-decisions in every host's home, ordered by name. It refuses (exit 3) while a round
+that has no report.md yet changed in the last hour: another session is running it there.
 
 A pair is a message the user typed and the model's text since the user's previous message, kept when the model
 asked something (a line starting with the ask mark, or a last line ending in a question mark) or when the user's
 reply says the question should not have come to them ("记住", "说过", "不用问", ...).
-`q` is cut to the part around the last ask mark, or to the last 500 characters. --project keeps the transcripts whose
-project directory name matches REGEX.
+`q` is what follows the last ask mark with 300 characters before it; the 1,000 characters before the mark when
+nothing but the hand-over line follows it (the question was written above); without a mark, the last 500 characters.
+--project keeps the sessions whose project directory name (the cwd with '-' for every other character) matches REGEX.
 
 --pending prints the interactive sessions whose last model text carries an ask-mark line with no user message after
 it, among transcripts changed in the last --hours: the questions still waiting on the user, read the way the board
@@ -24,7 +25,7 @@ item, with the head of the open item they sit in. The ledger is found by ARIS's 
 one owner of that lookup ($ARIS_REPO, else ~/.aris/repo).
 
 Only main-chain messages of interactive sessions count: subagent transcripts, sidechain entries and headless runs
-(`claude -p`, entrypoint sdk-cli) are skipped. What the user "typed" can still be text another session relayed into
+(`claude -p`, entrypoint sdk-cli; `codex exec`) are skipped. What the user "typed" can still be text another session relayed into
 the box; the classifying agent drops those (references/classify-brief.md).
 
 Homes come from skill-trace-review's extract.py (fleet config `dispatch.homes`, then ~). --archive (default
@@ -32,6 +33,7 @@ $TRANSCRIPT_ARCHIVE) adds a copy of older transcripts laid out <archive>/<host>/
 past Claude Code's 30-day cleanup. A transcript found in several places is read once, from its largest copy.
 """
 import calendar
+import functools
 import glob
 import json
 import os
@@ -47,11 +49,17 @@ import extract  # noqa: E402  (homes() and the fleet config have one owner there
 ASK_MARK = "【等 user 定】"
 ANSWER_SIGNAL = re.compile(r"记住|以后|我说过|说过很多次|说了多少次|不用问|别问|不要问|直接做|你定|自己定|又问|老问|每次都")
 NOT_TYPED = ("<command-", "<local-command", "<system-reminder", "<task-notification", "[Request interrupted",
-             "This session is being continued", "Caveat:", "Base directory for this skill")
+             "This session is being continued", "Caveat:", "Base directory for this skill",
+             "# AGENTS.md instructions", "<environment_context", "<user_instructions", "<turn_aborted", "<skill")
+# Another session's message, or the prompt of a loop: it opens with a session name (`我是 <repo>-dispatcher…`, `<repo>-w12…`).
+RELAYED = re.compile(r"\[?(我是 ?)?[A-Za-z]\w*(-\w+)*-(dispatcher|lead|overseer|w[a-z]?\d\w*)\b"
+                     r"|todo dispatch\b|主?派单员|监审|监督检查")
 MAX_USER_CHARS = 700  # what a person types; longer "user" turns are pasted logs or relays
 LEDGER_ASK = re.compile(r"^[\s*#>-]*【?等 user 定")
 ITEM = re.compile(r"^- \[([ xX])\]")
 BUSY_S = 3600
+HAND_OVER = re.compile(r"交接已写完，?可以关卡。?")  # what a dispatched card says last, after its ask mark
+ROUNDS = os.path.join("tmp", "recurring-decisions")
 
 
 def transcripts(since: float, archive: str, project: str = "") -> list[str]:
@@ -72,7 +80,45 @@ def transcripts(since: float, archive: str, project: str = "") -> list[str]:
             name = os.path.basename(f)
             if name not in best or best[name][1] < st.st_size:
                 best[name] = (f, st.st_size)
+    for home in extract.homes():
+        for f in glob.glob(os.path.join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl")):
+            name = os.path.basename(f)
+            try:
+                if name in best or os.path.getmtime(f) < since:
+                    continue
+            except OSError:
+                continue
+            meta = codex_meta(f)
+            if isinstance(meta.get("source"), str) and meta["source"] != "exec" and (
+                    not project or re.search(project, project_of(f))):
+                best[name] = (f, 0)
     return [f for f, _ in best.values()]
+
+
+def is_codex(path: str) -> bool:
+    return os.path.basename(path).startswith("rollout-")
+
+
+@functools.lru_cache(maxsize=None)
+def codex_meta(path: str) -> dict:
+    """The first record of a rollout; {} when it is not a session's (a subagent's `source` is a table)."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            first = json.loads(f.readline())
+    except (OSError, ValueError):
+        return {}
+    return first.get("payload") or {} if first.get("type") == "session_meta" else {}
+
+
+def project_of(path: str) -> str:
+    if is_codex(path):
+        return re.sub(r"[^A-Za-z0-9]", "-", codex_meta(path).get("cwd", ""))
+    return os.path.basename(os.path.dirname(path))
+
+
+def sid_of(path: str) -> str:
+    # Codex ids open with the time: 13 characters are the millisecond, 8 are shared for a minute.
+    return codex_meta(path).get("id", "")[:13] if is_codex(path) else os.path.basename(path)[:8]
 
 
 def typed_text(entry: dict) -> str | None:
@@ -85,7 +131,7 @@ def typed_text(entry: dict) -> str | None:
             return None
         content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
     s = (content or "").strip()
-    if not s or s.startswith(NOT_TYPED):
+    if not s or s.startswith(NOT_TYPED) or RELAYED.match(s):
         return None
     return s
 
@@ -99,8 +145,30 @@ def model_text(entry: dict) -> str:
     return "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
 
 
+def codex_entries(path: str):
+    """The messages of a rollout, as the Claude entries they correspond to."""
+    cwd = codex_meta(path).get("cwd", "")
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if '"message"' not in line[:400]:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            p = e.get("payload") or {}
+            if e.get("type") != "response_item" or p.get("type") != "message" or p.get("role") not in ("user", "assistant"):
+                continue
+            text = "\n".join(c.get("text", "") for c in p.get("content") or [] if isinstance(c, dict))
+            yield {"type": p["role"], "timestamp": e.get("timestamp", ""), "cwd": cwd,
+                   "message": {"content": [{"type": "text", "text": text}]}}
+
+
 def entries(path: str):
     """Entries of one interactive session; nothing for a headless run."""
+    if is_codex(path):
+        yield from codex_entries(path)
+        return
     try:
         with open(path, encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -115,18 +183,32 @@ def entries(path: str):
         return
 
 
+def is_ask_line(line: str) -> bool:
+    return line.strip().lstrip("*#>- ").strip().startswith(ASK_MARK)
+
+
+def asks_above(rest: str) -> bool:
+    """Whether nothing follows the ask mark but the hand-over line: the question was written before it."""
+    return not HAND_OVER.sub("", rest.replace(ASK_MARK, "")).strip("*#>-：: \n")
+
+
 def asked(text: str) -> str:
-    """The question: from the first line starting with the ask mark (the line the board shows) on, or ""."""
+    """The question: from the first line starting with the ask mark (the line the board shows) on, or the text
+    above that line when the question was written there; "" without such a line."""
     lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.strip().lstrip("*#>- ").strip().startswith(ASK_MARK):
-            return "\n  ".join(ln for ln in lines[i:] if ln.strip())
-    return ""
+    at = next((i for i, line in enumerate(lines) if is_ask_line(line)), None)
+    if at is None:
+        return ""
+    if asks_above("\n".join(lines[at:])):
+        return "\n  ".join(ln for ln in "\n".join(lines[:at]).strip()[-1000:].splitlines() if ln.strip())
+    return "\n  ".join(ln for ln in lines[at:] if ln.strip())
 
 
 def excerpt(q: str) -> str:
     i = q.rfind(ASK_MARK)
-    return q[max(0, i - 300):i + 700] if i >= 0 else q[-500:]
+    if i < 0:
+        return q[-500:]
+    return q[max(0, i - 1000):] if asks_above(q[i:]) else q[max(0, i - 300):i + 700]
 
 
 def ends_in_question(q: str) -> bool:
@@ -135,7 +217,7 @@ def ends_in_question(q: str) -> bool:
 
 
 def pairs(path: str, since: float):
-    proj = os.path.basename(os.path.dirname(path))
+    proj, sid = project_of(path), sid_of(path)
     said = []
     for e in entries(path):
         t = model_text(e)
@@ -151,7 +233,7 @@ def pairs(path: str, since: float):
         if not q or len(u) > MAX_USER_CHARS or u.startswith("<pasted_content") or not ts or iso_epoch(ts) < since:
             continue
         if ASK_MARK in q or ends_in_question(q) or ANSWER_SIGNAL.search(u):
-            yield {"ts": ts[:16], "proj": proj, "sid": os.path.basename(path)[:8], "q": excerpt(q), "u": u}
+            yield {"ts": ts[:16], "proj": proj, "sid": sid, "q": excerpt(q), "u": u}
 
 
 def iso_epoch(ts: str) -> float:
@@ -208,10 +290,10 @@ def pending(hours: float):
                 last = ""
         line = asked(last)
         if line:
-            out.append((last_ts[:16], os.path.basename(os.path.dirname(path)), os.path.basename(path)[:8], line))
+            out.append((last_ts[:16], project_of(path), sid_of(path), line))
             cwds.add(cwd)
     for ts, proj, sid, line in sorted(out):
-        print(f"{ts}  {proj}  {sid}\n  {line[:600]}\n")
+        print(f"{ts}  {proj}  {sid}\n  {line[:1000]}\n")
     print(f"{len(out)} sessions waiting", file=sys.stderr)
     repos = sorted({main_checkout(c) for c in cwds} - {""})
     for repo in repos:
@@ -245,7 +327,9 @@ def max_ts(path: str) -> str:
 def cutoff(run: str, opts: dict, days_given: bool) -> tuple[str, str]:
     """The ts the pairs must be later than, and where it came from; exits while another round is running."""
     me = os.path.abspath(run)
-    rounds = sorted(d for d in glob.glob(os.path.join(os.path.dirname(me), "*")) if os.path.isdir(d) and d != me)
+    beside = [os.path.dirname(me)] + [os.path.join(h, ROUNDS) for h in extract.homes()]
+    rounds = {os.path.realpath(d) for b in beside for d in glob.glob(os.path.join(b, "*")) if os.path.isdir(d)}
+    rounds = sorted(rounds - {os.path.realpath(me)}, key=os.path.basename)
     for d in rounds:
         try:
             changed = max(os.path.getmtime(f) for f in [d] + glob.glob(os.path.join(d, "*")))

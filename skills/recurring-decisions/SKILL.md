@@ -1,6 +1,6 @@
 ---
 name: recurring-decisions
-description: 从各机的会话记录里抽出模型问 user、user 回答的每一对，找出 user 每次答法都一样的问题，写成以后不用再问的规则；同时列出现在还在等 user 定的问题，并把 user 已定过的偏好压成一页。user 说「总结一下要我定的问题」「我的偏好」「哪些问题我一直同样回答」「以后不用问我」「别老问我」「少问我点」时用。复盘一个会话用 learn；改 skill 正文用 skill-trace-review。
+description: 从各机 Claude Code 和 Codex 的会话记录里抽出模型问 user、user 回答的每一对，找出 user 每次答法都一样的问题，写成以后不用再问的规则；同时列出现在还在等 user 定的问题，并把 user 已定过的偏好压成一页。user 说「总结一下要我定的问题」「我的偏好」「哪些问题我一直同样回答」「以后不用问我」「别老问我」「少问我点」时用。复盘一个会话用 learn；改 skill 正文用 skill-trace-review。
 argument-hint: "[天数，默认 30；只看某个项目就给项目目录名的正则]"
 ---
 
@@ -8,7 +8,7 @@ argument-hint: "[天数，默认 30；只看某个项目就给项目目录名的
 
 同一类问题 user 答了几次、每次答法一样，这类问题就不该再问：写成规则，模型下次照做，只在回复里说一声做了什么。
 
-`<run>` 是 `~/tmp/recurring-decisions/<开工时刻 UTC，date -u +%Y-%m-%dT%H%M%S>/`，上一轮是旁边最新的那个。第 2 步脚本说旁边有一小时内在改、还没有 `report.md` 的目录，就是别的会话在跑这一轮：不开第二场，告诉 user 那个目录。
+`<run>` 是 `~/tmp/recurring-decisions/<开工时刻 UTC，date -u +%Y-%m-%dT%H%M%S>/`，上一轮是各机 `~/tmp/recurring-decisions/` 里最新的那个，脚本的 `pairs after` 一行打出它的路径。第 2 步脚本说有一小时内在改、还没有 `report.md` 的目录，就是别的会话在跑这一轮：不开第二场，告诉 user 那个目录。
 
 ## 1. 现在在等 user 的
 
@@ -24,7 +24,7 @@ python3 <本 skill>/scripts/qa_pairs.py --pending --hours 72
 python3 <本 skill>/scripts/qa_pairs.py <run> [--since <UTC 时刻> | --days <天>] [--project <正则>] [--archive <目录>]
 ```
 
-默认只抽上一轮之后的问答对（截止时刻取上一轮 `pairs.jsonl` 里最大的 `ts`，脚本第一行打出来）；没有上一轮就抽 30 天，正好是 Claude Code 留会话记录的天数。要重看更早的给 `--since` 或 `--days`，比 30 天更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。
+默认只抽上一轮之后的问答对（截止时刻取上一轮 `pairs.jsonl` 里最大的 `ts`，见 `pairs after` 那一行）；没有上一轮就抽 30 天，正好是 Claude Code 留会话记录的天数。派单员、别的会话转来的话和循环提示按开头滤掉，漏网的由归类那步跳过。要重看更早的给 `--since` 或 `--days`，比 30 天更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。
 
 ## 3. 归类
 
