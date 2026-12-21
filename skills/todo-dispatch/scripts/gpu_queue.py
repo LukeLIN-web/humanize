@@ -21,7 +21,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-import dispatch
+from fleet import FLEET
 
 
 def scope(spec):
@@ -205,7 +205,7 @@ def launch(row, args, command):
         if len(cards) != count or not cards.issubset(need["cuda"]):
             raise ValueError("claim outside approved scope")
         os.execvp(command[0], command)
-    board = os.environ.get("CLAUDE_BOARD_DIR") or dispatch.FLEET["board"]["dir"]
+    board = os.environ.get("CLAUDE_BOARD_DIR") or FLEET["board"]["dir"]
     scripts = Path(board).expanduser().resolve() / "scripts"
     py = sys.executable
     probe = subprocess.check_output([py, "-c", "import gpu_wait; print(*gpu_wait.cuda_uuids())"], cwd=scripts)
@@ -248,7 +248,7 @@ def main():
             p.add_argument("--timeout-min", type=float, default=15)
     cut = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
     args = ap.parse_args(sys.argv[1:cut])
-    config = dispatch.FLEET.get("gpu", {}).get("plan")
+    config = FLEET.get("gpu", {}).get("plan")
     if not config:
         ap.error("configure gpu.plan")
     path = Path(config)
