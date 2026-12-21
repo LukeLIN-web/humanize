@@ -76,7 +76,7 @@ cd /tmp && python3 -I <本 skill 目录>/scripts/digest.py <来源>
   找到就让那条好找（改 description 或措辞），不另起一条；找不到才作为自己归纳的写进 memory，写明「不是 user 的裁定」，只写到证据覆盖的情形。
 - memory：`readlink -f` 看它落在哪个仓库，照那里的 `CLAUDE.md`（没有就照 system prompt 的「Memory」一节）写和提交。
   正文只写规则、至多一句 Why 和怎么用；这次怎么踩的（会话、#号、几点、等了多久）写进提交信息，不进正文。
-  软链的条目改链的目标（正本），索引行也改正本所在 store 的 `MEMORY.md`。项目 `MEMORY.md` 里列着这些软链的那几节是 cross-repo-sync 照正本重写的副本（节首的 `<!-- 镜像 … -->` 注释在 system prompt 里看不到）：只改项目那一行，下一轮同步就把它盖回去。
+  软链的条目改链的目标（正本），索引行也改正本所在 store 的 `MEMORY.md`。项目 `MEMORY.md` 里列着这些软链的那几节是照正本重写的副本：只改项目那一行，下一轮同步就把它盖回去。
 - 新 skill：全 fleet 通用的工作流建在 humanize 仓 `skills/<name>/`；研究、写作类建在 ARIS fork 的 `skills/<name>/`
   （clone 在哪见 memory `external-skills-and-plugins`）；只这个项目用的流程写成项目文档里的一页，
   项目 `CLAUDE.md` 里只写路径指过去。description 写清什么时候用、触发词；正文写步骤和每步怎么验，不写这次的经过。

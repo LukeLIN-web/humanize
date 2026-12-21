@@ -254,8 +254,8 @@ def sections(lines):
 
 
 def marker(g: Graph, t) -> str:
-    return (f"<!-- 镜像 {g.root / t['store']}/MEMORY.md，cross-repo-sync 重写这一节："
-            f"改条目就改那边的文件和索引行；新的通用 memory 也可以直接写在那边 -->")
+    # Plain text: Claude Code drops HTML comments from the memory it loads, so a session never saw one.
+    return f"本节镜像 {g.root / t['store']}/MEMORY.md：改索引行改那边，这里会被它重写。"
 
 
 def trimmed(lines: list[str]) -> list[str]:

@@ -13,7 +13,7 @@ argument-hint: "[可选：只看哪个仓库或 topic]"
 
 - **关系图** `graph.yaml`（`$HUMANIZE_REPO_GRAPH`，没设就是当前 checkout 根下的 `graph.yaml`）：仓库（代码路径、memory store、订阅哪些 topic、`uses` 哪些仓库）和 topic（hub 里的 store、在订阅者索引里的节标题）。仓库要加进来、换 store、改订阅，都只改这个文件。
 - **两条不变式**和它们怎么查、怎么修：`scripts/memsync.py` 开头。一句话：每个仓库一个 store，每个 memory 只有一份实体文件；topic 的文件在订阅者那里是软链。
-- **会话怎么写**：订阅者索引里每个 topic 节的第一行注释写着正本在哪。会话改 topic 里的 memory 时 Claude Code 拒绝写软链、报出目标路径，改动自然落进正本；新写的 memory 落在会话自己仓库的 store，是不是通用由 watcher 判。
+- **会话怎么写**：订阅者索引里每个 topic 节的第一行写着正本在哪。会话改 topic 里的 memory 时 Claude Code 拒绝写软链、报出目标路径，改动自然落进正本；索引行照那一行去改正本的 `MEMORY.md`。新写的 memory 落在会话自己仓库的 store，是不是通用由 watcher 判。
 - 公开仓库（包括本仓库）的 memory 不进它自己的仓库，store 在 hub 里。
 
 ## 一轮六步
