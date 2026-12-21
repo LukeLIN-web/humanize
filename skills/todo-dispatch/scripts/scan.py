@@ -438,6 +438,11 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
         # only what the card itself wrote: one that reads another card's notice has not stopped
         hit = next((why for e in reversed(fresh) if e.get("kind") == "assistant_text"
                     and (why := dispatch.notice(e.get("text")))), None)
+        # a Codex card stopping on its limit writes nothing to its timeline: the notice is its last_error
+        # (2026-12-21: two cards sat stopped mid-run, unlisted, until the user noticed)
+        changed = dt.datetime.fromtimestamp((w.get("updated_at") or 0) / 1000, dt.timezone.utc)
+        if not hit and since_iso and changed.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z" > since_iso:
+            hit = dispatch.notice(w.get("last_error"))
         if hit and (mine is not None or not outs and "fable limit" in hit.lower()):
             out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(hit, 60)}」")
         if mine is None:
