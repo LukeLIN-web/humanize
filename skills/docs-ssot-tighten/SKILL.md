@@ -2,6 +2,7 @@
 name: docs-ssot-tighten
 description: Use when result-page docs have accumulated duplicated numbers/tables across pages — 清理结果页/去重数字/表太少点/合并文档/收紧 SSOT/docs cleanup. Establishes one owner per number, replaces cross-page copies with verdicts + pointers, strips process narrative.
 argument-hint: "[目标目录,如 docs/eval_res/analysis/<line>/]"
+disable-model-invocation: true
 ---
 
 # 结果页 SSOT 收紧(数字归 owner → 复本换判决词 → 只写终态)

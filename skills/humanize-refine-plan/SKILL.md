@@ -3,6 +3,7 @@ name: humanize-refine-plan
 description: Refine an annotated implementation plan into a comment-free plan and a QA ledger while preserving the gen-plan schema.
 type: flow
 user-invocable: false
+disable-model-invocation: true
 ---
 
 # Humanize Refine Plan

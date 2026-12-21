@@ -3,6 +3,7 @@ name: ask-gemini
 description: Consult Gemini as an independent expert with deep web research. Sends a question or task to Gemini CLI and returns a research-backed response.
 argument-hint: "[--gemini-model MODEL] [--gemini-timeout SECONDS] [--no-web-research] [question or task]"
 allowed-tools: "Bash(${CLAUDE_PLUGIN_ROOT}/scripts/ask-gemini.sh:*)"
+disable-model-invocation: true
 ---
 
 # Ask Gemini
