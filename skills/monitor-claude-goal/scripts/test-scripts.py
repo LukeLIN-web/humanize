@@ -34,6 +34,7 @@ def mock(cfg_path):
     cfg = json.load(open(cfg_path))
     log = open(cfg["log"], "a", buffering=1)
     composer = cfg.get("draft", "")
+    pasted = ""  # text over 800 characters read at once: the composer shows a placeholder, Enter submits this
     suggestion = cfg.get("suggestion") or None
     popup = cfg.get("popup")          # headsup | rating | stuck | ghost | None
     intercept = popup not in (None, "ghost")  # ghost: a row still drawn that takes no keys
@@ -70,7 +71,7 @@ def mock(cfg_path):
             sys.stdout.flush()
             return
         out.append("─" * (w - 8) + " mock ─\r\n")
-        shown = composer or suggestion or ""
+        shown = composer or suggestion or ("Press up to edit queued messages" if cfg.get("queued") else "")
         body, width = [], w - 4
         while len(shown) > width:
             body.append(shown[:width])
@@ -108,12 +109,17 @@ def mock(cfg_path):
             render()
         if not r:
             continue
-        buf += os.read(0, 4096)
+        while select.select([0], [], [], 0.02)[0]:
+            buf += os.read(0, 4096)
         try:
             s = buf.decode()
         except UnicodeDecodeError:
             continue
         buf = b""
+        if len(s) > 800 and s.isprintable():
+            composer, pasted = composer + cfg.get("stray", "") + "[Pasted text #1]", s
+            render()
+            continue
         for ch in s:
             log.write("KEY " + json.dumps(ch) + "\n")
             if menu:
@@ -132,7 +138,7 @@ def mock(cfg_path):
                 if cfg.get("enter_ignored"):
                     continue
                 if composer:
-                    log.write("SUBMIT " + json.dumps(composer) + "\n")
+                    log.write("SUBMIT " + json.dumps(composer.replace("[Pasted text #1]", pasted)) + "\n")
                     scroll.append("❯ " + composer)
                     composer, suggestion, busy = "", None, True
                 elif suggestion:
@@ -244,6 +250,16 @@ def test_pane():
     check("pane: decision menu has no composer", st["composer"] is None and st["menu"] and st["tui"], st)
     st = pane.parse(shot("You've hit your session limit · resets 3pm (UTC)", "", rule, "❯ ", rule, "  ⏵⏵ on"))
     check("pane: usage limit reset time", st["usage_limit"] == "3pm (UTC)", st)
+    st = pane.parse(shot("  ⎿  You've hit your 5-hour limit · resets 2:20pm (UTC)", "", "∷ Goal paused · usage limit reached", rule, "❯ ", rule, "  ⏵⏵ on"))
+    check("pane: 5-hour limit reset time", st["usage_limit"] == "2:20pm (UTC)", st)
+    st = pane.parse(shot("∷ Goal paused · usage limit reached · continues automatically when it resets", rule, "❯ ", rule, "  ⚠ Usage limit reached · limit resets 9:20pm"))
+    check("pane: reset time from the status line alone", st["usage_limit"] == "9:20pm", st)
+    st = pane.parse(shot("❯ 1. Go (Recommended)", "  2. Stop", "↑/↓ to navigate · enter to select · esc to cancel", rule))
+    check("pane: decision menu with the footer in lower case", st["composer"] is None and st["menu"] and st["tui"], st)
+    st = pane.parse(shot("Ask  Scope ✔   Cap   Submit", "❯ 1. Go (Recommended)", "  2. Stop", "↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel", rule))
+    check("pane: a form with several question tabs", st["composer"] is None and st["menu"] and st["tui"], st)
+    st = pane.parse(shot(rule, "❯ Press up to edit queued messages", rule, "  ⏵⏵ on · esc to interrupt"))
+    check("pane: the queued-messages placeholder is an empty composer", st["composer"] == "" and st["busy"], st)
     st = pane.parse("$ ls\nfile\n")
     check("pane: a shell is not a TUI", not st["tui"] and st["composer"] is None, st)
 
@@ -302,6 +318,9 @@ def test_inject(tmp):
         ("decision menu", {"menu": True}, "steer", 2, None, None),
         ("long wrapped CJK steer", {"busy": True}, steer_cjk, 0, steer_cjk, None),
         ("newlines become spaces", {}, "line one\nline two", 0, "line one line two", None),
+        ("text the TUI folds into a pasted-text placeholder", {}, "check shard 7 " * 70 + "now", 0, "check shard 7 " * 70 + "now", None),
+        ("pasted text beside a character we did not type", {"stray": "x"}, "check shard 7 " * 70 + "now", 5, None, "erasing"),
+        ("queued messages, the composer shows their placeholder", {"queued": True, "busy": True}, "read the log", 0, "read the log", None),
     ]
     for name, cfg, text, want_rc, want_submit, note in cases:
         log = os.path.join(tmp, "mock.log")
