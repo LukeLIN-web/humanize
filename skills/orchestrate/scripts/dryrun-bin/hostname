@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Dry-run stand-in for hostname: DRY_HOST when the scenario sets it, so that a launch pinned to another
+# box gets past that check; this host's name otherwise.
+h=${DRY_HOST:-$(uname -n)}
+case ${1:-} in
+  -s | --short) echo "${h%%.*}" ;;
+  -i | -I) echo 127.0.0.1 ;;
+  *) echo "$h" ;;
+esac

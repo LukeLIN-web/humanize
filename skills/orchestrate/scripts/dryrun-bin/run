@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+#
+# run -- one zero-GPU dry run of a launch: stubs stand in for the cards and the model server, the
+# launch's own scripts run unchanged.
+#
+#   cd <a copy of the launch dir>; [DRY_X=...] <skill>/scripts/dryrun-bin/run <scenario> -- bash run.sh smoke
+#
+# Give the script itself, not its `setsid nohup ... &` form: this starts it in a session of its own
+# (setsid -w) and waits for it; for a script that detaches its job and returns, set DRY_LINGER. This directory goes first on PATH and is GPU_TOOLS (also
+# $CLAUDE_BOARD_DIR/scripts), so gpu_wait.py, gpu_hold.py, gpu_busy.py, hostname and nvidia-smi are the
+# stubs. A script that writes the path .../claude-board/scripts out in full would claim a real card: it is
+# not run until the copy says ${GPU_TOOLS:-<that path>}. Only .sh and .py files under the current directory
+# are looked at; `gpu_wait=0` below is the sign that something else called the real one.
+# For the model server see `fake-openai.py --help`. Your own stubs (the simulator, the grader) go in the copy.
+#
+# Settings, from the environment; each scenario is a run with others:
+#   DRY_CARDS=100,...,107   the cards that are free. The default are numbers no box has, so that a worker
+#                           nobody stubbed finds no card instead of a real one; empty: none is free, and
+#                           gpu_wait times out at once
+#   DRY_HOST=<name>         what `hostname` says
+#   DRY_GPU_NAME, DRY_GPU_MIB   what nvidia-smi says of each card
+#   DRY_READY_AFTER, DRY_FAIL_AT, DRY_REPLY   the model server
+#   DRY_TIMEOUT=900         seconds until the launch's process group gets TERM (KILL 30 s later): a few
+#                           seconds make the scenario "stopped from outside"
+#   DRY_LINGER=10           seconds that processes may outlive the launch line: more than the job takes when
+#                           the line detaches the job; rc is then the line's, the job's is in its own log
+#
+# Leaves dryrun/<scenario>/ (it must not exist yet): cmd, out (stdout and stderr), rc, trace (one line per
+# stub call and per request to the server), and left when processes were still there DRY_LINGER seconds
+# after the launch line ended, in its process group or in a session they started; they are then stopped.
+# Prints one line of all that and exits with the launch's code, or 97 when processes were left.
+
+set -u
+[ $# -ge 3 ] && [ "$2" = -- ] && [[ $1 =~ ^[A-Za-z0-9._-]+$ ]] || { sed -n '3,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+NAME=$1 D=$PWD/dryrun/$1; shift 2
+BIN=$(dirname "$(readlink -f "$0")")
+real=$(grep -rn --include='*.sh' --include='*.py' --exclude-dir=dryrun claude-board/scripts . |
+  sed 's/:-[^}]*}//g' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' | grep claude-board/scripts)
+# shellcheck disable=SC2016  # the words to write
+[ -z "$real" ] || { printf 'run: these lines go to the real GPU tools; in this copy write ${GPU_TOOLS:-<that path>}:\n%s\n' "$real" >&2; exit 2; }
+mkdir -p dryrun
+mkdir "$D" || { echo "run: move the earlier $D away first" >&2; exit 2; }
+mkdir "$D/board" && ln -s "$BIN" "$D/board/scripts"
+{ env | grep '^DRY_' | sort; printf '%q ' "$@"; echo; } >"$D/cmd"
+: >"$D/trace"
+
+left() {   # pids, comma-separated: the launch's process group, and what carries its DRY_DIR in other sessions
+  { pgrep -g "$(cat "$D/pgid")"; grep -lzxF "DRY_DIR=$D" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3; } | sort -un | paste -sd,
+}
+
+T=${DRY_TIMEOUT:-900} stopped="" SECONDS=0
+trap 'T=0' INT TERM
+# shellcheck disable=SC2016  # expanded by the inner bash
+env -u CUDA_VISIBLE_DEVICES DRY_DIR="$D" GPU_TOOLS="$BIN" CLAUDE_BOARD_DIR="$D/board" PATH="$BIN:$PATH" ${DRY_HOST:+HOSTNAME="$DRY_HOST"} \
+  setsid -w bash -c 'echo $$ >"$DRY_DIR/pgid"; exec "$@"' _ "$@" >"$D/out" 2>&1 </dev/null &
+P=$!
+while kill -0 $P 2>/dev/null; do
+  if [ -z "$stopped" ] && [ $SECONDS -ge "$T" ]; then
+    stopped=" TERM after $SECONDS s"; kill -TERM -- "-$(cat "$D/pgid")"; T=$((SECONDS + 30))
+  elif [ -n "$stopped" ] && [ $SECONDS -ge "$T" ]; then
+    stopped+=", KILL"; kill -KILL -- "-$(cat "$D/pgid")"; T=$((SECONDS + 30))
+  fi
+  sleep 0.2
+done
+wait $P; rc=$?
+echo $rc >"$D/rc"
+
+T=$((SECONDS + ${DRY_LINGER:-10}))
+while L=$(left); [ -n "$L" ] && [ $SECONDS -lt $T ]; do sleep 0.2; done
+n=0
+if [ -n "$L" ]; then
+  ps -o pid=,pgid=,args= -p "$L" >"$D/left"; n=$(wc -l <"$D/left")
+  # shellcheck disable=SC2086  # a list of pids
+  { kill -TERM ${L//,/ }; sleep 2; L=$(left); [ -z "$L" ] || kill -KILL ${L//,/ }; } 2>/dev/null
+fi
+calls() { grep -c "^$1 " "$D/trace"; }
+echo "DRY $NAME rc=$rc$stopped gpu_wait=$(calls gpu_wait) gpu_hold=$(calls gpu_hold) requests=$(calls request) left=$n ($D)"
+[ "$n" = 0 ] || { sed 's/^/LEFT /' "$D/left"; exit 97; }
+exit $rc

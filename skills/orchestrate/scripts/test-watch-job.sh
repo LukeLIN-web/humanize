@@ -117,10 +117,36 @@ sleep 1 & SP=$!
 ex --state ex.json --pid $SP --for 5 >/dev/null
 has "EXITED resets the count" "$(ex --state ex.json)" "re-arm the same command"
 # a --state written on another host (a relay resuming a session's watch): its --pid is not here
-python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); s["host"] = "elsewhere"; json.dump(s, open(sys.argv[1], "w"))' ex.json
+elsewhere() { python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); s["host"] = "elsewhere"; json.dump(s, open(sys.argv[1], "w"))' "$1"; }
+elsewhere ex.json
 out=$(ex --state ex.json --pid $$); eq "state from another host with --pid: exit 2" "$?" 2
 has "state from another host with --pid: NO_PID says why" "$out" "NO_PID: --state was written on elsewhere"
 hasnt "state from another host without --pid: watched as usual" "$(ex --state ex.json)" "NO_PID"
+
+# ---------------------------------------------------------------- under a relay: a --pid of another host is dropped, not fatal
+host_of() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["host"])' "$1"; }
+relay() { WATCH_RELAY=1 $WJ --log 'ex/*.log' --every 0.2 --for 0 "$@" 2>/dev/null; }
+elsewhere ex.json
+out=$(relay --state ex.json --pid $$); eq "relay, state from another host: watched to its expiry" "$?" 1
+eq "relay, state from another host: one PID_IGNORED line" "$(grep -c '^PID_IGNORED: ' <<<"$out")" 1
+hasnt "relay, state from another host: no NO_PID" "$out" "NO_PID"
+eq "relay: the --state still names the job's host" "$(host_of ex.json)" "elsewhere"
+hasnt "relay, next round: no EXITED for a pid that is not here" "$(relay --state ex.json --pid $$)" "EXITED"
+echo "OSError: seen by the relay" >>ex/a.log
+has "relay: failure lines still printed" "$(relay --state ex.json --pid $$)" "OSError: seen by the relay"
+touch ex/done.flag; out=$(relay --state ex.json --pid $$ --done 'test -f ex/done.flag'); eq "relay: --done still ends it" "$?" 0
+rm ex/done.flag
+gone=$(python3 -c 'import os; print(os.getpid())')
+out=$(relay --state fresh.json --pid $gone); eq "relay, no state yet, pid not here: watched to its expiry" "$?" 1
+has "relay, no state yet, pid not here: says so" "$out" "PID_IGNORED: $gone not on"
+hasnt "relay, no state yet, next round: no EXITED" "$(relay --state fresh.json --pid $gone)" "EXITED"
+out=$(ex --state fresh.json --pid $$); eq "back on the job's host after the relay: --pid counts again" "$?" 1
+hasnt "back on the job's host after the relay: no NO_PID" "$out" "NO_PID"
+sleep 1 & SP=$!
+out=$(relay --state here.json --pid $SP --for 5); eq "relay on the job's own host: exit 2 when the pid goes" "$?" 2
+has "relay on the job's own host: EXITED" "$out" "EXITED: pid $SP gone"
+out=$(WATCH_RELAY=1 $WJ --done 'false' --pid $gone --every 0.2 --for 5); eq "relay, neither --log nor --alive: exit 2" "$?" 2
+has "relay, neither --log nor --alive: NO_PID as before" "$out" "NO_PID: $gone not running on"
 
 # ---------------------------------------------------------------- truncation; STALL is per job, not per glob
 : >logs/waiter.log; echo "=== batch rc=2" >>logs/waiter.log
