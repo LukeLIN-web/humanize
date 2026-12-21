@@ -7,18 +7,19 @@ argument-hint: "[session id、transcript、epic 目录或 run 记录；默认本
 # learn：复盘
 
 一件事做完，从它留下的日志里找出：哪里错了、哪里卡住、哪里慢、摸出了什么以后还要走的路。
-产出是几处**写进了文件**的改动，不是一份报告。没有够格的就写「复盘：无新增」，这是常见且正当的结果，不为交差凑条目。
+产出是几处**写进了文件**的改动，不是一份报告。写进运行记录、issue 评论的不算：那是这一次的经过，下一次的会话不会读。没有够格的就写「复盘：无新增」，这是常见且正当的结果，不为交差凑条目。
 
 ## 1. 出 digest
 
 ```bash
-PY=$(head -1 "$(command -v hmz)" 2>/dev/null | sed 's/^#!//'); PY=${PY:-python3}   # hmz 所在的 Python，trace 那几节要它；没装 hmz 的机器退回 python3，那几节印 Unavailable
-cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源>
+cd /tmp && python3 -I <本 skill 目录>/scripts/digest.py <来源>
 ```
 
 来源：
-- **本会话**：session id，即环境变量 `$CLAUDE_CODE_SESSION_ID`。goal 收尾就用它；事情在你的上下文里，只出头部和两节
-  （`--only 'time per role' --only 'sent back'`），候选从上下文和这两节挑。
+- **本会话**：session id，Claude Code 是 `$CLAUDE_CODE_SESSION_ID`，Codex 是 `$CODEX_THREAD_ID`。goal 收尾就用它；
+  事情在你的上下文里，只出头部和两节（`--only 'time per role' --only 'sent back'`），候选从上下文和这两节挑。
+  上下文里没有的原文（压缩前那段、某次调用的完整输出）用 skill-trace-review 的
+  `scripts/extract.py --calls <transcript 或 rollout> --grep <正则> [--results N] [--text]` 查，不自己写解析脚本。
 - **别的会话、派单卡的 run 记录、hmz run 的 epic 目录**：先读 `references/other-sources.md`（来源怎么取、digest 另外几节、多出来的候选和归属）。
 
 ## 2. 挑候选
@@ -80,7 +81,6 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源>
   （clone 在哪见 memory `external-skills-and-plugins`）；只这个项目用的流程写成项目文档里的一页，
   项目 `CLAUDE.md` 里只写路径指过去。description 写清什么时候用、触发词；正文写步骤和每步怎么验，不写这次的经过。
 - 流程还没走通（链路没跑完、还停在 `[blocked]`）就先不写成 skill 或文档页，只记已经确定的坑；走通了再写。
-- 写的是替换后的原文，不是「应该改进 X」这种方向。
 - 口令、token、密钥、个人信息不落盘，哪怕 user 在会话里打过。
 
 ## 4. 提交
@@ -94,6 +94,6 @@ cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源>
 
 ## 5. 报告
 
-收尾消息里每条一行：写到哪（路径）、写了什么（一句）、证据（会话和轮次、行号或原话）；「卡在哪」那类再加花掉多少
-（秒、token、钱）和下一次的 digest 应该显示什么（如「没有 3 次以上的连续顶回」）。没有就一行「复盘：无新增」。
+收尾消息（Codex 是最后那条回复）里每条一行：写到哪（路径）、写了什么（一句）、证据（会话和轮次、行号或原话）；
+「卡在哪」那类再加花掉多少（秒、token、钱）。没有就一行「复盘：无新增」。
 最后一行：来源、怎么结束的、墙钟、花费和花在哪（模型轮数 × 平均上下文、空叫醒几次）、写了几条。

@@ -9,13 +9,17 @@ SOURCE is one of:
   up as ~/.claude/projects/*/<id>.jsonl, or the path of that transcript. It is read as a run
   of one session, role `session`: task = the first thing the user typed, workspace = the
   transcript's `cwd`, wall time from its first record to its last.
+- a Codex session: its id (in a session, $CODEX_THREAD_ID), looked up as
+  ${CODEX_HOME:-~/.codex}/sessions/*/*/*/rollout-*-<id>.jsonl, or the path of that rollout. Read the
+  same way, by the trace; what the user typed and the turns they aborted come from its own records.
 - a run: an epic directory (or its epic.jsonl), as hmz keeps one per run of a flow and
   todo-dispatch keeps one per dispatched card (.humanize/runs/<run>/). Without SOURCE: the
   newest epic of the current directory, $HUMANIZE_HOME/epics/<cwd with every
   non-alphanumeric char as '-'>/<newest>, with HUMANIZE_HOME defaulting to ~/.hmz.
 
-Standard library plus the installed hmz package; run it with the Python hmz is installed in.
-Without hmz.runtime.tracing the sections that need the trace say so and the rest still prints.
+Standard library plus the installed hmz package: started by a Python that cannot import hmz, it
+starts itself again with the one the `hmz` command names (on PATH or in ~/.local/bin). Without
+hmz the sections that need the trace say so and the rest still prints.
 
 --only SECTION (repeatable) prints the head and only the `## ` sections whose title starts
 with SECTION, ignoring case (e.g. --only 'time per role' --only 'sent back').
@@ -35,7 +39,8 @@ Where every number comes from (so it can be recomputed from the source's own fil
 - Spend without a `usage` line (a session, a card still running): the Claude transcripts
   and their sub-agents' (<log dir>/<session id>/subagents/*.jsonl), each model request
   counted once with the last `usage` seen for its `message.id`, priced request by request
-  with hmz.coganchor.prices. "Not priced" when hmz lists no price for some model used.
+  with hmz.coganchor.prices. "Not priced" when hmz lists no price for some model used. Of a Codex
+  rollout: each rise of `total_token_usage` between its `token_count` records is one request.
 - Session logs are the files under <epic>/<where>/ (or the links under
   <epic>/sessions/<name>/ for older epics) whose path holds the session id.
 - Model turn = one model request: in a Claude log, one distinct `requestId` (else
@@ -90,9 +95,11 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import difflib
+import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -170,7 +177,7 @@ def parse_at(text: str) -> float | None:
 def iso(at: float | None) -> str:
     if at is None:
         return "?"
-    return dt.datetime.fromtimestamp(at, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def secs(value: float | None) -> str:
@@ -359,6 +366,8 @@ def read_session(log: Path) -> dict[str, Any]:
     """One Claude Code transcript, in the shape read_epic gives a run: one session, role `session`."""
     held = jsonl(log)
     records = [r for _, r in held]
+    if not records:
+        sys.exit(f"{log}: no record in it")
     stamps = [r["timestamp"] for r in records if isinstance(r.get("timestamp"), str)]
     task = next((p["text"] for p in typed_prompts(held)[0] if p["how"] == "typed"), "")
     workspace = next((r["cwd"] for r in records if isinstance(r.get("cwd"), str)), "")
@@ -375,6 +384,50 @@ def read_session(log: Path) -> dict[str, Any]:
         "sessions": [{"id": sid, "role": "session", "backend": "claude", "name": "", "where": "",
                       "opened": stamps[0] if stamps else "", "flow": "session", "record": log.name,
                       "logs": [log]}],
+        "calls": [],
+        "roles": {},
+    }
+
+
+def read_rollout(log: Path) -> dict[str, Any]:
+    """One Codex rollout, in the same shape. A forked thread's file repeats its parent's records after
+    its own first `session_meta`, so the first one names it."""
+    records = [r for _, r in jsonl(log)]
+    loads = [(r, r["payload"]) for r in records if isinstance(r.get("payload"), dict)]
+    meta = next((p for r, p in loads if r.get("type") == "session_meta"), None)
+    if meta is None:
+        sys.exit(f"{log}: no session_meta record; not a Codex rollout")
+    own = meta.get("subagent_history_start_ordinal") or 0
+    loads = [(r, p) for r, p in loads if r.get("ordinal", own) >= own]
+    stamps = [r["timestamp"] for r, _ in loads if isinstance(r.get("timestamp"), str)]
+    task = next((p["text"] for p in rollout_prompts(jsonl(log))[0]), "")
+    model, before, requests = "", {}, []
+    for r, p in loads:
+        if r.get("type") == "turn_context":
+            model = str(p.get("model") or model)
+        total = (p.get("info") or {}).get("total_token_usage") if p.get("type") == "token_count" else None
+        if not isinstance(total, dict) or total == before:
+            continue
+        rose = {k: max(0, (total.get(k) or 0) - (before.get(k) or 0)) for k in total}
+        cached, written = rose.get("cached_input_tokens", 0), rose.get("cache_write_input_tokens", 0)
+        requests.append((model, {
+            "input_tokens": max(0, rose.get("input_tokens", 0) - cached - written),
+            "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": written,
+            "output_tokens": rose.get("output_tokens", 0),
+        }))
+        before = total
+    return {
+        "kind": "session",
+        "base": log.parent,
+        "kept": [],
+        "events": [],
+        "began": {"flow": "session", "task": task, "workspace": str(meta.get("cwd") or ""), "at": meta.get("timestamp") or ""},
+        "ended": {"how": "the rollout's last record", "at": stamps[-1]} if stamps else None,
+        "spent": requests_spend(requests),
+        "spent_from": "read from the rollout, sub-agents not included",
+        "sessions": [{"id": str(meta.get("id") or ""), "role": "session", "backend": "codex", "name": "", "where": "",
+                      "opened": meta.get("timestamp") or "", "flow": "session", "record": log.name, "logs": [log]}],
         "calls": [],
         "roles": {},
     }
@@ -648,6 +701,32 @@ def typed_prompts(held: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict[str
     return typed, interrupted
 
 
+def rollout_prompts(held: list[tuple[int, dict[str, Any]]]) -> tuple[list[dict[str, Any]], list[int]]:
+    """What the user typed into a Codex session, and the lines of the turns they aborted, in the same shape."""
+    typed: list[dict[str, Any]] = []
+    aborted: list[int] = []
+    replied: float | None = None
+    own = next((p.get("subagent_history_start_ordinal") or 0 for _, r in held
+                if r.get("type") == "session_meta" and isinstance(p := r.get("payload"), dict)), 0)
+    for line, r in held:
+        p = r.get("payload")
+        if not isinstance(p, dict) or r.get("ordinal", own) < own:
+            continue
+        at = parse_at(r.get("timestamp"))
+        if p.get("type") == "turn_aborted" and p.get("reason") == "interrupted":
+            aborted.append(line)
+        if p.get("type") != "message":
+            continue
+        if p.get("role") == "assistant":
+            replied = at
+        text = text_of(p.get("content")).strip()
+        # The rules and the environment are sent as user messages too, each opening with its own mark.
+        if p.get("role") == "user" and text and not text.startswith(("# AGENTS.md", "<")):
+            gap = at - replied if at is not None and replied is not None else None
+            typed.append({"line": line, "at": at, "how": "typed", "text": text, "gap": gap})
+    return typed, aborted
+
+
 # ---------------------------------------------------------------- the trace
 
 
@@ -895,10 +974,10 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
     w("## What the user typed\n")
     any_typed = False
     for s in info["sessions"]:
-        if s["id"] not in raw:
+        if s["id"] not in raw and not (s["backend"] == "codex" and logs_of[s["id"]]):
             continue
         log = logs_of[s["id"]][0]
-        typed, interrupted = typed_prompts(jsonl(log))
+        typed, interrupted = (typed_prompts if s["id"] in raw else rollout_prompts)(jsonl(log))
         if not typed and not interrupted:
             continue
         any_typed = True
@@ -910,7 +989,7 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
         ]
         w(f"{s['role']} `{s['id'][:8]}`, log {shown(log, base)}:\n")
         for p in typed:
-            when = dt.datetime.fromtimestamp(p["at"], dt.UTC).strftime("%m-%d %H:%MZ") if p["at"] else "?"
+            when = dt.datetime.fromtimestamp(p["at"], dt.timezone.utc).strftime("%m-%d %H:%MZ") if p["at"] else "?"
             if p["gap"] is not None:
                 when += f", {secs(p['gap'])} after the last reply"
             opening = re.sub(r"^\s*<pasted_content[^>]*>\s*", "", p["text"]).strip().split("\n")[0][:24]
@@ -922,7 +1001,7 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
             w(f"- interrupted at lines {', '.join(str(n) for n in interrupted)}")
         w("")
     if not any_typed:
-        w("Nothing typed by a person in the Claude logs.\n")
+        w("Nothing typed by a person in the logs.\n")
 
     # ---------------- per role, from the trace
     w("## Time per role (from the trace)\n")
@@ -1122,7 +1201,9 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
                         f"in a row with no tool call, {secs(run[-1].end - run[0].start)} (from the trace)."
                     )
                 run = []
-    if not any_stretch:
+    if not any_stretch and trace is None and any(s["backend"] != "claude" for s in info["sessions"]):
+        w(f"Unavailable: {why}.\n")
+    elif not any_stretch:
         w("None.\n")
     else:
         w("")
@@ -1161,7 +1242,7 @@ def read_source(said: str | None) -> dict[str, Any]:
         return read_epic(default_epic().resolve())
     path = Path(said).expanduser()
     if path.is_file() and not path.match(SUBRECORDS) and path.name != JOURNAL:
-        return read_session(path.absolute())
+        return (read_rollout if path.name.startswith("rollout-") else read_session)(path.absolute())
     if path.is_file():
         path = path.parent
     if path.is_dir():
@@ -1169,9 +1250,13 @@ def read_source(said: str | None) -> dict[str, Any]:
             sys.exit(f"{path} holds no {JOURNAL}")
         return read_epic(path.resolve())
     found = sorted(Path.home().glob(f".claude/projects/*/{said}.jsonl"))
-    if not found:
-        sys.exit(f"{said}: not an epic, a transcript, or a session id under ~/.claude/projects/")
-    return read_session(found[0])
+    if found:
+        return read_session(found[0])
+    codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    found = sorted(codex.glob(f"sessions/*/*/*/rollout-*-{said}.jsonl"))
+    if found:
+        return read_rollout(found[0])
+    sys.exit(f"{said}: not an epic, a transcript, or a session id under ~/.claude/projects/ or {codex}/sessions/")
 
 
 def show(log: Path, line: int, context: int) -> str:
@@ -1184,7 +1269,7 @@ def show(log: Path, line: int, context: int) -> str:
         if record.get("subtype"):
             kind += f":{record['subtype']}"
         at = parse_at(record.get("timestamp"))
-        head = f"line {n} {kind} " + (dt.datetime.fromtimestamp(at, dt.UTC).strftime("%m-%d %H:%M:%SZ") if at else "")
+        head = f"line {n} {kind} " + (dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime("%m-%d %H:%M:%SZ") if at else "")
         body: list[str] = []
         attachment = record.get("attachment")
         if isinstance(attachment, dict):
@@ -1209,7 +1294,22 @@ def show(log: Path, line: int, context: int) -> str:
     return "\n\n".join(out) or f"no record near line {line}"
 
 
+def with_hmz() -> None:
+    """Start again under the Python the `hmz` command runs on, when this one cannot import hmz."""
+    if importlib.util.find_spec("hmz") or os.environ.get("DIGEST_PYTHON"):
+        return
+    command = shutil.which("hmz") or Path.home() / ".local/bin/hmz"
+    try:
+        python = Path(command).read_text(encoding="utf-8", errors="replace").splitlines()[0].removeprefix("#!").strip()
+    except (OSError, IndexError):
+        return
+    if os.access(python, os.X_OK):
+        os.environ["DIGEST_PYTHON"] = python  # once: that Python may lack hmz too
+        os.execv(python, [python, "-I", os.path.abspath(__file__), *sys.argv[1:]])
+
+
 def main() -> int:
+    with_hmz()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("source", nargs="?", help="session id, transcript, or epic directory (default: newest epic of this cwd)")
     parser.add_argument("--top", type=int, default=10, help="rows in the top-N tables")
