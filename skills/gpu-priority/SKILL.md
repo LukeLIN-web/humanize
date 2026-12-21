@@ -73,7 +73,7 @@ user 也会在两轮之间直接点卡，例如「某台你释放两个卡给同
 - 每张卡上的进程：有 board 卡名的是那张卡片的会话起的（进程带 `CLAUDE_CODE_SESSION_ID`）；没有的是从 cwd、命令里认出的项目目录。另有命令、起了多久，`ssh<主机>` 是起它的 shell 从哪台 ssh 进来（反查不到名字的留 IP，多半是集群外的人）。
 - `CLAIM` 行：gpu_wait 占着哪几张卡（CUDA 序号；一张卡占了 k 个 slot 就重复 k 次）。卡上没进程但还有 CLAIM，就是批尾空占。盒上有 CUDA 看不到的卡（表里显示 `(another container)`、利用率 `-`）时，CUDA 序号和上面的 nvidia-smi 序号错位：例如 smi 3 是别的容器的卡，gpu_wait 的 CUDA 3–6 就是 smi 4–7。
 - `WAIT` 行：还在排队的 gpu_wait，几个、各要多少显存、谁的。
-- `FREE` 行把每张卡上都有的 MPS 守护进程算作没人。别的忙闲检查（例如 claude-board 的 `gpu_busy.py cards`）把它算成有人：照它判空的等卡器在开着 MPS 的盒上永远不开轮，却一直以「在等」登记着，挡住那台后登记的发射。`FREE` 里有某台的卡、那台却有发射一直在等，先查是不是这个，转告挂等卡器的会话改用跳过 MPS 守护进程的判空。
+- `FREE` 行和 claude-board 的 `gpu_busy.py cards` 都把每张卡上都有的 MPS 守护进程算作没人。自己写判空、把它算成有人的等卡器，在开着 MPS 的盒上永远不开轮，却一直以「在等」登记着，挡住那台后登记的发射。`FREE` 里有某台的卡、那台却有发射一直在等，先查是不是这个，转告挂等卡器的会话改用 `gpu_busy.py cards`。
 - `STALE`：那台的 board 没在应答，或它的 nvidia-smi 卡住了。有 GPU 的机器不在表里，就是那台没跑 board：照 claude-board README 起一个（没有会话也能起）、聚合机加一条隧道，不另开 ssh 去拍。
 
 新发射走 todo-dispatch 的 GPU requests（它的 `references/gpu-requests.md`）：扫描列出还没答的申请，你在「现在」单占一行放放行行或 `GPU-BLOCK`，原样贴脚本打出的那一行。扫描报的占用重叠、范围对不上、可能互相等的环，对着现行 `CLAIM`、放行的候选和重起代价解开。
