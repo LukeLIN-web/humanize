@@ -50,11 +50,12 @@ window (turns, full and partial reads, compactions, cwd, path), then each read a
 turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in no column. The
 history a forked subagent inherits from its parent is not counted as its own.
 
-Homes: `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts`, then ~ here (so a
+Homes: `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts` and
+`dispatch.no_card_hosts` (closed to new cards, its old transcripts still count), then ~ here (so a
 transcript reachable both ways is written with the path every host can open), from the
 fleet config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml,
 as in todo-dispatch/scripts/dispatch.py). Homes this machine cannot see, or that do not answer within 8 s (a dead NFS mount), are skipped. Transcripts are
-<home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read go to stderr, with a warning
+<home>/.claude/projects, rollouts <home>/.codex/sessions. The homes read and not read go to stderr, with a warning
 when no fleet config was found (only this host is read then).
 """
 import bisect
@@ -102,17 +103,24 @@ def homes() -> list[str]:
 
 def _homes() -> list[str]:
     d = fleet().get("dispatch", {})
-    hs = [d["homes"].replace("<NN>", str(h)) for h in d.get("card_hosts", [])] if d.get("homes") else []
+    # a host that no longer opens cards keeps the transcripts of the ones it opened
+    hosts = dict.fromkeys(str(h) for h in [*d.get("card_hosts", []), *d.get("no_card_hosts", [])])
+    hs = [d["homes"].replace("<NN>", h) for h in hosts] if d.get("homes") else []
     return [h for h in hs + [os.path.expanduser("~")] if alive(h)]
+
+
+UNREAD = []  # the homes named by the fleet config that this machine cannot see, with why
 
 
 def alive(home: str) -> bool:
     """A directory that answers. The probe runs in a child so that a dead NFS mount cannot hang this process."""
     try:
-        return subprocess.run(["test", "-d", home], timeout=8).returncode == 0
+        if subprocess.run(["test", "-d", home], timeout=8).returncode == 0:
+            return True
+        UNREAD.append(f"{home} (no such directory here)")
     except subprocess.TimeoutExpired:
-        print(f"WARNING: {home} did not answer within 8 s; skipped.", file=sys.stderr)
-        return False
+        UNREAD.append(f"{home} (did not answer within 8 s)")
+    return False
 
 
 def announce():
@@ -120,6 +128,7 @@ def announce():
         print(f"WARNING: no fleet config at {fleet_path()}; reading this host only. Run from the project "
               "checkout or set HUMANIZE_FLEET_CONFIG.", file=sys.stderr)
     print("homes read: " + " ".join(homes()), file=sys.stderr)
+    print("homes not read: " + (", ".join(UNREAD) or "none"), file=sys.stderr)
 
 
 def files(sub: str, since: float) -> list[str]:

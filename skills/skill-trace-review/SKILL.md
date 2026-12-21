@@ -8,13 +8,13 @@ argument-hint: "[skill 名…；不给就挑本周花得最多的]"
 
 每次调用都会把 SKILL.md 全文读进上下文，有的 skill 循环里每轮都读一遍。判断一句话有没有用，看 trace：模型照它做了什么，user 对结果说了什么。不看它读起来像不像有用。
 
-产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务是 `scripts/weekly.py`：它先用 `extract.py --cost` 重写各 skill 每次调用花多少 token 的表，再用 todo-dispatch 的 `dispatch.py auto` 开卡（和别的卡同一套选机器规则：5 小时窗剩下的装不下本 skill 一次花费的 p90 的账号不开，user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」），卡里跑本 skill。
+产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务是 `scripts/weekly.py`（开在哪台、装不下就不开，见它的 docstring），卡里跑本 skill。
 
 `<run>` 指本 skill 所在仓库根下的 `.humanize/skill-trace/<YYYY-MM-DD>/`，不入库。定时任务已经建好了这个目录，手动跑就自己建。上一轮的目录在它旁边。
 
 ## 1. 挑 skill，抽 trace
 
-各机的 home 从 fleet 配置（`~/.humanize/fleet.yaml`，或 `$HUMANIZE_FLEET_CONFIG`）的 `dispatch.homes` 读，在哪个目录跑都一样。找不到配置就只读本机，stderr 会警告。stderr 的 `homes read:` 一行列出实际读了哪几台，少了的写进报告。`--list` 约 15 秒，抽二十几个 skill 约 1 分钟。
+各机的 home 从 fleet 配置（`~/.humanize/fleet.yaml`，或 `$HUMANIZE_FLEET_CONFIG`）读，停开卡的主机也读；在哪个目录跑都一样。找不到配置就只读本机，stderr 会警告。stderr 的 `homes not read:` 一行列出没读到的，写进报告。`--list` 约 15 秒，抽二十几个 skill 约 1 分钟。
 
 ```bash
 python3 <本 skill>/scripts/extract.py <run> --list       # 近 7 天：Claude 调用次数、按路径读的次数、Codex 整篇读次数、正文字节、成本、路径 → <run>/skills.tsv
@@ -29,7 +29,7 @@ python3 <本 skill>/scripts/inventory.py growth <run> <本 skill 所在仓库> "
 - `growth.tsv` 里变长的 skill 也挑，近 7 天没调用的也挑：没 trace 就只审「新增的句子」（user 2026-12-09 选 A）。
 - user 点了名的，照点名挑。
 
-一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 6 个（user 2026-12-12 选 A），交回一个补一个，第 4 节改稿的 agent 也算在这 6 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。
+一轮最多 10 个审稿 agent，小 skill 两三个合给一个 agent。分批派：同时在跑的 agent 不超过 6 个（user 2026-12-12 选 A），交回一个补一个，第 4 节改稿的 agent 也算在这 6 个里。一次全派出去会撞满账号的 5 小时窗，撞满时还没交回的 agent 一份报告都留不下。撞限中断的，窗口重置后接着派没交回的组，`<run>/audit-*.md` 里已经写完的 skill 不重审；上一轮目录里没有 `report.md` 的，也这样接着做完。
 
 Codex 跑的 skill（比如钩子起的旁观者）另有 `<skill>.codex.txt`，派单时一起给。
 
@@ -79,7 +79,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 - 两条路各有代价的取舍。
 - 对外的动作：推送、给上游提 PR。
 
-**当场问，不等收尾**（user 2026-12-12「应该一开始就问我啊不应该等最后， 这样可以async」）：一个审稿或改稿 agent 交回、核过，照证据能自己定的小事先定掉，剩下要 user 定的当场发给 user，不攒到收尾；清点做完也当场问。编号全轮连续。每题不读报告也看得懂：是哪个 skill 的哪句话（引原文）、为什么要动（一句证据）、各选项（每个写出选了以后实际会变什么，别漏「删掉」和「不动」）、建议哪个；只在本轮报告里出现的简称不用。user 答了就照做，不等别的题；没答的不挡别的活。
+**当场问，不等收尾**（user 2026-12-12「应该一开始就问我啊不应该等最后， 这样可以async」）：一个审稿或改稿 agent 交回、核过，照证据能自己定的小事先定掉，剩下要 user 定的当场发给 user，不攒到收尾；清点做完也当场问。编号全轮连续。每题不读报告也看得懂：是哪个 skill 的哪句话（引原文；题里提到的页、表、图先用一句说它是什么、放在哪）、为什么要动（一句证据）、各选项（每个写出选了以后实际会变什么，别漏「删掉」和「不动」）、建议哪个；只在本轮报告里出现的简称不用。user 答了就照做，不等别的题；没答的不挡别的活。
 
 **改法：**
 - 写替换后的原文，不写「建议改进 X」。
