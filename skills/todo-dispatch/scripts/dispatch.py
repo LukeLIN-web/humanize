@@ -1,5 +1,5 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
-read one's timeline, close one that has handed over or stopped on a usage limit.
+read one's timeline, close one that has handed over or stopped on a usage limit or a lost login.
 
     python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>] [--skill <skill>] [--autocompact <tokens>]
 
@@ -7,40 +7,45 @@ read one's timeline, close one that has handed over or stopped on a usage limit.
 the board's own label spawns locally, a peer label spawns on that peer. Prints the new
 card's key, session name and host.
 
-<host> `auto` picks the host by the Claude account's usage (pick_host): an account whose weekly
+<host> `auto` picks the host by the Claude account's usage (pick_host; user 2026-11-15「你排card 要均衡一点,
+不能看[一台]早就全开[那台], 忽略了[另一台] claude 没人用.」): an account whose weekly
 use (all models) is at WEEK_FULL% or more or whose 5-hour window is at SESSION_FULL% or more is
 skipped; then an Enterprise seat (the reading's account login says so) comes before every other
 account: it has no weekly cap (its weekly bar stays at 0% however much the seat is used, 2026-12-15:
 0% on day 7 of 7 with the 5-hour window at 35%), so what is left of its 5-hour window at each reset
 is lost, where a capped account's unused window stays in its week (user 2026-12-17「优先把 enterprise
 用完, 因为是 5 小时刷新的不用就浪费了.」). Among the seats, and then among the other accounts:
-the accounts whose 5-hour window is under SESSION_BUSY% come first; then the accounts that got no
-new card in the last RECENT seconds come first, so a round's cards
+the accounts whose 5-hour window is under SESSION_BUSY% come first (user 2026-11-30「也要考虑5小时用量」);
+then the accounts that got no new card in the last RECENT seconds come first, so a round's cards
 spread over accounts; then the account with the most weekly quota (all models) left per hour
-until its week resets, as what is left at the reset is lost (user 2026-11-06), then the one with
-fewer cards. Fable use does not rank. An account with no
+until its week resets, as what is left at the reset is lost (user 2026-11-06「你要考虑 reset 时间, 比如[某台]明天
+reset, 就应该先用完[那台]」), then the one with fewer cards. Fable use does not rank. An account with no
 weekly row (no weekly cap) comes after the capped ones. A reading with a limit whose heading is not
 a "Current …" one is taken as not read: a redrawn /usage panel once put a pace mark in each bar,
 the board read the mark as every heading, and an account at its weekly cap read as one with none
 and got a card that stopped at once. The
 5-hour window is compared as a Max PLAN_REF account would read it: what is left of it is scaled by
-the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used; weekly use stays as read,
-as each account's own week is what has to be used up before it resets. An Enterprise seat's window
+the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used (user 2026-11-30「改.」);
+weekly use stays as read, as each account's own week is what has to be used up before it resets. An Enterprise seat's window
 is taken as ENTERPRISE_SCALE (a sixth of Max 20x); as even an empty one so scaled is past SESSION_FULL,
 a seat is skipped on its own reading reaching SESSION_FULL instead, and of two seats the emptier goes
 first. A task that runs a
 skill (`--skill <name>`, else the `/<plugin>:<skill>` or `/<skill>` its prompt starts with) whose
 SKILL_COST row gives a p90 per invocation also skips the accounts whose 5-hour window, so scaled, has
 less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole window or more opens
-only where the window is empty (user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」);
-with no row it picks as above. A
+only where the window is empty (user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」
+「要对 每个 skill 的 token 有个估计」); with no row it picks as above. A
 host whose home is not reachable at `dispatch.homes` (not on the shared disk) is never picked:
-name it. Each account's readings go to stderr. The board is reached at $CLAUDE_BOARD_URL with
+name it. A host whose newest Claude card sits on a SIGNED_OUT notice is skipped for Claude cards while that
+card is on the board: its usage can read as ever (2026-12-19: an account that answered every call with a 403
+was picked first, and three cards stopped there). One in `dispatch.no_card_hosts` of the fleet config
+(`<host>: <reason>`) gets no Claude card, by `auto` or by name; its Codex cards open as before.
+Each account's readings go to stderr. The board is reached at $CLAUDE_BOARD_URL with
 $CLAUDE_BOARD_TOKEN; either one unset comes from the board checkout's own loader
 ($CLAUDE_BOARD_DIR, else `board.dir` of the fleet config, scripts/env.sh), except that on a
 host whose own board has no peers, with `board.tunnel_port` set, an unset URL is the ssh
 tunnel to the fleet's board (see board_config). A fleet config with `dispatch.card_hosts`
-refuses any other host.
+refuses any other host, whichever CLI.
 
 The session name is the card's address (todo claims, issue start comments, SendMessage), and
 Claude Code derives it as `<project dir>-<2 hex>`: 256 values, never checked for clashes, so any
@@ -49,8 +54,11 @@ session started later in the same dir can come up with the card's name. Every ne
 never derives, and no earlier card of the checkout had (its run record keeps the name; the todo
 ledger and handoffs go on naming that card, so a reused name draws messages meant for it):
 `<project dir>-w<3 hex>`, or the --name given (a repo's dispatcher is opened as
-`<project dir>-dispatcher`; a name another card has is not taken). If the board never shows the new
-name, the prompt still goes in and the printed JSON carries a `warning`.
+`<project dir>-dispatcher`). A --name another card has is freed first when `close` would close that card (it
+stopped on a notice, or handed over): `auto` has by then read which account it stopped on. Else nothing is
+opened (exit 1), and a session opening a card under the same name at the same time waits for this one
+(lock_name) and then finds the name taken: of two dispatchers that see one card stopped, one reopens it. If
+the board never shows the new name, the prompt still goes in and the printed JSON carries a `warning`.
 
 `--autocompact <tokens>` starts the card's claude with that auto-compact window (at least 100000), for
 that card only: a repo's dispatcher card runs /loop for days, and at the window every card shares its
@@ -92,19 +100,30 @@ has not started the flow. The roles and budget, when given, are written into the
 settings first (see hmz_setup); without them the flow runs as it was last set up in <cwd> on that
 host, and hmz stops at its menu where it never was.
 
-Exit codes: 0 sent; 1 create failed, unknown host or no account for `auto`; 2 our card did not
+    python3 dispatch.py idea2todo <cwd> [--note <text>]
+
+opens the repo's timed idea2todo card (scan.py says when): the prompt (IDEA2TODO_PROMPT) and the name are
+filled in here, <text> goes into the prompt (what the user answered to the last card's questions, and when),
+and the card opens on the side with more quota left, as --claude-or-codex does (user 2026-12-14
+「为啥你不发codex呢」).
+
+Exit codes: 0 sent; 1 create failed, unknown or barred host, --name taken or no account for `auto`; 2 our card did not
 show up, or more than one new card could be ours (nothing typed); 3 the prompt did not land;
-4 a `/goal` prompt too long to stay a command (nothing created). With no arguments, or too few to
-open a card, it prints the `python3 dispatch.py …` lines of this docstring and exits 1 (0 for
--h or --help).
+4 a `/goal` prompt too long to stay a command (nothing created). With too few arguments it prints the
+`python3 dispatch.py …` lines of this docstring (after a subcommand, that one's) and exits 1; 0 for
+-h or --help.
 
     python3 dispatch.py cards [<text>]
     python3 dispatch.py tl <key|name> [<events, 20>] [<chars each, 300>]
     python3 dispatch.py last <key|name> [<messages, 3>] [<chars each, 2000>]
     python3 dispatch.py close <key|name> [--wait <seconds>]
+    python3 dispatch.py close <key|name> --force <reason>
     python3 dispatch.py say <key|name> <text…>
     python3 dispatch.py model <key|name> <model>
     python3 dispatch.py usage [--skill <skill>] [--codex | --claude-or-codex]
+
+<key|name> is also a session id (a Codex thread id, `codex:` before it or not) or its first 8 characters
+or more.
 
 `cards` prints one line per card (key, name, host, triage, model, cwd), only the lines holding
 <text> when given. `tl` prints the card's last timeline events in time order, one line each;
@@ -113,8 +132,8 @@ what it asks the user and what it handed over. `model` switches the card's sessi
 (fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
 why. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
 the readings `auto` picks by (for a task running <skill> with --skill). `close` closes a
-card once it has handed over or stopped: a line it wrote holds HANDOFF or is a usage-limit notice
-(LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
+card once it has handed over or stopped: a line it wrote holds HANDOFF or is, whole, a notice of a usage
+limit or a lost login (LIMIT: a card stopped on one can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
 typed (person_typed) or `say` typed from this card (asked_by: a request after the handover waits
 for a newer one) and made no tool call, and no open item of the ledger (LEDGER, looked up from the
@@ -122,13 +141,16 @@ card's cwd) is still claimed under its name (open_claims: a handover written for
 a claim on another dangling); else it closes nothing, prints why
 and exits 5. `--wait` polls the timeline every 20 s up to that long until it can close (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
-refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
+refused the close. With --force it closes a card that can write no handover and shows no notice (one that never
+came up) without those checks, prints the ledger items it still claims, and ends its run record
+as failed with <reason>. `say` types <text> into the card (newlines become spaces); exit 3 when it
 did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
 permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).
 """
 import csv
 import datetime
+import fcntl
 import functools
 import json
 import math
@@ -140,6 +162,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -147,7 +170,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 import runs
-from fleet import FLEET
+from fleet import CONFIG, FLEET
 
 
 def board_config() -> tuple[str, str]:
@@ -190,7 +213,13 @@ GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
 LEDGER = "docs/todo.md"
-LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)  # the notice a card stopped on a usage limit writes
+# What Claude Code itself writes, as the card's whole reply, when it cannot call the model (matched against every
+# such reply of 30 days, 528, and against 61 texts that only quote one): the login is gone or its role lost
+# access (SIGNED_OUT), or a usage limit is hit; see notice().
+SIGNED_OUT = re.compile(r"[^\n·]{1,60} · Please run /login|Failed to authenticate: [^\n]*"
+                        r"|API Error: 403 Your role does not include access to this feature[^\n]*")
+LIMIT = re.compile(r"You['’]ve (?:hit|reached) your [^.\n·]*limit"
+                   r"(?: · [^\n]*|\. (?:Run|Switch|See|Visit|Upgrade) [^\n]*)?|" + SIGNED_OUT.pattern)
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
 WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
                       # Ranking by quota left per hour until the reset put 2% left an hour before the reset
@@ -215,6 +244,12 @@ WINDOW_TOKENS = 168e6 # input-equivalent tokens (extract.py --cost's weights) th
 # skill-trace-review run (weekly.py) rewrites; a cache of the transcripts in this checkout's .humanize/
 SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
                                            ".humanize", "skill-cost.tsv"))
+
+
+IDEA2TODO_PROMPT = (
+    "我是 {me}（{host}），派单员，照 user 定的定时 idea2todo：调 idea2todo skill（Claude Code 用 Skill 工具调 idea2todo，"
+    "Codex 用 $aris:idea2todo）、不带 idea 列表，在本仓跑一整轮，照它的规矩写台账、提交。{note}要 user 定的照它第 8 步写进汇报，"
+    "末行写【等 user 定】；最后单独写一句「交接已写完，可以关卡」。")
 
 
 def call(method: str, path: str, body: dict | None = None):
@@ -257,16 +292,55 @@ def type_in(key: str, text: str) -> dict:
     return call("POST", f"/api/windows/{key}/prompt", {"text": text, "by": me()})
 
 
+def notice(text: str | None, kind: re.Pattern = LIMIT) -> str | None:
+    """`text` when the whole of it is a notice of `kind`; None for a text that quotes one among other words."""
+    text = (text or "").strip()
+    return text if kind.fullmatch(text) else None
+
+
+def lock_name(want: str):
+    """Hold `want` for this process until it exits (keep the file returned), against every session of the
+    fleet that opens a card under the same name; exits when another still holds it after 5 minutes, more than
+    an opening takes. A POSIX lock, one byte per name in one file: the hosts reach the file over NFS and one of
+    them by its local path, and between those two flock excludes nobody (tried 2026-12-21)."""
+    path = os.path.join(os.path.dirname(os.path.realpath(CONFIG)), "markers", "card-names.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a")
+    for _ in range(60):
+        try:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, zlib.crc32(want.encode()))
+            return f
+        except (BlockingIOError, PermissionError):
+            time.sleep(5)
+    sys.exit(f"another session has been opening a card named {want!r} for 5 minutes: look at `cards {want}`; nothing opened")
+
+
+def free_name(want: str) -> str | None:
+    """Closes the card named `want` when `close` would (settled), and waits for it to leave the board.
+    Returns why the name stays taken, None once no card has it."""
+    w = next((w for w in cards().values() if w.get("name") == want), None)
+    if not w:
+        return None
+    at, typed, acted = settled(timeline(w["key"]), "")
+    if not at or typed or acted:
+        return (f"{want!r} is the name of card {w['key']} on {w.get('host')}, which has neither stopped nor handed over: "
+                "someone reopened it already, or it needs another name; nothing opened")
+    call("POST", f"/api/windows/{w['key']}/close", {})
+    for _ in range(15):
+        time.sleep(2)
+        if all(x.get("name") != want for x in cards().values()):
+            return None
+    return f"card {w['key']} ({want}) was closed and is still on the board after 30 s; nothing opened"
+
+
 def claim_unique_name(key: str, cwd: str, want: str | None = None) -> tuple[str | None, str | None]:
-    """`/rename` card `key` to `want`, by default a `<basename of cwd>-w<3 hex>` that no other
-    card on the board has and no earlier card of the checkout had (a run record's directory ends in
-    its card's name). Returns (name, warning); the warning says the card still has its derived name
-    because the board never showed the new one, or `want` was taken."""
+    """`/rename` card `key` to `want` (free_name made it free), by default a `<basename of cwd>-w<3 hex>` that
+    no other card on the board has and no earlier card of the checkout had (a run record's directory
+    ends in its card's name). Returns (name, warning); the warning says the card still has its derived
+    name because the board never showed the new one."""
     now = cards()
     name = now.get(key, {}).get("name")
     taken = {w.get("name") for k, w in now.items() if k != key}
-    if want and want in taken:  # `want` unset is no name asked for: a nameless card on the board does not take it
-        return name, f"{want!r} is another card's name: the card keeps {name!r}"
     d = runs.runs_dir(cwd)
     had = {n.split("-", 1)[1] for n in os.listdir(d) if "-" in n} if os.path.isdir(d) else set()
     base = os.path.basename(cwd)
@@ -359,6 +433,11 @@ def task_cost(text: str, skill: str | None = None) -> tuple[str, float] | None:
     return None if p90 is None else (skill, p90)
 
 
+def no_claude_on(host: str) -> str | None:
+    """Why the fleet config opens no Claude card on `host` (`dispatch.no_card_hosts`); None when it does."""
+    return {str(h): str(why) for h, why in (FLEET.get("dispatch", {}).get("no_card_hosts") or {}).items()}.get(host)
+
+
 def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = None,
               clis: tuple[str, ...] = ("claude",)) -> tuple[str | None, str | None, dict, list[str]]:
     """The host and CLI `auto` opens a card on, among `hosts` and the accounts of `clis`, with its
@@ -374,6 +453,17 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     far = [h for h in hosts if homes and not os.path.isdir(homes.replace("<NN>", h))]
     if far:
         lines.append(f"{'、'.join(far)}：home 不在共享盘上，auto 不挑（要开在那台就写明主机）")
+    windows = [w for w in snap["windows"] if not w.get("hidden")]
+    shut = {}  # host -> why no Claude card opens there, whatever its account's quota
+    for h in hosts if "claude" in clis else []:
+        said = [w for w in windows if str(w.get("host")) == h and (w.get("platform") or "claude") == "claude"
+                and w.get("current_task")]  # the first line of the last thing the card wrote
+        newest = min(said, key=lambda w: w.get("idle_seconds") or 0, default={})
+        if why := no_claude_on(h):
+            shut[h] = f"fleet 配置 no_card_hosts：{one_line(why, 60)}"
+        elif why := notice(newest.get("current_task"), SIGNED_OUT):
+            shut[h] = f"最近的卡 {newest.get('name') or newest['key']} 停在「{one_line(why, 60)}」"
+    lines += [f"{tag('claude')}{h}：跳过：{why}" for h, why in shut.items()]
 
     def read(job: tuple[str, str]) -> tuple[tuple[str, str], dict]:
         try:
@@ -382,7 +472,8 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
             return job, {"error": str(e)}
 
     with ThreadPoolExecutor(8) as pool:
-        reads = dict(pool.map(read, [(c, h) for c in clis for h in hosts if h not in far]))
+        reads = dict(pool.map(read, [(c, h) for c in clis for h in hosts
+                                     if h not in far and not (c == "claude" and h in shut)]))
     accounts: dict[tuple[str, str], dict] = {}
     for (cli, h), r in reads.items():
         if "limits" not in r:
@@ -397,7 +488,6 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
         seat = cli == "claude" and "Enterprise" in str((r.get("account") or {}).get("login"))
         accounts.setdefault((cli, who), {"cli": cli, "who": who, "seat": seat, "hosts": [],
                                          "limits": r["limits"]})["hosts"].append(h)
-    windows = [w for w in snap["windows"] if not w.get("hidden")]
     cards = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows)
     fresh = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows
                     if (w.get("started_at") or 0) / 1000 > now - RECENT)
@@ -498,11 +588,13 @@ def person_typed(e: dict) -> bool:
 
 
 def find_card(said: str) -> dict:
-    """The card a key or a session name names; exits when none or several do."""
-    ws = cards().values()
-    hit = [w for w in ws if w["key"] == said] or [w for w in ws if w.get("name") == said]
+    """The card a key, a session name or a session id (8 characters of it do) names; exits when none
+    or several do."""
+    ws, sid = cards().values(), said.removeprefix("codex:")
+    hit = [w for w in ws if w["key"] == said] or [w for w in ws if w.get("name") == said] or [
+        w for w in ws if len(sid) >= 8 and (w.get("session_id") or "").startswith(sid)]
     if len(hit) != 1:
-        sys.exit(f"{len(hit) or 'no'} card(s) with key or name {said!r} on the board")
+        sys.exit(f"{len(hit) or 'no'} card(s) with key, name or session id {said!r} on the board")
     return hit[0]
 
 
@@ -562,7 +654,8 @@ def show_usage(said: list[str]) -> int:
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
-    cost = task_cost("", said[said.index("--skill") + 1]) if "--skill" in said else None
+    skill = option(said, "--skill")
+    cost = task_cost("", skill) if skill else None
     print("\n".join(pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts], cost,
                               clis_of(said))[3]))
     return 0
@@ -608,73 +701,125 @@ def open_claims(w: dict) -> list[str]:
     return [one_line(line, 80) for line in open(os.path.join(d, LEDGER), encoding="utf-8") if mark.match(line)]
 
 
+def settled(events: list[dict], mine: str) -> tuple[dict | None, list[str], list[str]]:
+    """The newest line in which the card handed over (HANDOFF) or stopped (notice), None without one, and what
+    came after it: the lines a person typed, or `say` from card `mine`, and the tools the card called.
+    With a line and nothing after it the card can be closed."""
+    at = max((i for i, e in enumerate(events) if e.get("kind") == "assistant_text"
+              and (HANDOFF in (e.get("text") or "") or notice(e.get("text")))), default=None)
+    if at is None:
+        return None, [], []
+    return (events[at], [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e) or asked_by(e, mine)],
+            [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"])
+
+
 def close_card(said: list[str]) -> int:
+    wait, force = option(said, "--wait"), option(said, "--force")
     w, mine = find_card(said[0]), me()
-    deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
+    if force is not None:
+        return force_close(w, force)
+    deadline = time.time() + float(wait or 0)
     while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
-        events = timeline(w["key"])
-        at = max((i for i, e in enumerate(events) if e.get("kind") == "assistant_text"
-                  and (HANDOFF in (e.get("text") or "") or LIMIT.search(e.get("text") or ""))), default=None)
-        typed = [one_line(e["text"], 80) for e in events[at + 1:] if person_typed(e) or asked_by(e, mine)
-                 ] if at is not None else []
-        acted = [e.get("tool") or "?" for e in events[at + 1:] if e.get("kind") == "tool_use"] if at is not None else []
-        if (at is not None and not typed and not acted) or time.time() >= deadline:
+        at, typed, acted = settled(timeline(w["key"]), mine)
+        if (at and not typed and not acted) or time.time() >= deadline:
             break
         time.sleep(20)
     out = {"key": w["key"], "name": w.get("name"), "closed": False}
-    if at is None:
-        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no usage-limit notice in its timeline"}, ensure_ascii=False))
+    if not at:
+        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no notice of a usage limit or a lost login in its timeline"},
+                         ensure_ascii=False))
         return 5
     claims = open_claims(w)
     if claims:
-        print(json.dumps({**out, "handoff": events[at].get("ts"), "why": "it still claims open ledger items",
+        print(json.dumps({**out, "handoff": at.get("ts"), "why": "it still claims open ledger items",
                           "claims": claims}, ensure_ascii=False))
         return 5
     if typed or acted:
         why = "after its handover it " + " and ".join(filter(None, [typed and "took input a person typed",
                                                                    acted and "made tool calls"]))
-        print(json.dumps({**out, "handoff": events[at].get("ts"), "why": why, "typed": typed, "acted": acted},
+        print(json.dumps({**out, "handoff": at.get("ts"), "why": why, "typed": typed, "acted": acted},
                          ensure_ascii=False))
         return 5
     r = call("POST", f"/api/windows/{w['key']}/close", {})
-    print(json.dumps({**out, "closed": bool(r.get("ok")), "handoff": events[at].get("ts"), "board": r},
+    print(json.dumps({**out, "closed": bool(r.get("ok")), "handoff": at.get("ts"), "board": r},
                      ensure_ascii=False))
     return 0 if r.get("ok") else 3
 
 
-def usage_lines() -> str:
-    """The usage lines of the docstring, one per form."""
-    return "\n".join(line.strip() for line in __doc__.splitlines() if line.strip().startswith("python3 dispatch.py"))
+def force_close(w: dict, why: str) -> int:
+    """Close a card that can write no handover, and end its run record (the newest of its name; a Codex card has
+    none) as failed with `why`. The ledger items it still claims are printed for whoever takes them over."""
+    if not why.strip():
+        print("--force needs the reason: it goes into the card's run record", file=sys.stderr)
+        return 1
+    claims = open_claims(w)
+    r = call("POST", f"/api/windows/{w['key']}/close", {})
+    out = {"key": w["key"], "name": w.get("name"), "closed": bool(r.get("ok")), "forced": why, "board": r,
+           **({"claims": claims} if claims else {})}
+    root = runs.runs_dir(w.get("cwd") or ".")
+    held = sorted(d for d in os.listdir(root) if d.split("-", 1)[-1] == w.get("name")) if os.path.isdir(root) else []
+    if r.get("ok") and held:
+        out["run"] = os.path.join(root, held[-1])
+        runs.end(out["run"], "failed", note=why)
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if r.get("ok") else 3
+
+
+def usage_lines(verb: str | None = None) -> str:
+    """The usage lines of the docstring, one per form; those of subcommand `verb` when given."""
+    lines = [line.strip() for line in __doc__.splitlines() if line.strip().startswith("python3 dispatch.py")]
+    return "\n".join(line for line in lines if not verb or line.split()[2] == verb)
+
+
+def option(args: list[str], flag: str) -> str | None:
+    """Takes `flag <value>` out of `args` and returns the value; None when the flag is not there."""
+    if flag not in args:
+        return None
+    at = args.index(flag)
+    if at + 1 == len(args):
+        sys.exit(f"{flag} needs a value")
+    value = args[at + 1]
+    del args[at:at + 2]
+    return value
+
+
+def open_idea2todo(said: list[str]) -> int:
+    note = option(said, "--note")
+    cwd = os.path.realpath(os.path.expanduser(said[0]))
+    base = os.path.basename(cwd)
+    text = IDEA2TODO_PROMPT.format(me=me() or f"{base}-dispatcher", host=socket.gethostname(),
+                                   note=note.strip().rstrip("。") + "。" if note else "")
+    return open_card("auto", cwd, " ".join(text.split()), ("claude", "codex"), f"{base}-idea2todo-{time.strftime('%m%d-%H%M')}")
 
 
 def main() -> int:
-    verbs = {"cards": list_cards, "tl": show_timeline, "last": show_last, "close": close_card, "say": say,
-             "model": set_model, "usage": show_usage}
-    if sys.argv[1:2] and sys.argv[1] in verbs:
-        return verbs[sys.argv[1]](sys.argv[2:])
-    if len(sys.argv) < 4 or sys.argv[1] in ("-h", "--help"):
-        print(usage_lines())
-        return 0 if sys.argv[1:2] in (["-h"], ["--help"]) else 1
-    args, skill = sys.argv[1:], None
-    if "--skill" in args[3:]:
-        at = args.index("--skill", 3)
-        skill = args[at + 1]
-        del args[at:at + 2]
-    claude_args: list[str] = []
-    if "--autocompact" in args[3:]:
-        at = args.index("--autocompact", 3)
-        claude_args = ["--autocompact", args[at + 1]]
-        del args[at:at + 2]
-    clis = clis_of(args[3:])
-    args = args[:3] + [a for a in args[3:] if a not in ("--codex", "--claude-or-codex")]
-    cli = clis[0]
-    host, cwd, prompt_file = args[:3]
-    flow = args[4] if args[3:4] == ["--hmz"] else None
-    want = args[4] if args[3:4] == ["--name"] else None
+    verbs = {"cards": (list_cards, 0), "tl": (show_timeline, 1), "last": (show_last, 1), "close": (close_card, 1),
+             "say": (say, 2), "model": (set_model, 2), "usage": (show_usage, 0), "idea2todo": (open_idea2todo, 1)}
+    args = sys.argv[1:]
+    verb = args[0] if args and args[0] in verbs else None
+    helped = bool({"-h", "--help"} & set(args[:3] if verb == "say" else args))  # further on, it is what `say` says
+    if helped or len(args) < (verbs[verb][1] + 1 if verb else 3):
+        print(usage_lines(verb))
+        return 0 if helped else 1
+    if verb:
+        return verbs[verb][0](args[1:])
+    skill, want, autocompact = (option(args, flag) for flag in ("--skill", "--name", "--autocompact"))
+    clis = clis_of(args)
+    host, cwd, prompt_file, *more = [a for a in args if a not in ("--codex", "--claude-or-codex")]
     with open(prompt_file, encoding="utf-8") as f:
         text = f.read().strip()
+    return open_card(host, cwd, text, clis, want, skill, ("--autocompact", autocompact) if autocompact else (),
+                     tuple(more[1:]) if more[:1] == ["--hmz"] else ())
+
+
+def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str | None = None, skill: str | None = None,
+              claude_args: tuple[str, ...] = (), hmz: tuple[str, ...] = ()) -> int:
+    """Opens the card and types `text` into it, as the module docstring says; `hmz` is the flow and what sets
+    it up. Prints the JSON and returns the exit code."""
+    cli, flow = clis[0], hmz[0] if hmz else None
     if goal_too_long(text):
         return 4
+    held = lock_name(want) if want else None  # noqa: F841  (the lock goes with the file: kept to the end)
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
@@ -694,9 +839,15 @@ def main() -> int:
     if allowed is not None and host not in map(str, allowed):
         print(f"host {host!r} is not in dispatch.card_hosts {allowed} of the fleet config", file=sys.stderr)
         return 1
+    if cli == "claude" and not flow and (why := no_claude_on(host)):
+        print(f"no Claude card on host {host!r} (dispatch.no_card_hosts of the fleet config): {why}", file=sys.stderr)
+        return 1
     cwd = os.path.realpath(os.path.expanduser(cwd))
-    if flow and args[5:] and (why := hmz_setup(host, cwd, flow, args[5:])):
+    if flow and hmz[1:] and (why := hmz_setup(host, cwd, flow, hmz[1:])):
         print(f"hmz not set up: {why}", file=sys.stderr)
+        return 1
+    if want and (why := free_name(want)):
+        print(why, file=sys.stderr)
         return 1
     before = {w["key"] for w in snap["windows"]}
     since = time.time() * 1000 - 5000

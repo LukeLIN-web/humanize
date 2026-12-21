@@ -4,11 +4,11 @@ board URL board_config() picks from a board checkout with or without peers (the 
 stands in for the tunnel).
 
 The fake board answers GET /api/windows, GET /api/windows/<key>/timeline (the events the test
-sets, a list of reads in turn), POST /api/windows/create (a new card appears at once, under the
+sets, a list of reads in turn; one with no timeline set reads as empty), POST /api/windows/create (a new card appears at once, under the
 name the test picks), POST /api/windows/<key>/prompt (recorded; `/rename <name>` renames the card
 unless the test turns that off), POST /api/usage (Fable weekly use as the test sets it, or a
 host's whole reading), POST /api/windows/<key>/model and POST /api/windows/<key>/close (both
-recorded). Waits are patched out. Nothing here reaches a real board.
+recorded; a closed card leaves the board when the test asks for it). Waits are patched out. Nothing here reaches a real board.
 
 Run:  python3 skills/todo-dispatch/scripts/test-dispatch.py   (exit 0 = all pass)
 """
@@ -56,6 +56,7 @@ class FakeBoard:
         self.codex_usage: dict[str, dict] = {}  # the same, of the host's Codex account
         self.timelines: dict[str, list[list[dict]]] = {}  # per card, what each read returns; the last one stays
         self.closed: list[str] = []
+        self.close_removes = False  # a closed card leaves the board
         board = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -109,6 +110,8 @@ class FakeBoard:
                     return self._reply({"ok": True})
                 if self.path.endswith("/close"):
                     board.closed.append(key)
+                    if board.close_removes:
+                        board.windows.pop(key, None)
                     return self._reply({"ok": True})
                 board.prompts.append((key, body["text"]))
                 board.senders.append(body.get("by"))
@@ -236,12 +239,51 @@ class DispatchNames(unittest.TestCase):
         rc, out = run("--autocompact", "180000", "--name", "proj-dispatcher")
         self.assertEqual((rc, out["name"], BOARD.create_args[-1]), (0, "proj-dispatcher", ["--autocompact", "180000"]))
 
-    def test_a_given_name_another_card_has_is_not_taken(self):
-        BOARD.new_name = "proj-3b"
+    def test_a_given_name_a_working_card_has_opens_nothing(self):
+        self.addCleanup(BOARD.timelines.clear)
+        for events in ([], [event("assistant_text", "派了两张卡")],
+                       [event("assistant_text", "Not logged in · Please run /login"), event("tool_use", tool="Bash", minute=1)]):
+            BOARD.timelines["h2:2"] = [events]
+            BOARD.closed.clear()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(sys, "argv", ["dispatch.py", "h2", PROJ, PROMPT, "--name", "other-cc"]):
+                self.assertEqual(dispatch.main(), 1)
+            self.assertIn("'other-cc' is the name of card h2:2 on h2, which has neither stopped nor handed over", err.getvalue())
+            self.assertEqual((BOARD.prompts, BOARD.closed, "h2:999" in BOARD.windows), ([], [], False))
+
+    def test_a_given_name_a_stopped_card_has_is_freed_first(self):
+        self.addCleanup(BOARD.timelines.clear)
+        self.addCleanup(setattr, BOARD, "close_removes", False)
+        BOARD.timelines["h2:2"] = [[event("assistant_text", "Not logged in · Please run /login")]]
+        BOARD.closed.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(dispatch.time, "sleep"), \
+                mock.patch.object(sys, "argv", ["dispatch.py", "h2", PROJ, PROMPT, "--name", "other-cc"]):
+            self.assertEqual(dispatch.main(), 1)  # closed, but it stays on the board
+        self.assertIn("still on the board", err.getvalue())
+        self.assertNotIn("h2:999", BOARD.windows)
+        BOARD.close_removes = True
         rc, out = run("--name", "other-cc")
-        self.assertEqual((rc, out["name"]), (0, "proj-3b"))
-        self.assertIn("'other-cc' is another card's name", out["warning"])
-        self.assertEqual([t for _, t in BOARD.prompts], ["do the item"])
+        self.assertEqual((rc, out["name"], BOARD.closed), (0, "other-cc", ["h2:2", "h2:2"]))
+        self.assertNotIn("warning", out)
+
+    def test_a_name_another_session_is_opening_waits_then_opens_nothing(self):
+        code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('dispatch', sys.argv[1]); "
+                "d = importlib.util.module_from_spec(s); s.loader.exec_module(d); f = d.lock_name('proj-lead'); "
+                "print('held', flush=True); sys.stdin.read()")
+        other = subprocess.Popen([sys.executable, "-c", code, os.path.join(HERE, "dispatch.py")], cwd=HERE, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 env={**os.environ, "PYTHONPATH": HERE})
+        try:
+            self.assertEqual(other.stdout.readline(), "held\n")
+            with self.assertRaises(SystemExit) as e:
+                run("--name", "proj-lead")
+            self.assertIn("another session has been opening a card named 'proj-lead'", str(e.exception.code))
+            self.assertEqual(run("--name", "proj-x")[0], 0)  # another name is free
+        finally:
+            other.communicate("")
+        BOARD.windows.pop("h2:999")
+        self.assertEqual(run("--name", "proj-lead")[0], 0)  # let go with the process that held it
 
     def test_rename_that_never_shows_warns_and_still_sends_the_prompt(self):
         BOARD.new_name = "proj-cc"
@@ -730,6 +772,70 @@ class DispatchAuto(unittest.TestCase):
             self.assertEqual(dispatch.main(), 1)
         self.assertIn("give `auto`", err.getvalue())
 
+    def test_a_host_the_fleet_config_closes_to_claude_opens_codex_cards_only(self):
+        shut = {"no_card_hosts": {"a": "登录没了"}}
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
+        BOARD.codex_usage.update(a={"limits": [{"label": "Weekly limit", "used": 5, "resets": resets_in(48)}]},
+                                 b={"error": "no codex"}, c={"error": "no codex"})
+        rc, out, err = self.auto(shut)
+        self.assertEqual((rc, out["host"]), (0, "b"))
+        self.assertIn("a：跳过：fleet 配置 no_card_hosts：登录没了", err)
+        self.assertNotIn("账号 a：", err)
+        BOARD.windows.clear()
+        rc, out, err = self.auto(shut, PROMPT, "--claude-or-codex")
+        self.assertEqual((rc, out["host"], BOARD.platforms[-1]), (0, "a", "codex"))
+        BOARD.windows.clear()
+        for more, rc in (((), 1), (("--codex",), 0)):
+            err = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dispatch.py", "a", PROJ, PROMPT, *more]), mock.patch.object(dispatch.time, "sleep"), \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(dispatch, "FLEET", {"dispatch": shut}):
+                self.assertEqual(dispatch.main(), rc, more)
+            self.assertEqual("no Claude card on host 'a'" in err.getvalue(), rc == 1)
+
+    def test_an_account_whose_newest_card_lost_its_login_is_skipped(self):
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
+        stopped = {"key": "a:1", "host": "a", "cwd": "/w", "started_at": 0, "name": "w1", "idle_seconds": 60,
+                   "current_task": "Not logged in · Please run /login"}
+        BOARD.windows["a:1"] = stopped
+        rc, out, err = self.auto()
+        self.assertEqual(out["host"], "b")
+        self.assertIn("a：跳过：最近的卡 w1 停在「Not logged in · Please run /login」", err)
+        BOARD.windows.pop("b:999")
+        BOARD.windows["a:2"] = {**stopped, "key": "a:2", "name": "w2", "idle_seconds": 5, "current_task": "读完了"}
+        self.assertEqual(self.auto()[1]["host"], "a")  # a card there wrote since: the login is back
+
+    def test_a_stopped_dispatcher_is_reopened_under_its_name_on_another_account(self):
+        self.addCleanup(setattr, BOARD, "close_removes", False)
+        self.addCleanup(BOARD.timelines.clear)
+        BOARD.close_removes = True
+        BOARD.closed.clear()
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
+        role = "API Error: 403 Your role does not include access to this feature. Contact your organization's administrator."
+        BOARD.windows["a:1"] = {"key": "a:1", "host": "a", "cwd": PROJ, "started_at": 0, "name": "proj-dispatcher",
+                                "idle_seconds": 60, "current_task": role}
+        BOARD.timelines["a:1"] = [[event("assistant_text", role)]]
+        rc, out, err = self.auto(None, PROMPT, "--name", "proj-dispatcher")
+        self.assertEqual((rc, out["host"], out["name"], BOARD.closed), (0, "b", "proj-dispatcher", ["a:1"]))
+
+    def test_idea2todo_fills_its_prompt_and_name(self):
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
+        for note, says in (([], "写台账、提交。要 user 定的"), (["--note", "user 12-21 答了「1 a」。\n别再问"], "提交。user 12-21 答了「1 a」。 别再问。要 user 定的")):
+            BOARD.windows.clear()
+            BOARD.prompts.clear()
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dispatch.py", "idea2todo", PROJ, *note]), mock.patch.object(dispatch.time, "sleep"), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(dispatch, "FLEET", {"dispatch": {"card_hosts": ["a", "b", "c"]}}), \
+                    mock.patch.object(dispatch.runs, "runs_dir", lambda *a: RUNS):
+                self.assertEqual(dispatch.main(), 0)
+            said = json.loads(out.getvalue())
+            self.assertRegex(said["name"], r"^proj-idea2todo-\d{4}-\d{4}$")
+            text = BOARD.prompts[-1][1]
+            self.assertIn(says, text)
+            self.assertIn("Codex 用 $aris:idea2todo", text)
+            self.assertNotIn("\n", text)
+
     def test_an_enterprise_seat_goes_first(self):
         seat = reading(0, session=35, resets=resets_in(10))
         seat["account"] = {"login": "Claude Enterprise account", "email": "s"}
@@ -870,7 +976,7 @@ class Cards(unittest.TestCase):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "做完了")]]
         rc, out = self.cli("close", "h2:5")
         self.assertEqual((rc, BOARD.closed), (5, []))
-        self.assertIn("no 「交接已写完，可以关卡」 and no usage-limit notice", out)
+        self.assertIn("no 「交接已写完，可以关卡」 and no notice of a usage limit or a lost login", out)
         BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡"),
                                     event("user_text", "先别关", by="web", minute=1),
                                     event("tool_use", tool="Bash", minute=2)]]
@@ -891,6 +997,65 @@ class Cards(unittest.TestCase):
                                     event("tool_use", tool="Bash", minute=2)]]
         rc, out = self.cli("close", "proj-w05")
         self.assertEqual((rc, BOARD.closed), (5, []))  # it came back from the limit: not stopped any more
+
+    def test_close_a_card_that_lost_its_login(self):
+        role = ("API Error: 403 Your role does not include access to this feature. Contact your organization's "
+                "administrator to request access.")
+        for said in ("Not logged in · Please run /login", "Login reached its time limit · Please run /login", role):
+            BOARD.closed.clear()
+            BOARD.timelines["h2:5"] = [[event("user_text", "todo lead"), event("assistant_text", said + "\n", minute=1)]]
+            rc, out = self.cli("close", "proj-w05")
+            self.assertEqual((rc, BOARD.closed), (0, ["h2:5"]), said)
+
+    def test_a_text_that_quotes_a_notice_is_no_notice(self):
+        for said in ("lead 和 w93 都停在「Not logged in · Please run /login」，所以我换账号重开了它",
+                     "Not logged in · Please run /login\n\n两张卡都是这句，等你登录。",
+                     "w12 撞限：You've hit your 5-hour limit · resets 3pm",
+                     "If you've hit your limit, wait for the reset.",
+                     "The API Error: 403 Your role does not include access to this feature came back on every call."):
+            self.assertIsNone(dispatch.notice(said), said)
+            BOARD.timelines["h2:5"] = [[event("assistant_text", said)]]
+            rc, out = self.cli("close", "proj-w05")
+            self.assertEqual((rc, BOARD.closed), (5, []), said)
+        for said in ("You've hit your 5-hour limit · resets 3pm (America/Los_Angeles)", "You've hit your weekly limit",
+                     "You’ve reached your Fable limit. Run /usage-credits to continue or switch models with /model.",
+                     "Failed to authenticate: this login reached its time limit and cannot be renewed."):
+            self.assertEqual(dispatch.notice(said + "\n"), said)
+
+    def test_force_closes_a_card_that_can_write_no_handover_and_ends_its_record(self):
+        run_dir = os.path.join(RUNS, "20261221T000000.000Z-proj-w05")
+        os.makedirs(run_dir)
+        self.addCleanup(shutil.rmtree, RUNS, True)
+        with open(os.path.join(run_dir, "epic.jsonl"), "w") as f:
+            f.write(json.dumps({"event": "began", "at": "2026-12-21T00:00:00.000Z", "host": "h2", "task": "x"}) + "\n")
+        ledger = os.path.join(PROJ, "docs", "todo.md")
+        os.makedirs(os.path.dirname(ledger), exist_ok=True)
+        self.addCleanup(shutil.rmtree, os.path.dirname(ledger), True)
+        with open(ledger, "w") as f:
+            f.write("- [ ] [认领 proj-w05@h2 12-21 00:00] **item A**\n")
+        BOARD.timelines["h2:5"] = [[event("user_text", "/clear", by="web")]]
+        with mock.patch.object(dispatch.runs, "runs_dir", lambda *a: RUNS):
+            self.assertEqual(self.cli("close", "proj-w05")[0], 5)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cli("close", "proj-w05", "--force", " ")[0], 1)
+            self.assertEqual(BOARD.closed, [])
+            rc, out = self.cli("close", "proj-w05", "--force", "没装插件，起不来")
+            said = json.loads(out)
+            self.assertEqual((rc, BOARD.closed, said["closed"], said["run"]), (0, ["h2:5"], True, run_dir))
+            self.assertIn("item A", said["claims"][0])
+            with open(os.path.join(run_dir, "epic.jsonl")) as f:
+                ended = json.loads(f.read().splitlines()[-1])
+            self.assertEqual((ended["event"], ended["how"], ended["note"]), ("ended", "failed", "没装插件，起不来"))
+            rc, out = self.cli("close", "other-w06", "--force", "x")  # no record of it, e.g. a Codex card
+            self.assertEqual((rc, "run" in json.loads(out)), (0, False))
+
+    def test_a_card_is_found_by_its_session_id_too(self):
+        BOARD.windows["h2:5"]["session_id"] = "01a298e2-44f6-7652-9b9e-92cffb10afe3"
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "做完了")]]
+        for said in ("01a298e2-44f6-7652-9b9e-92cffb10afe3", "codex:01a298e2-44f6-7652-9b9e-92cffb10afe3", "01a298e2"):
+            self.assertIn("做完了", self.cli("last", said)[1])
+        with self.assertRaises(SystemExit):
+            self.cli("last", "01a2")
 
     def test_close_waits_for_the_handoff(self):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "在写交接")], [event("assistant_text", "在写交接")],
@@ -917,8 +1082,20 @@ class Usage(unittest.TestCase):
                 self.assertEqual(dispatch.main(), rc, argv)
             lines = out.getvalue().splitlines()
             self.assertTrue(lines and all(x.startswith("python3 dispatch.py ") for x in lines), lines)
-            for form in ("--name", "--skill", "--hmz", "cards", "tl", "last", "close", "say", "model", "usage"):
+            for form in ("--name", "--skill", "--hmz", "cards", "tl", "last", "close", "say", "model", "usage", "idea2todo"):
                 self.assertTrue(any(form in x.replace("[", " ").split() for x in lines), form)
+
+    def test_a_subcommand_prints_its_own_lines(self):
+        BOARD.closed.clear()
+        for argv, rc in ((["last", "--help"], 0), (["tl", "w1", "--help"], 0), (["close", "w1", "--force", "x", "-h"], 0),
+                         (["say", "w1", "--help"], 0), (["cards", "-h"], 0), (["usage", "--help"], 0), (["model", "-h"], 0),
+                         (["idea2todo", "--help"], 0), (["tl"], 1), (["say", "w1"], 1), (["model", "w1"], 1), (["close"], 1)):
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["dispatch.py", *argv]), contextlib.redirect_stdout(out):
+                self.assertEqual(dispatch.main(), rc, argv)
+            lines = out.getvalue().splitlines()
+            self.assertTrue(lines and all(x.startswith(f"python3 dispatch.py {argv[0]}") for x in lines), (argv, lines))
+        self.assertEqual(BOARD.closed, [])
 
 
 TUNNEL ={"board": {"aggregator": "agg-host", "tunnel_port": BOARD.server.server_address[1]}}

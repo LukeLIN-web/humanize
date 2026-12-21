@@ -3,13 +3,14 @@ import os
 
 import yaml
 
+CONFIG = os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
+
 
 def fleet() -> dict:
     """This fleet's wiring (hosts, paths, accounts), kept out of this public repo:
-    one file for the whole fleet, $HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml."""
-    path = os.environ.get("HUMANIZE_FLEET_CONFIG") or os.path.expanduser("~/.humanize/fleet.yaml")
+    one file for the whole fleet, CONFIG."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(CONFIG, encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
     except FileNotFoundError:
         return {}
