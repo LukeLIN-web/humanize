@@ -117,7 +117,7 @@ show up, or more than one new card could be ours (nothing typed); 3 the prompt d
     python3 dispatch.py tl <key|name> [<events, 20>] [<chars each, 300>]
     python3 dispatch.py last <key|name> [<messages, 3>] [<chars each, 2000>]
     python3 dispatch.py close <key|name> [--wait <seconds>]
-    python3 dispatch.py close <key|name> --force <reason>
+    python3 dispatch.py close <key|name> --force <reason> [--how <failed|stopped|done>]
     python3 dispatch.py say <key|name> <text…>
     python3 dispatch.py model <key|name> <model>
     python3 dispatch.py usage [--skill <skill>] [--codex | --claude-or-codex]
@@ -143,7 +143,8 @@ and exits 5. `--wait` polls the timeline every 20 s up to that long until it can
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. With --force it closes a card that can write no handover and shows no notice (one that never
 came up) without those checks, prints the ledger items it still claims, and ends its run record
-as failed with <reason>. `say` types <text> into the card (newlines become spaces); exit 3 when it
+with <reason> as <how>: failed by default (the card never came up), stopped when a working card is closed
+on purpose (to reopen it on another model), done when its task was done. `say` types <text> into the card (newlines become spaces); exit 3 when it
 did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
 permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).
@@ -714,10 +715,12 @@ def settled(events: list[dict], mine: str) -> tuple[dict | None, list[str], list
 
 
 def close_card(said: list[str]) -> int:
-    wait, force = option(said, "--wait"), option(said, "--force")
+    wait, force, how = option(said, "--wait"), option(said, "--force"), option(said, "--how")
+    if how not in (None, "failed", "stopped", "done") or (how and force is None):
+        sys.exit("--how is failed, stopped or done, and goes with --force")
     w, mine = find_card(said[0]), me()
     if force is not None:
-        return force_close(w, force)
+        return force_close(w, force, how or "failed")
     deadline = time.time() + float(wait or 0)
     while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
         at, typed, acted = settled(timeline(w["key"]), mine)
@@ -746,21 +749,21 @@ def close_card(said: list[str]) -> int:
     return 0 if r.get("ok") else 3
 
 
-def force_close(w: dict, why: str) -> int:
-    """Close a card that can write no handover, and end its run record (the newest of its name; a Codex card has
-    none) as failed with `why`. The ledger items it still claims are printed for whoever takes them over."""
+def force_close(w: dict, why: str, how: str) -> int:
+    """Close a card without waiting for a handover, and end its run record (the newest of its name; a Codex card has
+    none) as `how` with `why`. The ledger items it still claims are printed for whoever takes them over."""
     if not why.strip():
         print("--force needs the reason: it goes into the card's run record", file=sys.stderr)
         return 1
     claims = open_claims(w)
-    r = call("POST", f"/api/windows/{w['key']}/close", {})
-    out = {"key": w["key"], "name": w.get("name"), "closed": bool(r.get("ok")), "forced": why, "board": r,
-           **({"claims": claims} if claims else {})}
     root = runs.runs_dir(w.get("cwd") or ".")
     held = sorted(d for d in os.listdir(root) if d.split("-", 1)[-1] == w.get("name")) if os.path.isdir(root) else []
-    if r.get("ok") and held:
-        out["run"] = os.path.join(root, held[-1])
-        runs.end(out["run"], "failed", note=why)
+    run = os.path.join(root, held[-1]) if held else None
+    if run:  # ended before the close: the session's end hook then finds it ended and adds no "closed" after it
+        runs.end(run, how, note=why)
+    r = call("POST", f"/api/windows/{w['key']}/close", {})
+    out = {"key": w["key"], "name": w.get("name"), "closed": bool(r.get("ok")), "forced": why, "how": how, "board": r,
+           **({"run": run} if run else {}), **({"claims": claims} if claims else {})}
     print(json.dumps(out, ensure_ascii=False))
     return 0 if r.get("ok") else 3
 
