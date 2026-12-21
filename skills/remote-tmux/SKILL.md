@@ -14,9 +14,9 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
 
 2. **Open the local tmux on a private socket and ssh (the only ssh of the whole workflow)**:
    ```bash
-   T="tmux -L <private-socket>"   # every tmux call of the chain goes through $T
+   T="tmux -L <private-socket>"   # every tmux call of the chain goes through $T; an exact-match pane target is "=$S:", with the colon
    $T new-session -d -s "$S" -x 220 -y 500   # tall: output taller than the pane is lost under the remote tmux layer
-   $T send-keys -t "$S" 'ssh <host>' Enter
+   $T send-keys -t "$S" 'until ssh <host>; do sleep 8; done' Enter   # redials after a timeout or a dropped connection
    ```
    Never the default socket (inside a tmux-hosted agent a bare `tmux` lands there via `$TMUX`): tools that scan it, such as a session dashboard, open their own windows in your session, and your send-keys then land in another agent's input box.
    If the task chain works on a GitHub issue, tag this session, and in step 4 the remote tmux layer, so CI can close both once the issue closes: `$T set-option -t "=$S:" @issue <tag>`, in the form the project's rules give, `<repo>#N` unless they say otherwise: other repos' reapers on the same box also close sessions by `@issue`, and a bare `N` matches their issue N too.
@@ -25,9 +25,9 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
    ```bash
    <skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> 60 true
    ```
-   `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 2: no such local session. Exit 3: ssh failed and the pane is back on the local shell. Exit 124 prints the pane tail (password or host-key prompt, refused connection).
+   `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 3: the pane is on another machine (the ssh line never ran, or the remote shell was exited). Exit 124 prints the pane tail (password or host-key prompt, or ssh still failing).
 
-4. **Open the remote tmux** (it survives a dropped connection: when rrun exits 3, send `ssh <host>` again in the same local session, then repeat steps 3 and 4):
+4. **Open the remote tmux** (it survives a dropped connection: step 2's loop redials, then repeat steps 3 and 4):
    ```bash
    $T send-keys -t "$S" 'tmux new -A -s '"$S" Enter
    ```
@@ -44,11 +44,8 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
 ## Reading output / detecting completion
 
 - Read the pane (a prompt or a TUI; rrun already returns shell output): `$T capture-pane -p -t "$S" | grep -v '^$' | tail -20`.
-- Completion: an rrun that times out (exit 124) leaves its command running in the pane, and a further rrun queues behind it; rrun with the command `true` and a longer timeout waits for it. Start long jobs detached (`setsid … > log 2>&1 &`) and judge their completion by artifacts (files appearing, byte counts growing), not by pane text.
-- **Waiting for a long job**: don't check on it with one tool call per look (`sleep`, `tail`, `nvidia-smi`): every look re-reads the whole conversation. Start one waiter with `run_in_background` that exits only when the job has finished or stopped making progress, and prints a few lines; the harness wakes you when it exits. If the job's files are on a disk this machine also sees, the waiter is a local loop over them; otherwise run it through rrun in a second session (`$S-wait`), so it does not block the pane you work in:
-  ```bash
-  until [ -e <done-file> ] || [ $(( $(date +%s) - $(stat -c %Y <log>) )) -gt 1800 ]; do sleep 60; done; tail -5 <log>
-  ```
+- Start long jobs detached (`setsid … > log 2>&1 &`) and judge their completion by artifacts (files appearing, byte counts growing), not by pane text.
+- **Waiting for a long job**: don't check on it with one tool call per look (`sleep`, `tail`, `nvidia-smi`): every look re-reads the whole conversation. Run the orchestrate skill's `<skill-dir>/../orchestrate/scripts/watch-job.py --log <log> --done '<test command>' --state <file> --for 1740` under one Monitor (`timeout_ms` 1800000; on EXPIRED re-arm the same line): it wakes you only when the job is done, fails or stalls. No `until … sleep` loop in `run_in_background`. If the log is not on a disk this machine also sees, run it through rrun in a second session (`$S-wait`), so it does not block the pane you work in.
 
 ## Teardown and discipline
 

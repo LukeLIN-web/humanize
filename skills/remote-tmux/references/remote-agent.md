@@ -2,17 +2,9 @@
 
 For when the remote side needs an agent of its own that you drive with prompts, instead of shell commands through `rrun.sh`. Steps refer to SKILL.md.
 
-## Core idea
-
-A local tmux session sshes into the remote host → open another tmux layer on the remote side → start the same agent CLI as the parent → from then on, all work is "send a prompt to the remote agent". If the connection drops, the remote tmux survives; attach again and continue.
-
 Choose the CLI from the running parent, not from this skill's directory: a Codex parent (including a Codex goal) starts `codex`; a Claude Code parent starts `claude`, unless the user explicitly requests another CLI. This choice also applies to further remote collaborators. If the selected CLI is unavailable or fails to start, report the blocker; do not silently substitute another agent. Reuse an existing session only after confirming it belongs to this task chain and runs the selected CLI; leave a mismatched session intact.
 
-## Reusing a session
-
-Step 1, when `has-session` finds `$S`: skip straight to "Sending prompts" only if it belongs to your own task chain and already runs the selected CLI. If it runs another CLI, leave it intact and choose a new exclusive name.
-
-Step 4, when `tmux new -A` attaches: If this attaches to an existing remote session, inspect the pane before sending a shell marker or launch command: continue with prompts only if it belongs to this task chain and already runs the selected CLI; leave a mismatched session intact and use a new exclusive name.
+When step 1 finds `$S`, or step 4 attaches to an existing remote session, go on with prompts only if it also already runs the selected CLI.
 
 ## Starting the CLI (after step 4's `@fleet-passive`)
 
