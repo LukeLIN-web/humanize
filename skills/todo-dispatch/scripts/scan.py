@@ -633,7 +633,7 @@ def gpu_state(snap: dict) -> dict:
     names = {w["key"]: w.get("name") or w["key"] for w in snap["windows"]}
 
     def who(p: dict) -> str:
-        return names.get(p.get("card"), "") or os.path.basename((p.get("cwd") or "?").rstrip("/"))
+        return p.get("gpu_request") or names.get(p.get("card"), "") or os.path.basename((p.get("cwd") or "?").rstrip("/"))
 
     def claims(h: dict) -> list[str]:
         held: dict[str, set[int]] = {}
@@ -645,7 +645,7 @@ def gpu_state(snap: dict) -> dict:
         "stale": bool(h["stale"]),
         "free": board_gpus.free_cards(h),
         "claims": claims(h),
-        "waits": sorted(" ".join([who(w), *NEED.findall(w["cmd"])]) for w in h["waiting"])}
+        "waits": sorted(" ".join([who(w), *NEED.findall(w["cmd"])]) for w in gpu_queue.waiters(h))}
         for h in snap.get("gpus", [])}
 
 

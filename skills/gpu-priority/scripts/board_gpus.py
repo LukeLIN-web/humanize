@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../todo-dispatch/scripts"))
 import dispatch  # noqa: E402  the board client todo-dispatch already uses
+import gpu_queue  # noqa: E402
 
 PROJECT = re.compile(dispatch.FLEET.get("gpu", {}).get("project_regex") or r"/workspace/([\w.-]+)|/tmp/([\w.-]+)")
 
@@ -37,7 +38,9 @@ def host_of(ip: str) -> str:
 def label(p: dict, names: dict[str, str], age: bool = True) -> str:
     if p["pid"] is None:
         return "(another container)"
-    if p.get("card"):
+    if p.get("gpu_request"):
+        who = p["gpu_request"]
+    elif p.get("card"):
         who = names.get(p["card"], p["card"])
     else:
         m = PROJECT.search(p["cwd"] + " " + p["cmd"])
@@ -86,10 +89,11 @@ def main() -> None:
         for who, ords in claims.items():
             print(f'  CLAIM cuda {",".join(map(str, sorted(ords)))}  {who}')
         waits: dict[str, int] = {}
-        for w in h["waiting"]:
+        for w in gpu_queue.waiters(h):
             m = re.search(r"--need-gb\s+(\S+)", w["cmd"])
-            n = re.search(r"--num-gpus\s+(\S+)", w["cmd"])
-            key = f'need {m.group(1) if m else "?"}G x{n.group(1) if n else 1}  {label(w, names, age=False)}'
+            total, claimed = gpu_queue.claim_progress(h, w)
+            progress = f" ({claimed}/{total} claimed, {total - claimed} more)" if claimed else ""
+            key = f'need {m.group(1) if m else "?"}G x{total}{progress}  {label(w, names, age=False)}'
             waits[key] = waits.get(key, 0) + 1
         for key, k in waits.items():
             print(f'  WAIT {k} job{"s" if k > 1 else ""} {key}')

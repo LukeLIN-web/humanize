@@ -93,6 +93,25 @@ class Requests(unittest.TestCase):
             self.assertEqual(q.main(), 3)
             launch.assert_not_called()
 
+    def test_head_of_line_needs_only_the_missing_cards(self):
+        waiter = {"gpu_request": "first", "registration": "first",
+                  "cmd": "gpu_wait.py --ahead --num-gpus 4 -- work"}
+        host = {"host": "one", "stale": False, "cards": [{}] * 5,
+                "claims": [{"gpu_request": "first", "cuda": [0, 1, 2]}, {"gpu_request": "second", "cuda": [3]}],
+                "waiting": [waiter, {"cmd": "gpu_wait.py claim /locks/gpu1.lock 1 -- work"}]}
+        other = {"host": "two", "stale": False, "cards": [{}],
+                 "claims": [{"gpu_request": "first", "cuda": [0]}],
+                 "waiting": [{"gpu_request": "second", "cmd": "gpu_wait.py -- work"}]}
+        snap = {"gpus": [host, other]}
+        self.assertEqual(list(q.waiters(host)), [waiter])
+        alerts = list(q.contention(snap, 10))
+        self.assertTrue(any("3/4 claimed, 1 more" in x for x in alerts))
+        self.assertFalse(any("cycle" in x for x in alerts))
+        waiter["cmd"] = "gpu_wait.py --ahead --num-gpus 4 --exclude 4 -- work"
+        self.assertTrue(any("cycle" in x for x in q.contention(snap, 10)))
+        waiter["cmd"] = "gpu_wait.py --num-gpus 4 -- work --ahead"
+        self.assertEqual(q.claim_progress(host, waiter), (4, 0))
+
     def test_wait_cycle_and_overbroad_registration(self):
         def host(name, job, waiter):
             return {"host": name, "stale": False, "cards": [{}, {}],
