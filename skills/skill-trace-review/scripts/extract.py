@@ -32,7 +32,7 @@ same skill there, plus the calls in that time of the session's subagent transcri
 Tokens are input-equivalent, at API prices relative to uncached input: input + 1.25 cache_creation + 0.1
 cache_read + 5 output; models are not weighted, a call written as several rows counts once, and compaction
 calls (kept outside the transcripts) are not counted. A Read(path) is not counted: reading a SKILL.md is not
-always running it. The weekly run (weekly.py) writes it to todo-dispatch's SKILL_COST, where `dispatch.py
+always running it. Each new round (open_round.py) writes it to todo-dispatch's SKILL_COST, where `dispatch.py
 auto` reads it: a cache of the transcripts, regenerated and never edited.
 
 --spent prints the input-equivalent tokens of every model call under <home>/.claude/projects, subagents
