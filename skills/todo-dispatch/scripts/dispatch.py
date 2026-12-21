@@ -117,7 +117,9 @@ card once it has handed over or stopped: a line it wrote holds HANDOFF or is a u
 (LIMIT: a card stopped on a limit can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
 typed (person_typed) or `say` typed from this card (asked_by: a request after the handover waits
-for a newer one) and made no tool call; else it closes nothing, prints why
+for a newer one) and made no tool call, and no open item of the ledger (LEDGER, looked up from the
+card's cwd) is still claimed under its name (open_claims: a handover written for one item would leave
+a claim on another dangling); else it closes nothing, prints why
 and exits 5. `--wait` polls the timeline every 20 s up to that long until it can close (a
 `/goal` card the goal hook keeps sending back is closed the same round); 3 when the board
 refused the close. `say` types <text> into the card (newlines become spaces); exit 3 when it
@@ -200,6 +202,7 @@ URL, TOKEN = board_config()
 GOAL_MAX_CHARS = 800
 # what a card writes once its handover is in the issue or the item; `close` closes only after it
 HANDOFF = "交接已写完，可以关卡"
+LEDGER = "docs/todo.md"
 LIMIT = re.compile(r"(hit|reached) your [^.\n]*limit", re.I)  # the notice a card stopped on a usage limit writes
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
 WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
@@ -607,6 +610,17 @@ def asked_by(e: dict, mine: str) -> bool:
     return bool(mine) and e.get("kind") == "user_text" and (e.get("extra") or {}).get("by") == mine
 
 
+def open_claims(w: dict) -> list[str]:
+    """Open items of the ledger above the card's cwd still claimed under the card's name."""
+    name, d = w.get("name") or "", os.path.realpath(w.get("cwd") or "/")
+    while not os.path.isfile(os.path.join(d, LEDGER)) and d != "/":
+        d = os.path.dirname(d)
+    if not name or not os.path.isfile(os.path.join(d, LEDGER)):
+        return []
+    mark = re.compile(r"- \[ \] \[认领 " + re.escape(name) + r"[@\] ]")
+    return [one_line(line, 80) for line in open(os.path.join(d, LEDGER), encoding="utf-8") if mark.match(line)]
+
+
 def close_card(said: list[str]) -> int:
     w, mine = find_card(said[0]), me()
     deadline = time.time() + (float(said[said.index("--wait") + 1]) if "--wait" in said else 0)
@@ -623,6 +637,11 @@ def close_card(said: list[str]) -> int:
     out = {"key": w["key"], "name": w.get("name"), "closed": False}
     if at is None:
         print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no usage-limit notice in its timeline"}, ensure_ascii=False))
+        return 5
+    claims = open_claims(w)
+    if claims:
+        print(json.dumps({**out, "handoff": events[at].get("ts"), "why": "it still claims open ledger items",
+                          "claims": claims}, ensure_ascii=False))
         return 5
     if typed or acted:
         why = "after its handover it " + " and ".join(filter(None, [typed and "took input a person typed",
