@@ -122,7 +122,7 @@ Use the short hostname from the target OS, the maximum concurrent claim and expl
 
 Both scans list unanswered requests every round. The lead alone decides in the fleet plan. For approval place the exact generated grant line alone under the current section. For a delay, put the output of `gpu_queue.py block JOB --minutes M REASON` there instead. Replace the previous decision. Keep explanations on separate lines. Preserve existing active lines. Only one lead signs decisions across handovers. On an expired block, conflict, wait longer than the run, scope mismatch or possible cycle, recheck the live allocation. Give the final card to the job that can finish and unblock the others first. A warning never authorizes a release.
 
-Use `gpu_queue.py check JOB --digest SHA` for readiness. On the target run `gpu_queue.py launch JOB --digest SHA --need-gb G [--hold] -- COMMAND ...`. It checks the plan before registration and again inside the claim. Set `--count N` for a smaller phase in that grant. Keep normal host and service preflights. Run `gpu_queue.py finish JOB --digest SHA` at final release or withdrawal. Use `status` for JSON across sessions.
+Use `gpu_queue.py check JOB --digest SHA` for readiness. Add `--wait` to park a controller off the GPU host until the lead grants it. An expired block triggers review and keeps waiting. On the target run `gpu_queue.py launch JOB --digest SHA --need-gb G [--hold] -- COMMAND ...`. It checks the plan before registration and again inside the claim. Set `--count N` for a smaller phase in that grant. Keep normal host and service preflights. Run `gpu_queue.py finish JOB --digest SHA` at final release or withdrawal. Use `status` for JSON across sessions.
 
 
 ### 7. 汇报

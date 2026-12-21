@@ -4,7 +4,7 @@
 request JOB --repo REPO --digest SHA --need HOST:COUNT:CUDA,CUDA --minutes M [--missing TEXT] [--note TEXT]
 status [JOB]                     # JSON, including the exact row the lead can put in the plan
 block JOB --minutes M REASON     # print a timed deferral for the lead, never edit the plan
-check JOB --digest SHA           # exit 0 only while ready and granted
+check JOB --digest SHA [--wait]  # exit 0 only while ready and granted
 launch JOB --digest SHA --need-gb G [--hold] [--count N] -- COMMAND ...
 finish JOB --digest SHA          # retire a completed or withdrawn request
 """
@@ -59,7 +59,8 @@ def decision(row, plan, now):
         if matches[0].startswith(prefix):
             until, _, reason = matches[0][len(prefix):].partition(" ")
             if until.isdecimal() and reason:
-                return ("blocked" if int(until) > now else "due"), f"{reason} until {until}"
+                when = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(until)))
+                return ("blocked" if int(until) > now else "due"), f"{reason} until {when}"
         return "conflict", "check the plan token"
     return "pending", ""
 
@@ -101,11 +102,16 @@ def update(path, job, args=None):
             row.setdefault("answered", now)
         if state == "granted":
             row.setdefault("granted", now)
+            if args and args.action == "execute" and os.getenv("GPU_REQUEST_ID") == job:
+                row.setdefault("claimed", now)
         if row != old:
             tmp = file.with_suffix(".tmp")
             tmp.write_text(json.dumps(row, ensure_ascii=False) + "\n")
             os.replace(tmp, file)
-        return dict(row, state=state, reason=reason, grant="- GPU-GRANT " + token(row))
+        elapsed = {f"{a}_to_{b}_s": row[b] - row[a] for a, b in (
+            ("requested", "answered"), ("requested", "granted"), ("ready", "claimed"), ("granted", "claimed"))
+            if a in row and b in row}
+        return dict(row, state=state, reason=reason, grant="- GPU-GRANT " + token(row), **elapsed)
 
 
 def requests(path, repo=None):
@@ -238,6 +244,8 @@ def main():
             p.add_argument("--repo", required=True)
             p.add_argument("--missing", default="")
             p.add_argument("--note", default="")
+        if verb == "check":
+            p.add_argument("--wait", action="store_true", help="poll the plan without taking a place on the host")
         if verb == "block":
             p.add_argument("reason")
         if verb in ("launch", "execute"):
@@ -259,6 +267,15 @@ def main():
         ap.error("use a job slug and a hex digest")
     try:
         row = update(path, args.job, args)
+        if args.action == "check" and args.wait:
+            previous = None
+            while row["state"] in ("pending", "preparing", "blocked", "due"):
+                current = row["state"], row["reason"], row["missing"]
+                if current != previous:
+                    print(time.strftime("%FT%T%z"), row["job"], *current, file=sys.stderr, flush=True)
+                    previous = current
+                time.sleep(60)
+                row = update(path, args.job, args)
         if args.action in ("launch", "execute"):
             if row["state"] != "granted":
                 print(row["state"], file=sys.stderr)
