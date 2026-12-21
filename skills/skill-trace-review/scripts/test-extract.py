@@ -95,6 +95,15 @@ class Homes(unittest.TestCase):
                 self.assertEqual(extract.UNREAD, [f"{d}/userc (no such directory here)"])
 
 
+class ReadByPath(unittest.TestCase):
+    def test_a_read_after_cd_into_the_skill_directory_counts(self):
+        def reads(command):
+            return [skill for skill, _ in extract.invocations(call(1, "m", [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]))]
+        self.assertEqual(reads("cd /repo/skills/alpha && cat SKILL.md"), ["alpha"])
+        self.assertEqual(reads("cd /repo/skills/alpha/ && ls\ncat SKILL.md; cat ../beta/SKILL.md"), ["alpha", "beta"])
+        self.assertEqual(reads("cat SKILL.md"), [])
+
+
 class Rollout(unittest.TestCase):
     def test_a_fork_does_not_count_its_parents_reads(self):
         def cat(n):
