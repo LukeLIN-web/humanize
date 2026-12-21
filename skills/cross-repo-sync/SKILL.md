@@ -1,13 +1,13 @@
 ---
 name: cross-repo-sync
 description: >-
-  跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 14 天一轮（SessionStart 钩子到期提醒）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
+  跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 14 天一轮（到期由定时任务开卡）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
 argument-hint: "[可选：只看哪个仓库或 topic]"
 ---
 
 # 跨仓库 memory 同步（一轮）
 
-**约 14 天一轮，不常驻**（user 2026-11-14：「不用启动监视器。就和 memory 一样定期提醒开一次就行，比如 14 天」）。到期提醒来自挂在 SessionStart 钩子上的 `memsync.py due`：上一轮（hub `log.md` 最后一行的日期）满 14 天就往会话里塞一句提醒，全机队一天最多一次。收到提醒或 user 叫跑时，在 hub（关系图所在的 git 仓库）里开一个会话跑 `/cross-repo-sync`（插件装法下 `/humanize:cross-repo-sync`），按下面六步走完就关。
+**约 14 天一轮，不常驻**（user 2026-11-14：「不用启动监视器。就和 memory 一样定期提醒开一次就行，比如 14 天」）。到期就自动开卡做（user 2026-12-21，选「到期自动开一张卡做」）：定时任务每天跑一次 `memsync.py due --open`，上一轮（hub `log.md` 最后一行的日期）满 14 天，就在 hub（关系图所在的 git 仓库）里开一张卡跑本 skill，那张卡还在干活就不重开，撞限停掉的关掉重开。user 叫跑时手动开也一样。按下面六步走完就关。
 
 ## 模型
 
@@ -87,7 +87,7 @@ hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下�
 
 ## 新仓库进图（第一次同步）
 
-一个仓库刚加进图、第一次跑这个 skill，或要给新机器挂到期钩子：先读 `references/new-repo.md`。
+一个仓库刚加进图、第一次跑这个 skill，或要挂定时任务：先读 `references/new-repo.md`。
 
 ## 不做
 

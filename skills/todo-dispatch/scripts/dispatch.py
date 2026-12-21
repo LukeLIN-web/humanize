@@ -240,8 +240,8 @@ WINDOW_TOKENS = 168e6 # input-equivalent tokens (extract.py --cost's weights) th
                       # usage readings against what they had spent agree), times PLAN_REF / ENTERPRISE_SCALE.
                       # Re-measure on a window that filled: extract.py --spent <its host's home> <its reset - 5 h>
                       # <the notice's time>, times PLAN_REF / its scale.
-# p90 input-equivalent tokens per invocation of each skill: extract.py --cost's table, which the weekly
-# skill-trace-review run (weekly.py) rewrites; a cache of the transcripts in this checkout's .humanize/
+# p90 input-equivalent tokens per invocation of each skill: extract.py --cost's table, which each new
+# skill-trace-review round (open_round.py) rewrites; a cache of the transcripts in this checkout's .humanize/
 SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
                                            ".humanize", "skill-cost.tsv"))
 

@@ -4,7 +4,7 @@
     python3 memsync.py [--graph G] status
     python3 memsync.py [--graph G] apply
     python3 memsync.py [--graph G] promote <repo> <file.md> <topic>
-    python3 memsync.py [--graph G] due [--days N]
+    python3 memsync.py [--graph G] due [--days N] [--open]
 
 The graph ($HUMANIZE_REPO_GRAPH, else graph.yaml at the top of the current git checkout) names
 each repo's memory store and the topic stores it subscribes to. Two invariants:
@@ -25,9 +25,11 @@ other subscriber writes it so) is a session's edit that apply would overwrite: `
 same way in several subscribers is the topic's older line: `~`. Exit 0 clean, 1 any `!`, 2 only `+` left.
 apply does every `+` and prints the paths it changed per git checkout, for a pathspec commit.
 promote moves a memory file and its index line from a repo's store into a topic, then applies.
-due is a SessionStart hook: when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is
-N days old (default 14) or there is none, it puts a reminder into the session's context, at most once a
-day across every session that runs it (the day goes in the hub's .sync-nagged).
+due says so when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is N days old
+(default 14) or there is none, and prints nothing before that. With --open (cron, once a day) it then opens a
+card in the hub that runs this skill, by todo-dispatch's `dispatch.py auto`. The card is named after the last
+round's date, so nothing is opened while that card is at work, and one that stopped on a usage limit is
+closed and opened again.
 status also flags every store's MEMORY.md past INDEX_WARN of what Claude Code loads into a session
 (INDEX_LINES lines, INDEX_BYTES bytes; the rest is dropped without a word). A repo with the doc-upkeep
 kit has CI that shortens its index lines, but nothing there removes lines or covers the other stores.
@@ -35,16 +37,17 @@ kit has CI that shortens its index lines, but nothing there removes lines or cov
 import argparse
 import datetime
 import filecmp
-import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
 
+DISPATCH = Path(__file__).resolve().parents[2] / "todo-dispatch" / "scripts" / "dispatch.py"
 ENTRY = re.compile(r"^\s*-\s*\[[^\]]*\]\(([^)\s]+\.md)\)")
 WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 NOT_MEMORIES = {"MEMORY.md", "CLAUDE.md"}
@@ -469,23 +472,23 @@ def promote(g: Graph, repo: str, f: str, topic: str):
     print(f"moved {src} -> {tdir / f}")
 
 
-def due(graph: str, days: int):
+def due(graph: str, days: int, open_card: bool = False) -> int:
     hub = Path(graph).resolve().parent
     log = hub / "log.md"
     stamps = re.findall(r"^- (\d{4}-\d{2}-\d{2})", log.read_text(encoding="utf-8"), re.M) if log.exists() else []
     today = datetime.date.today()
     age = (today - datetime.date.fromisoformat(stamps[-1])).days if stamps else None
     if age is not None and age < days:
-        return
-    nag = hub / ".sync-nagged"
-    if nag.exists() and nag.read_text().strip() == today.isoformat():
-        return
-    nag.write_text(today.isoformat() + "\n")
+        return 0
     when = f"上次 {stamps[-1]}，已 {age} 天" if stamps else "还没跑过"
-    msg = (f"跨仓库 memory 同步超期（{when}，间隔 {days} 天）。空闲时开一个会话在 {hub} 里跑一轮 "
-           f"cross-repo-sync skill（插件装法下 /humanize:cross-repo-sync），跑完记进 log.md。手上有活就先干活，别打断。")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": msg}},
-                     ensure_ascii=False))
+    print(f"{today} 跨仓库 memory 同步到期（{when}，间隔 {days} 天）", flush=True)
+    if not open_card:
+        return 0
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as prompt:
+        prompt.write("/humanize:cross-repo-sync\n")
+        prompt.flush()
+        return subprocess.run([sys.executable, DISPATCH, "auto", str(hub), prompt.name,
+                               "--name", f"cross-repo-sync-after-{stamps[-1] if stamps else 'none'}"]).returncode
 
 
 def graph_path(arg):
@@ -509,9 +512,10 @@ def main():
     p.add_argument("topic")
     d = sub.add_parser("due")
     d.add_argument("--days", type=int, default=14)
+    d.add_argument("--open", action="store_true")
     a = ap.parse_args()
     if a.cmd == "due":
-        return due(graph_path(a.graph), a.days)
+        sys.exit(due(graph_path(a.graph), a.days, a.open))
     g = Graph(graph_path(a.graph))
     if a.cmd == "promote":
         promote(g, a.repo, a.file, a.topic)

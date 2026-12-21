@@ -9,6 +9,6 @@
 - 副本删了、软链还没建的这段时间，会话读不到这些 memory：合并收齐就立刻 apply。
 - 碰到图之外的 store（老 clone 里的 `docs/memory` 之类）不动，汇报里列出来。
 
-## 挂到期钩子
+## 挂定时任务
 
-把 `memsync.py due` 挂成某个常用仓库的 SessionStart 钩子（到期规则见正文开头）。
+在一台能连到 board 的主机上加一行 crontab，每天跑一次 `python3 <本 skill>/scripts/memsync.py --graph <hub>/graph.yaml due --open`（到期规则见正文开头）。全机队只挂一处。

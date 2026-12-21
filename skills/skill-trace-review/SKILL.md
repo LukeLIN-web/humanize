@@ -1,16 +1,18 @@
 ---
 name: skill-trace-review
 description: 从各机的会话记录里抽出 skill 的每一次调用，逐句判断正文里哪些话是多余的，哪些规则没管用，哪些答案模型每次都要现推，然后直接改 skill。由每周的定时任务开卡跑一轮；user 说「看看 skill 的 trace」「skill 里哪些话多余」「skill 体检」「精简 skill」时也用。复盘一个会话用 learn；审钩子、CLI 调用用 toolchain-trace-audit。
-argument-hint: "[skill 名…；不给就挑本周花得最多的]"
+argument-hint: "[skill 名…；不给就挑本周花得最多的；定时开的卡给的是 <run> 的路径]"
 ---
 
 # skill-trace-review：照调用 trace 改 skill
 
 每次调用都会把 SKILL.md 全文读进上下文，有的 skill 循环里每轮都读一遍。判断一句话有没有用，看 trace：模型照它做了什么，user 对结果说了什么。不看它读起来像不像有用。
 
-产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务是 `scripts/weekly.py`（开在哪台、装不下就不开，见它的 docstring），卡里跑本 skill。
+产出是改好的 skill，外加一份报告。每周跑一轮（user 2026-11-25「应该每周分析一次，更新skill」）。定时任务每天跑一次 `scripts/open_round.py`：离上一轮满 7 天才开卡，断掉的一轮第二天开卡接着做（细节见它的 docstring），卡里跑本 skill。
 
-`<run>` 指本 skill 所在仓库根下的 `.humanize/skill-trace/<YYYY-MM-DD>/`，不入库。定时任务已经建好了这个目录，手动跑就自己建。上一轮的目录在它旁边。
+`<run>` 指本 skill 所在仓库根下的 `.humanize/skill-trace/<YYYY-MM-DD>/`，不入库。定时开的卡从参数里拿到它，手动跑就自己建当天的。上一轮的目录在它旁边。
+
+`<run>` 里已经有 trace 或 `audit-*.md`、没有 `report.md` 的，是断掉的一轮，接着做：现成的 trace 和写完的审稿报告直接用，各仓库用 `git log --since=<那天>` 看哪些已经改完提交了，只做剩下的。写出 `report.md` 这一轮才算做完，所以它最后写。
 
 ## 1. 挑 skill，抽 trace
 

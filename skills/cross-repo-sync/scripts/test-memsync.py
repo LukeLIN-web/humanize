@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("memsync", os.path.join(HERE, "memsync.py"))
@@ -165,23 +166,24 @@ repos:
             memsync.report(memsync.check(memsync.Graph(str(self.tmp / "graph.yaml")), fix=False))
         self.assertRegex(out.getvalue(), r"! .*MEMORY.md 已 1\d\d 行")
 
-    def test_due_reminds_once_a_day_after_the_interval(self):
+    def test_due_after_the_interval_opens_a_card_named_after_the_last_round(self):
         log = self.tmp / "log.md"
         graph = str(self.tmp / "graph.yaml")
-        def run():
+        def run(*more):
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                memsync.due(graph, 14)
-            return out.getvalue()
+            with contextlib.redirect_stdout(out), mock.patch.object(memsync.subprocess, "run") as opened:
+                memsync.due(graph, 14, *more)
+            return out.getvalue() + " ".join(map(str, opened.call_args.args[0] if opened.called else ()))
         self.assertIn("还没跑过", run())
-        self.assertEqual(run(), "")  # same day: once only
-        (self.tmp / ".sync-nagged").unlink()
+        self.assertNotIn("--name", run())
+        self.assertTrue(run(True).endswith("--name cross-repo-sync-after-none"))
         import datetime
         log.write_text(f"- {datetime.date.today().isoformat()} round\n")
-        self.assertEqual(run(), "")
+        self.assertEqual(run(True), "")
         old = (datetime.date.today() - datetime.timedelta(days=15)).isoformat()
         log.write_text(f"- 2026-01-01 a\n- {old} b\n")
         self.assertIn("已 15 天", run())
+        self.assertTrue(run(True).endswith(f"--name cross-repo-sync-after-{old}"))
 
 
 if __name__ == "__main__":
