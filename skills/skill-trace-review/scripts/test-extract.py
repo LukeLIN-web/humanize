@@ -12,6 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -80,6 +81,17 @@ class Cost(unittest.TestCase):
                     said(1, "This session is being continued", isCompactSummary=True),
                     slash(1, "x", turnOrigin="scheduled")):
             self.assertFalse(extract.is_human(row), row)
+
+
+class Homes(unittest.TestCase):
+    def test_a_host_closed_to_cards_is_still_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            for h in ("a", "b"):
+                os.makedirs(f"{d}/user{h}")
+            fleet = {"dispatch": {"homes": f"{d}/user<NN>", "card_hosts": ["a", "c"], "no_card_hosts": {"b": "login expired", "a": ""}}}
+            with mock.patch.object(extract, "fleet", lambda: fleet), mock.patch.object(extract, "UNREAD", []):
+                self.assertEqual(extract._homes()[:-1], [f"{d}/usera", f"{d}/userb"])
+                self.assertEqual(extract.UNREAD, [f"{d}/userc (no such directory here)"])
 
 
 class Rollout(unittest.TestCase):
