@@ -102,7 +102,7 @@ repos:
             self.assertEqual((store / "s.md").read_text(), mem("s", "shared"))
         idx = (self.a / "MEMORY.md").read_text()
         self.assertEqual(idx.count("(s.md)"), 1)
-        self.assertIn(f"## {TOPIC_TITLE}\n<!-- 镜像 ", idx)
+        self.assertIn(f"## {TOPIC_TITLE}\n本节镜像 ", idx)  # not an HTML comment: a session cannot see one
         self.assertIn("- [S](s.md) — topic hook", idx)
         self.assertIn("- [Own](own.md) — mine", idx)
         self.assertEqual(self.run_(fix=False)[0], 0)
