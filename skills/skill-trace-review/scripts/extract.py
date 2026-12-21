@@ -226,6 +226,17 @@ def read_kind(piece: str) -> str:
     return "part"
 
 
+def named(command: str):
+    """(skill, piece) per SKILL.md a shell command names, by its path or after `cd <skill directory> &&`."""
+    here = ""
+    for piece in PIECE.split(command):
+        cd = re.match(r"\W*(?:cmd\W+)?cd\s+([^\s\"']+)", piece)
+        if cd:
+            here = cd.group(1).rstrip("/")
+        for m in SKILL_PATH.finditer(re.sub(r"(?<![\w./*-])SKILL\.md", lambda _: here + "/SKILL.md", piece)):
+            yield m.group(1), piece
+
+
 def rollout(raw: str):
     """One Codex rollout: start, cwd, turns, and (turn, skill, kind, command, time) per SKILL.md named in a
     tool call, plus (turn, "", "compacted", "", time) per compaction. Skill lists in the prompt are not tool calls.
@@ -248,9 +259,8 @@ def rollout(raw: str):
         elif t == "event_msg" and p.get("type") == "task_started":
             turn += 1
         elif t == "response_item" and p.get("type") in ("custom_tool_call", "function_call"):
-            for piece in PIECE.split(str(p.get("input") or p.get("arguments") or "")):
-                for m in SKILL_PATH.finditer(piece):
-                    rows.append((turn, m.group(1), read_kind(piece), piece.strip()[-160:], e.get("timestamp", "")))
+            for skill, piece in named(str(p.get("input") or p.get("arguments") or "")):
+                rows.append((turn, skill, read_kind(piece), piece.strip()[-160:], e.get("timestamp", "")))
     return start, cwd, turn, rows
 
 
@@ -316,10 +326,9 @@ def invocations(e):
                 if m and str(inp.get("file_path", "")).endswith("/SKILL.md"):
                     yield m.group(1), "Read(path) " + str(inp.get("file_path"))
             elif b.get("name") == "Bash":
-                for piece in PIECE.split(str(inp.get("command", ""))):
+                for skill, piece in named(str(inp.get("command", ""))):
                     if read_kind(piece) == "full":
-                        for m in SKILL_PATH.finditer(piece):
-                            yield m.group(1), "Read(path) " + piece.strip()[-200:]
+                        yield skill, "Read(path) " + piece.strip()[-200:]
     elif e.get("type") == "user":
         t = typed(e.get("message", {}).get("content"))
         m = CMD.search(t[:2000]) if t.lstrip().startswith(("<command-message>", "<command-name>")) else None
