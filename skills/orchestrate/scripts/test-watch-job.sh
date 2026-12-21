@@ -60,6 +60,21 @@ out=$($WJ --check --log 'lvl/tasks.tsv' --match '^[^\t]+\t[1-9]')
 has "check: --match on the exit-code column lists the failed row" "$out" "task_b"
 hasnt "check: --match on the exit-code column skips rows with 0" "$out" "12416"
 
+# a healthy vLLM start: the allocator's warning is no failure, the error a request dies of is; --match can still ask for it
+mkdir -p vllm
+WARN='[rank0]:[W1212 03:24:41.120 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 5320474624 bytes (free: 1, total: 2)'
+WARN2='[rank0]:[W1211 00:41:52.279 CUDACachingAllocator.cpp:528] expandable_segments: memory mapping failed with OOM on device 0 while trying to map 20971520 bytes (free: 1, total: 2)'
+printf '%s\n' "$WARN" "$WARN2" "Application startup complete." "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB" >vllm/serve.log
+out=$($WJ --check --log 'vllm/*.log')
+hasnt "check: the allocator's OOM warning does not wake" "$out" "CUDACachingAllocator"
+has "check: an out-of-memory error still wakes" "$out" "torch.OutOfMemoryError"
+has "check: --match on the allocator's warning lists it" "$($WJ --check --log 'vllm/*.log' --match 'failed with OOM')" "CUDACachingAllocator"
+# .log files under --alive that no --log reads: a worker's is told, a per-item audit.log is not
+mkdir -p items/a items/b; echo "ValueError: in the item's program" | tee items/a/audit.log >items/b/audit.log
+hasnt "check: per-item audit.log files are not NOT IN --log" "$($WJ --check --log 'vllm/*.log' --alive 'items/**')" "NOT IN --log"
+echo "step 1" >items/b/worker.log
+has "check: another unread .log is NOT IN --log" "$($WJ --check --log 'vllm/*.log' --alive 'items/**')" "NOT IN --log: 1 .log files under --alive, e.g. items/b/worker.log"
+
 # ---------------------------------------------------------------- watch: no replay, only actionable lines
 $WJ --log 'logs/*.log' --log 'svc/*.log' --ignore "$IGN" --every 0.2 --for 3 --state st.json >o1 2>e1 &
 P=$!; sleep 0.6

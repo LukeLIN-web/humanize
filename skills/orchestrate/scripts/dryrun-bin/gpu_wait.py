@@ -11,6 +11,7 @@ import fcntl
 import os
 import sys
 import time
+from datetime import datetime
 
 DIR = os.environ.get("DRY_DIR") or sys.exit("dryrun-bin: DRY_DIR is not set; start the launch through dryrun-bin/run")
 CARDS = [int(c) for c in os.environ.get("DRY_CARDS", "100,101,102,103,104,105,106,107").split(",") if c]
@@ -20,6 +21,11 @@ CLAIM_FD = 10
 def trace(*words):
     with open(os.path.join(DIR, "trace"), "a") as f:
         f.write(" ".join(map(str, words)) + "\n")
+
+
+def say(msg, file=None):
+    now = datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
+    print(f"[gpu_wait {now}]\n{msg}", file=file, flush=True)
 
 
 def cuda_uuids():
@@ -84,12 +90,12 @@ def main():
             os.close(fd)
         if time.monotonic() >= deadline:
             trace("gpu_wait", *options, "-> none")
-            print(f"[gpu_wait] timed out after {a.timeout_min:g} min — no {a.num_gpus} free card(s)", file=sys.stderr)
+            say(f"[gpu_wait] timed out after {a.timeout_min:g} min — no {a.num_gpus} free card(s)", file=sys.stderr)
             sys.exit(2)
         time.sleep(0.2)
     pin = ",".join(map(str, taken))
     trace("gpu_wait", *options, "->", pin)
-    print(f"[gpu_wait] claimed + running on GPU {pin}", flush=True)
+    say(f"[gpu_wait] claimed + running on GPU {pin}")
     for i, fd in enumerate(taken.values()):
         os.dup2(fd, CLAIM_FD + i)
         os.set_inheritable(CLAIM_FD + i, True)
