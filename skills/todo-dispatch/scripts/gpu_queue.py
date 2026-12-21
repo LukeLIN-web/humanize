@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""GPU requests shared by the dispatchers. Only the active section of the fleet plan can grant one.
+
+request JOB --repo REPO --digest SHA --need HOST:COUNT:CUDA,CUDA --minutes M [--missing TEXT] [--note TEXT]
+status [JOB]                     # JSON, including the exact row the lead can put in the plan
+block JOB --minutes M REASON     # print a timed deferral for the lead, never edit the plan
+check JOB --digest SHA           # exit 0 only while ready and granted
+launch JOB --digest SHA --need-gb G [--hold] [--count N] -- COMMAND ...
+finish JOB --digest SHA          # retire a completed or withdrawn request
+"""
+import argparse
+import fcntl
+import graphlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import dispatch
+
+
+def scope(spec):
+    host, count, ids = spec.split(":")
+    cards = sorted({int(x) for x in ids.split(",")})
+    if not re.fullmatch(r"[\w.-]+", host) or not 0 < int(count) <= len(cards) or cards[0] < 0:
+        raise ValueError("expected HOST:COUNT:CUDA,CUDA with enough candidates")
+    return {"host": host, "count": int(count), "cuda": cards}
+
+
+def token(row):
+    needs = " ".join(f"{n['host']}:{n['count']}:" + ",".join(map(str, n["cuda"])) for n in row["needs"])
+    return f"{row['job']} {row['digest']} {needs} {row['minutes']}m"
+
+
+def decision(row, plan, now):
+    """An exact, unique active line. Explanations live on separate lines."""
+    active = False
+    matches = []
+    for line in plan.splitlines():
+        if line.startswith("## "):
+            active = line.strip() == "## \u73b0\u5728"
+        fields = line.split()
+        if active and fields[:1] == ["-"] and fields[1:2] in (["GPU-GRANT"], ["GPU-BLOCK"]) and fields[2:3] == [row["job"]]:
+            matches.append(" ".join(fields))
+    if row.get("finished"):
+        return "finished", ""
+    if len(matches) > 1:
+        return "conflict", "multiple decisions"
+    if matches:
+        key = token(row)
+        if matches[0] == "- GPU-GRANT " + key:
+            return ("preparing" if row.get("missing") else "granted"), ""
+        prefix = "- GPU-BLOCK " + key + " "
+        if matches[0].startswith(prefix):
+            until, _, reason = matches[0][len(prefix):].partition(" ")
+            if until.isdecimal() and reason:
+                return ("blocked" if int(until) > now else "due"), f"{reason} until {until}"
+        return "conflict", "check the plan token"
+    return "pending", ""
+
+
+def read_plan(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def update(path, job, args=None):
+    """Serialize retries across hosts. Readers never see a partially written request."""
+    root = path.parent / "markers" / "gpu-requests"
+    root.mkdir(parents=True, exist_ok=True)
+    file = root / (job + ".json")
+    with (root / (job + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        now = int(time.time())
+        old = json.loads(file.read_text()) if file.exists() else {}
+        row = dict(old)
+        if args and args.action == "request":
+            if args.minutes <= 0 or len({n["host"] for n in args.need}) != len(args.need):
+                raise ValueError("use positive minutes and one need per host")
+            fixed = {"job": job, "repo": args.repo, "digest": args.digest, "needs": args.need, "minutes": args.minutes}
+            if old and (old.get("finished") or any(old[k] != v for k, v in fixed.items())):
+                raise ValueError("changed or retired request, use a new phase id")
+            row.update(fixed, requested=old.get("requested", now), missing=args.missing, note=args.note)
+            if not args.missing:
+                row.setdefault("ready", now)
+        if not row:
+            raise ValueError(f"unknown request {job}")
+        if args and getattr(args, "digest", row["digest"]) != row["digest"]:
+            raise ValueError("artifact digest mismatch")
+        if args and args.action == "finish":
+            row.setdefault("finished", now)
+        state, reason = decision(row, read_plan(path), now)
+        if state in ("granted", "preparing", "blocked"):
+            row.setdefault("answered", now)
+        if state == "granted":
+            row.setdefault("granted", now)
+        if row != old:
+            tmp = file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(row, ensure_ascii=False) + "\n")
+            os.replace(tmp, file)
+        return dict(row, state=state, reason=reason, grant="- GPU-GRANT " + token(row))
+
+
+def requests(path, repo=None):
+    for file in sorted((path.parent / "markers" / "gpu-requests").glob("*.json")):
+        row = json.loads(file.read_text())
+        if not row.get("finished") and (not repo or row["repo"] == repo):
+            yield update(path, file.stem)
+
+
+def scan(config, repo, last, keep, out, now):
+    if not config:
+        return
+    keep["requests"] = {}
+    try:
+        for r in requests(Path(config), repo):
+            job, state = r["job"], r["state"]
+            key = [state, r["reason"], r["missing"], r["note"]]
+            keep["requests"][job] = key
+            if state in ("pending", "conflict", "due") or last.get("requests", {}).get(job) != key:
+                age = int((now - r["requested"]) / 60)
+                urgent = " wait exceeds run estimate" if age >= r["minutes"] and state != "granted" else ""
+                out.append(f"GPU {state} {r['repo']} {age}m{urgent} | {r['grant']} | "
+                           f"{r['reason']} {r['missing'] or 'ready'} {r['note']}".rstrip())
+    except (ValueError, OSError, KeyError) as e:
+        out.append(f"GPU request scan incomplete: {e}")
+
+
+def contention(snap, now):
+    """Possible dependencies only. Never release a card based on a sampled wait graph."""
+    names = {w["key"]: w.get("name") or w["key"] for w in snap.get("windows", [])}
+
+    def owner(proc):
+        match = re.search(r"gpu_queue[.]py execute ([\w.-]+)", proc.get("cmd", ""))
+        return proc.get("gpu_request") or (match[1] if match else names.get(proc.get("card")))
+
+    hosts = [h for h in snap.get("gpus", []) if not h["stale"]]
+    held = defaultdict(dict)
+    blockers = defaultdict(set)
+    for h in hosts:
+        for p in h["claims"]:
+            if job := owner(p):
+                for card in p["cuda"]:
+                    held[job][h["host"], card] = p.get("started_at") or now
+    for h in hosts:
+        host = h["host"]
+        for p in h["waiting"]:
+            job = owner(p)
+            options = p["cmd"].partition(" -- ")[0]
+            if "gpu_wait.py" not in options or "gpu_wait.py claim " in options:
+                continue
+            num = re.search(r"--num-gpus[= ](\d+)", options)
+            count = int(num[1]) if num else 1
+            skip = re.search(r"--exclude[= ]([0-9,]+)", options)
+            excluded = set(map(int, re.findall(r"\d+", skip[1]))) if skip else set()
+            candidates = set(range(len(h["cards"]))) - excluded
+            if "candidates" in p:
+                registered = p["candidates"]
+                if registered is not None:
+                    extra = set(registered) & excluded
+                    candidates.intersection_update(registered)
+                else:
+                    extra = excluded
+                if extra:
+                    yield f"GPU scope {host} {p['registration']} registered but excluded {sorted(extra)}"
+            if not job:
+                continue
+            if held[job]:
+                since = p.get("started_at") or now
+                minutes = sum(max(0, now - max(since, t)) for t in held[job].values()) / 60
+                yield (f"GPU {job} holding {sorted(held[job])} waiting for {host} x{count} "
+                       f"among CUDA {sorted(candidates)} ({minutes:.1f} card-min overlap)")
+            owners = defaultdict(set)
+            for other, cards in held.items():
+                for machine, card in cards:
+                    if machine == host and card in candidates:
+                        owners[card].add(other)
+            if len(candidates) - len(owners) < count:
+                for jobs in owners.values():
+                    blockers[job].update(jobs - {job})
+    try:
+        graphlib.TopologicalSorter(blockers).prepare()
+    except graphlib.CycleError as error:
+        yield "GPU possible wait cycle " + " -> ".join(reversed(error.args[1]))
+
+
+def launch(row, args, command):
+    """Register the local leg. Re-read the grant inside the claim before starting any work."""
+    host = socket.gethostname().split(".")[0]
+    need = next((n for n in row["needs"] if n["host"] == host), None)
+    if not need or not command:
+        raise ValueError("missing command or no leg on this host")
+    count = need["count"] if args.count is None else args.count
+    if not 0 < count <= need["count"]:
+        raise ValueError("invalid claim size")
+    if args.action == "execute":
+        cards = set(map(int, os.environ["CUDA_VISIBLE_DEVICES"].split(",")))
+        if len(cards) != count or not cards.issubset(need["cuda"]):
+            raise ValueError("claim outside approved scope")
+        os.execvp(command[0], command)
+    board = os.environ.get("CLAUDE_BOARD_DIR") or dispatch.FLEET["board"]["dir"]
+    scripts = Path(board).expanduser().resolve() / "scripts"
+    py = sys.executable
+    probe = subprocess.check_output([py, "-c", "import gpu_wait; print(*gpu_wait.cuda_uuids())"], cwd=scripts)
+    visible = set(map(int, probe.split()))
+    if len(visible.intersection(need["cuda"])) < count:
+        raise ValueError("not enough visible CUDA ordinals in this grant")
+    exclude = ",".join(map(str, sorted(visible.difference(need["cuda"]))))
+    os.environ.update(GPU_TOOLS=str(scripts), GPU_REQUEST_ID=row["job"])
+    os.execv(py, [py, str(scripts / "gpu_busy.py"), "register", row["job"], "--",
+                  py, str(scripts / "gpu_wait.py"), "--ahead", "--exclude", exclude,
+                  "--num-gpus", str(count), "--need-gb", str(args.need_gb),
+                  "--interval-min", "0.25", "--timeout-min", str(args.timeout_min),
+                  *(["--hold"] if args.hold else []), "--",
+                  py, str(Path(__file__).resolve()), "execute", row["job"], "--digest", row["digest"],
+                  "--count", str(count), "--", *command])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="action", required=True)
+    for verb in ("request", "finish", "check", "status", "block", "launch", "execute"):
+        p = sub.add_parser(verb)
+        p.add_argument("job", nargs="?" if verb == "status" else None)
+        if verb in ("request", "finish", "check", "launch", "execute"):
+            p.add_argument("--digest", required=True)
+        if verb in ("request", "block"):
+            p.add_argument("--minutes", type=int, required=True)
+        if verb == "request":
+            p.add_argument("--need", type=scope, action="append", required=True)
+            p.add_argument("--repo", required=True)
+            p.add_argument("--missing", default="")
+            p.add_argument("--note", default="")
+        if verb == "block":
+            p.add_argument("reason")
+        if verb in ("launch", "execute"):
+            p.add_argument("--count", type=int)
+        if verb == "launch":
+            p.add_argument("--need-gb", required=True, type=float)
+            p.add_argument("--hold", action="store_true")
+            p.add_argument("--timeout-min", type=float, default=15)
+    cut = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+    args = ap.parse_args(sys.argv[1:cut])
+    config = dispatch.FLEET.get("gpu", {}).get("plan")
+    if not config:
+        ap.error("configure gpu.plan")
+    path = Path(config)
+    if args.job is None:
+        print(json.dumps(list(requests(path)), ensure_ascii=False))
+        return 0
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", args.job) or not re.fullmatch("[0-9a-f]{8,64}", getattr(args, "digest", "00000000")):
+        ap.error("use a job slug and a hex digest")
+    try:
+        row = update(path, args.job, args)
+        if args.action in ("launch", "execute"):
+            if row["state"] != "granted":
+                print(row["state"], file=sys.stderr)
+                return 3
+            launch(row, args, sys.argv[cut + 1:])
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
+    if args.action == "block":
+        if args.minutes <= 0 or not args.reason.strip() or "\n" in args.reason:
+            ap.error("use a positive delay and one line of explanation")
+        print(f"- GPU-BLOCK {token(row)} {int(time.time()) + args.minutes * 60} {args.reason}")
+    else:
+        print(json.dumps(row, ensure_ascii=False))
+    return 3 if args.action == "check" and row["state"] != "granted" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

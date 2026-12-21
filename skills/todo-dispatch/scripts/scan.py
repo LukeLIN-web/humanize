@@ -67,6 +67,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import dispatch
+import gpu_queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "gpu-priority", "scripts"))
@@ -757,9 +758,13 @@ def main() -> int:
         summary = [scan_todo(a.todo, last, out, keep), scan_git(branch, last, out, keep, notes)]
         scan_ci(branch, last, out, keep, notes)
         scan_relays(a.todo, last, out, keep, now)
+    gpu_queue.scan(dispatch.FLEET.get("gpu", {}).get("plan"), None if a.lead else os.path.basename(tops[0]),
+                   last, keep, out, now)
     try:
         snap = dispatch.call("GET", "/api/windows")
     except OSError as e:
+        for item in out:
+            print(item)
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
     if a.lead:
         down = scan_hosts(snap, last, out, keep)
@@ -775,6 +780,7 @@ def main() -> int:
         except OSError:
             plan = ""
         scan_asks(plan, last, out, keep, again)
+        out.extend(gpu_queue.contention(snap, now))
         summary.append(scan_gpus(snap, plan, last, out, keep, now))
     else:
         down = scan_hosts(snap, last, [], keep)  # only to tell a card gone from its host not answering

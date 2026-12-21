@@ -73,6 +73,8 @@ user 也会在两轮之间直接点卡，例如「某台你释放两个卡给同
 - `FREE` 行把每张卡上都有的 MPS 守护进程算作没人。别的忙闲检查（例如 claude-board 的 `gpu_busy.py cards`）把它算成有人：照它判空的等卡器在开着 MPS 的盒上永远不开轮，却一直以「在等」登记着，挡住那台后登记的发射。`FREE` 里有某台的卡、那台却有发射一直在等，先查是不是这个，转告挂等卡器的会话改用跳过 MPS 守护进程的判空。
 - `STALE`：那台的 board 没在应答，或它的 nvidia-smi 卡住了。有 GPU 的机器不在表里，就是那台没跑 board：照 claude-board README 起一个（没有会话也能起）、聚合机加一条隧道，不另开 ssh 去拍。
 
+For new launches use the GPU request and launch commands in todo-dispatch. The lead scan includes pending requests before any waiter exists and reports overlapping claims, scope mismatches and potential wait cycles. Resolve them against live claims, the authorized candidates and restart costs. For direct registrations outside the queue, put the CUDA exclusions once on the inner `gpu_wait.py --ahead` command after `gpu_busy.py register NAME --`.
+
 ### 2. 把卡对回活
 
 board 上每张卡（所有项目、所有主机：`GET /api/windows`；最近在做什么：`GET /api/windows/<key>/timeline`；客户端用 todo-dispatch 的 `scripts/dispatch.py`），加上各项目 todo 里在跑或在等 GPU 的条目，每件活列一行：

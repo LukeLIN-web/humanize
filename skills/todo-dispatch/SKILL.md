@@ -116,7 +116,14 @@ bash <本 skill>/scripts/push-shared-main.sh            # 在「推送」那行�
 
 派单员不走 GPU 排程，也不转达放卡、领卡；排程文件里只写「没排的」那一行（第 7 步「等卡 5 小时以上」收卡时记），放行行、排卡照下一段交给主派单员。要 GPU 的条目派单前读排程文件（第 2 步「选机器」）；扫描列出的「GPU 排队 5 小时」「空等 5 小时」照第 7 步收卡。
 
-要主派单员动手的事（排程文件里写放行行、排卡），由要的那张卡或你用 `dispatch.py say <主派单员的会话名> <一段>` 打进主派单员的卡，写明谁要、要哪台几张、发射件认哪几个字；不写在汇报里：主派单员的扫描只列带【等 user 定】的汇报，普通汇报里一段「请主派单员…」它看不到。
+**GPU requests**. Give the worker the queue command in the dispatch. Before waiting for permission, run
+`python3 <skill>/scripts/gpu_queue.py request REPO-TASK-PHASE --repo REPO --digest SHA --minutes WALL --need HOST:COUNT:CUDA,CUDA --note TEXT`.
+Use the short hostname from the target OS, the maximum concurrent claim and explicit eligible CUDA ordinals. Repeat `--need` for required hosts. Include the handoff estimate and restart unit in the note. While preparing, pass `--missing TEXT`. Repeat the same request without that option when ready. A new dispatcher inherits the original clock. Use a new phase for changed inputs. A chat message alone does not register a request.
+
+Both scans list unanswered requests every round. The lead alone decides in the fleet plan. For approval place the exact generated grant line alone under the current section. For a delay, put the output of `gpu_queue.py block JOB --minutes M REASON` there instead. Replace the previous decision. Keep explanations on separate lines. Preserve existing active lines. Only one lead signs decisions across handovers. On an expired block, conflict, wait longer than the run, scope mismatch or possible cycle, recheck the live allocation. Give the final card to the job that can finish and unblock the others first. A warning never authorizes a release.
+
+Use `gpu_queue.py check JOB --digest SHA` for readiness. On the target run `gpu_queue.py launch JOB --digest SHA --need-gb G [--hold] -- COMMAND ...`. It checks the plan before registration and again inside the claim. Set `--count N` for a smaller phase in that grant. Keep normal host and service preflights. Run `gpu_queue.py finish JOB --digest SHA` at final release or withdrawal. Use `status` for JSON across sessions.
+
 
 ### 7. 汇报
 

@@ -1,0 +1,76 @@
+"""Offline tests for the fleet GPU request protocol and live wait graph."""
+import argparse
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import gpu_queue as q
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "plan.md"
+        self.args = argparse.Namespace(job="task", action="request", repo="project", digest="12345678",
+                                       need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit")
+
+    def request(self, now):
+        with patch.object(q.time, "time", return_value=now):
+            return q.update(self.path, "task", self.args)
+
+    def test_retry_handover_and_revocation(self):
+        row = self.request(10)
+        last = {}
+        for repo in (None, None, "project", "elsewhere"):
+            keep, out = {}, []
+            q.scan(str(self.path), repo, last, keep, out, 400)
+            self.assertEqual(len(out), int(repo != "elsewhere"))
+            if out:
+                self.assertIn("wait exceeds run", out[0])
+            last = keep
+        self.path.write_text("## \u73b0\u5728\n" + row["grant"])
+        self.assertEqual(self.request(500)["state"], "preparing")
+        self.args.missing = ""
+        ready = self.request(510)
+        self.assertEqual((ready["state"], ready["requested"], ready["ready"]), ("granted", 10, 510))
+        self.assertEqual(self.request(520)["ready"], 510)
+        self.path.write_text("## other\n" + row["grant"])
+        self.assertEqual(self.request(530)["state"], "pending")
+        self.args.digest = "f" * 12
+        with self.assertRaises(ValueError):
+            self.request(540)
+
+    def test_decisions_are_scoped_and_unique(self):
+        row = self.request(1)
+        prefix = "## \u73b0\u5728\n"
+        grant = row["grant"]
+        block = grant.replace("GRANT", "BLOCK") + " 10 busy"
+        for line in (grant + " withdrawn", grant.replace("a:1", "b:1"), grant + "\n" + block):
+            self.assertEqual(q.decision(row, prefix + line, 2)[0], "conflict")
+        self.assertEqual(q.decision(row, prefix + block, 3)[0], "blocked")
+        self.assertEqual(q.decision(row, prefix + block, 10)[0], "due")
+        self.args.action = "finish"
+        self.assertEqual(self.request(10)["state"], "finished")
+        self.assertEqual(list(q.requests(self.path)), [])
+
+    def test_wait_cycle_and_overbroad_registration(self):
+        def host(name, job, waiter):
+            return {"host": name, "stale": False, "cards": [{}, {}],
+                        "claims": [{"gpu_request": job, "cuda": [0], "started_at": 10}],
+                        "waiting": [{"gpu_request": waiter, "started_at": 50, "registration": waiter,
+                                      "candidates": None, "cmd": "gpu_wait.py --exclude 1 -- train"}]}
+        hosts = [host("h1", "one", "two"), host("h2", "two", "one")]
+        alerts = list(q.contention({"gpus": hosts}, 110))
+        self.assertTrue(any("cycle" in x for x in alerts))
+        self.assertTrue(any("1.0 card-min" in x for x in alerts))
+        self.assertTrue(any("scope" in x for x in alerts))
+        hosts[0]["waiting"][0]["cmd"] = "gpu_wait.py -- train --exclude 1"
+        self.assertFalse(any("cycle" in x for x in q.contention({"gpus": hosts}, 110)))
+        hosts[0]["stale"] = True
+        self.assertFalse(any("holding" in x for x in q.contention({"gpus": hosts}, 110)))
+
+
+if __name__ == "__main__":
+    unittest.main()
