@@ -58,6 +58,7 @@ when no fleet config was found (only this host is read then).
 """
 import bisect
 import datetime
+import functools
 import glob
 import itertools
 import json
@@ -67,6 +68,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 
 import yaml
 
@@ -133,6 +135,22 @@ def files(sub: str, since: float) -> list[str]:
             seen.add(name)
             out.append(f)
     return out
+
+
+def scan(work, paths):
+    """work(path, text) of each readable file, in the order of `paths`. Parsing is CPU-bound and one core
+    took ten minutes over a fleet's transcripts, so the files are shared among processes."""
+    with ProcessPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+        yield from pool.map(functools.partial(_read, work), paths, chunksize=4)
+
+
+def _read(work, path):
+    try:
+        with open(path, errors="ignore") as fh:
+            raw = fh.read()
+    except OSError:
+        return []
+    return work(path, raw)
 
 
 def aris_skills() -> list[str]:
@@ -216,14 +234,12 @@ def rollout(raw: str):
     return start, cwd, turn, rows
 
 
+def _rollout_of(f, raw):
+    return [(f, rollout(raw))] if "SKILL.md" in raw else []
+
+
 def rollouts(since: float):
-    for f in files(".codex/sessions", since):
-        try:
-            raw = open(f, errors="ignore").read()
-        except OSError:
-            continue
-        if "SKILL.md" in raw:
-            yield f, rollout(raw)
+    return itertools.chain.from_iterable(scan(_rollout_of, files(".codex/sessions", since)))
 
 
 def text_of(content, n):
@@ -349,21 +365,20 @@ def opt(args, name, default):
     return default
 
 
+def _invoked(since_iso, f, raw):
+    """(skill, how) per invocation of transcript `f` since `since_iso`."""
+    if '"name":"Skill"' not in raw and "<command-name>" not in raw and "SKILL.md" not in raw:
+        return []
+    ev = list(events(raw))
+    return [(s, how) for i, s, how in session_invocations(ev) if ev[i].get("timestamp", "") >= since_iso]
+
+
 def list_skills(out_dir, days):
     since = time.time() - days * 86400
     since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
     counts, paths, codex = {}, {}, {}
-    for f in files(".claude/projects", since):
-        try:
-            raw = open(f, errors="ignore").read()
-        except OSError:
-            continue
-        if '"name":"Skill"' not in raw and "<command-name>" not in raw and "SKILL.md" not in raw:
-            continue
-        ev = list(events(raw))
-        for i, s, how in session_invocations(ev):
-            if ev[i].get("timestamp", "") < since_iso:
-                continue
+    for found in scan(functools.partial(_invoked, since_iso), files(".claude/projects", since)):
+        for s, how in found:
             into = paths if how.startswith("Read(path)") else counts
             into[s] = into.get(s, 0) + 1
     for _, (_, _, _, rows) in rollouts(since):
@@ -429,20 +444,19 @@ def rank(v, q):
     return sorted(v)[max(0, math.ceil(q * len(v)) - 1)]
 
 
+def _costs_since(since_iso, f, raw):
+    if '"name":"Skill"' not in raw and "<command-name>" not in raw:
+        return []
+    return [(s, n) for t0, s, n in costs(f, list(events(raw))) if t0 >= since_iso]
+
+
 def list_costs(path, days):
     since = time.time() - days * 86400
     since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
     spent = {}
-    for f in files(".claude/projects", since):
-        try:
-            raw = open(f, errors="ignore").read()
-        except OSError:
-            continue
-        if '"name":"Skill"' not in raw and "<command-name>" not in raw:
-            continue
-        for t0, s, n in costs(f, list(events(raw))):
-            if t0 >= since_iso:
-                spent.setdefault(s, []).append(n)
+    for found in scan(functools.partial(_costs_since, since_iso), files(".claude/projects", since)):
+        for s, n in found:
+            spent.setdefault(s, []).append(n)
     rows = sorted(((rank(v, .9), s, len(v), rank(v, .5), max(v)) for s, v in spent.items() if skill_file(s)),
                   reverse=True)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -502,53 +516,55 @@ def extract_codex(out_dir, skills, since):
         print(s, "codex rollouts", len(b), flush=True)
 
 
+def _traced(skills, f, raw):
+    """(skill, time, path, how, request, what the session did next) per invocation of `skills` in transcript `f`."""
+    hit = [s for s in skills if f':{s}"' in raw or f'"skill":"{s}"' in raw or f"/{s}</command-name>" in raw
+           or f"{s}/SKILL.md" in raw]
+    if not hit:
+        return []
+    ev, out = list(events(raw)), []
+    for i, s, how in session_invocations(ev):
+        if s not in hit:
+            continue
+        req = ""
+        for j in range(i, max(-1, i - 40), -1):
+            if is_human(ev[j]):
+                req = text_of(ev[j].get("message", {}).get("content"), 1200).replace("\n", " ")
+                break
+        body, humans = [], 0
+        for n, e in enumerate(ev[i + 1:], 1):
+            humans += is_human(e)
+            body.extend(render(e))
+            if humans >= 3 or n >= MAX_EVENTS:
+                break
+        txt = "\n".join(body)
+        if len(txt) > MAX_CHARS_PER_INV:
+            txt = txt[:MAX_CHARS_PER_INV // 2] + "\n…[cut]…\n" + txt[-MAX_CHARS_PER_INV // 2:]
+        out.append((s, ev[i].get("timestamp", ""), f, how, req, txt))
+    return out
+
+
 def extract(out_dir, skills, days, keep):
     invs = {s: [] for s in skills}
-    for f in files(".claude/projects", time.time() - days * 86400):
-        try:
-            raw = open(f, errors="ignore").read()
-        except OSError:
-            continue
-        hit = [s for s in skills if f':{s}"' in raw or f'"skill":"{s}"' in raw or f"/{s}</command-name>" in raw
-               or f"{s}/SKILL.md" in raw]
-        if not hit:
-            continue
-        ev = list(events(raw))
-        for i, s, how in session_invocations(ev):
-            if s not in hit:
-                continue
-            req = ""
-            for j in range(i, max(-1, i - 40), -1):
-                if is_human(ev[j]):
-                    req = text_of(ev[j].get("message", {}).get("content"), 1200).replace("\n", " ")
-                    break
-            invs[s].append((ev[i].get("timestamp", ""), f, i, how, req, ev))
+    for found in scan(functools.partial(_traced, skills), files(".claude/projects", time.time() - days * 86400)):
+        for s, *inv in found:
+            invs[s].append(inv)
     for s in skills:
         L = sorted(invs[s], key=lambda x: x[0], reverse=True)
         path = os.path.join(out_dir, f"{s}.txt")
         with open(path, "w") as fh:
-            by_path = sum(x[3].startswith("Read(path)") for x in L)
+            by_path = sum(x[2].startswith("Read(path)") for x in L)
             fh.write(f"# {s}: {len(L)} invocations in the last {days} days (newest first; {min(len(L), keep)} kept): "
                      f"{len(L) - by_path} Skill calls or slash commands, {by_path} Read(path)\n")
             lc = last_commit(s)
             if lc:
                 after = [x for x in L if x[0] >= lc[0]]
                 fh.write(f"# skill directory last committed {lc[0]} ({lc[1]}): {len(after)} invocations after it"
-                         + (f" (#0-#{len(after) - 1}), {sum(x[3].startswith('Read(path)') for x in after)} of them Read(path)" if after else "")
+                         + (f" (#0-#{len(after) - 1}), {sum(x[2].startswith('Read(path)') for x in after)} of them Read(path)" if after else "")
                          + "\n")
             for c in copies(s):
                 fh.write(f"# INDEPENDENT COPY (a real directory, not a link to the skill; it drifts, put it in the report): {c}\n")
-            for k, (ts, f, i, how, req, ev) in enumerate(L[:keep]):
-                body, humans, n = [], 0, 0
-                for e2 in ev[i + 1:]:
-                    n += 1
-                    humans += is_human(e2)
-                    body.extend(render(e2))
-                    if humans >= 3 or n >= MAX_EVENTS:
-                        break
-                txt = "\n".join(body)
-                if len(txt) > MAX_CHARS_PER_INV:
-                    txt = txt[:MAX_CHARS_PER_INV // 2] + "\n…[cut]…\n" + txt[-MAX_CHARS_PER_INV // 2:]
+            for k, (ts, f, how, req, txt) in enumerate(L[:keep]):
                 fh.write(f"\n\n======== #{k} {ts} {f}\nINVOKED: {how}\nREQUEST: {req}\n{txt}\n")
         print(s, len(L), os.path.getsize(path), flush=True)
 
