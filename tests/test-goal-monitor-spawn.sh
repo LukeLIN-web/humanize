@@ -181,6 +181,7 @@ expect "its teardown takes the driver with it" "$out" "and the tick driver in wi
 out="$(GOAL_MONITOR_CODEX_MODEL=gpt-6.1-sol:xhigh GOAL_MONITOR_CADENCE=30m hook UserPromptSubmit --arg prompt 'goal x')"
 expect "model, effort and cadence are tunable" "$out" "'-m' 'gpt-6.1-sol' '-c' 'model_reasoning_effort=xhigh'"
 expect "the driver ticks at the cadence" "$out" "--drive '$MON' 1800 "
+expect "the first check waits one cadence" "$out" "^delay=1800 "
 expect "a cadence the driver can't keep is refused" \
   "$(GOAL_MONITOR_CADENCE=1h30m hook UserPromptSubmit --arg prompt 'goal x')" "wants Ns, Nm or Nh"
 expect "a session runs 6 ticks by default" "$out" "^GOAL_MONITOR_SESSION_TICKS=6 bash '"
@@ -320,6 +321,8 @@ if command -v tmux >/dev/null 2>&1; then
   rm -f "$TEST_DIR"/launches.*
   m="$(TICKS=2 live 7e57bee3-0000-4000-8000-000000000001 "h2")"
   log="$STATE_DIR/$m.drive.log"
+  if [ -e "$TEST_DIR/launches.origin" ]; then fail "no overseer starts before the first cadence is over"; else pass "no overseer starts before the first cadence is over"; fi
+  expect "  and the pane says when it will" "$("${TMX[@]}" capture-pane -p -t "=$m:0.0")" "^\[goal-monitor\] first check at 20"
   settle "$log" "fresh session" || true
   expect "the first session is typed one tick, two with its opening one" "$(sed '/fresh session/q' "$log")" \
     "tick sent$"

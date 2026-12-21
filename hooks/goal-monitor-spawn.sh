@@ -67,6 +67,9 @@
 # pane per SKILL.md §5. If the target is not inside tmux, the overseer is started
 # with --notify-only (it can still audit + report findings, but never inject).
 #
+# Its first tick comes one cadence after the goal starts, not at once (user 2026-12-21):
+# window 0 waits before it starts the overseer, so a goal that ends sooner costs nothing.
+#
 # Reads the hook JSON payload on stdin. It never blocks the prompt or the stop: a
 # missing prerequisite (jq, tmux, claude) or a failed spawn exits 1, which is a
 # non-blocking hook error — the prompt goes through, the failure is shown instead
@@ -191,6 +194,7 @@ drive() {
     cur="$next"; ticks=1
   }
   cur="$(hostname -s 2>/dev/null)"
+  sleep "$every"   # window 0 starts the overseer after this same wait
   step=$(( every < 60 ? every : 60 ))
   due=$(( SECONDS + every ))
   say "driver up: pane $pane, a tick every ${every}s${hosts:+, on a usage limit or no login moves to: $hosts}"
@@ -348,6 +352,12 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   fi
 
   local claude_bin codex_bin skill_file model effort secs path_pre p l top trust
+  [[ "$CADENCE" =~ ^[1-9][0-9]*[hms]?$ ]] || die "GOAL_MONITOR_CADENCE=$CADENCE: the hook wants Ns, Nm or Nh"
+  case "$CADENCE" in
+    *h) secs=$(( ${CADENCE%h} * 3600 )) ;;
+    *m) secs=$(( ${CADENCE%m} * 60 )) ;;
+    *)  secs="${CADENCE%s}" ;;
+  esac
   if [ "$OVERSEER" = codex ]; then
     codex_bin="${GOAL_MONITOR_CODEX_BIN:-$(command -v codex 2>/dev/null)}"
     [ -z "$codex_bin" ] && [ -x "$HOME/.local/bin/codex" ] && codex_bin="$HOME/.local/bin/codex"
@@ -379,13 +389,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     effort=""
     [ "$model" = "$CODEX_MODEL" ] || effort="${CODEX_MODEL#*:}"
 
-    [[ "$CADENCE" =~ ^[1-9][0-9]*[hms]?$ ]] || die "GOAL_MONITOR_CADENCE=$CADENCE: the tick driver wants Ns, Nm or Nh"
     [[ "$SESSION_TICKS" =~ ^[0-9]+$ ]] || die "GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS: want a number of ticks, 0 for never"
-    case "$CADENCE" in
-      *h) secs=$(( ${CADENCE%h} * 3600 )) ;;
-      *m) secs=$(( ${CADENCE%m} * 60 )) ;;
-      *)  secs="${CADENCE%s}" ;;
-    esac
 
     # The trust screen would hold a fresh overseer on its first frame, and "Update
     # now" is the update prompt's default. Trust goes in as a -c override for this
@@ -439,7 +443,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   cat > "$pfile" <<EOF || die "cannot write $pfile"
 $invoke
 
-You are the read-only third-party overseer of a DIFFERENT Claude Code session that has just started a long autonomous \`goal\` run. Target session id: $sid. Target cwd: $cwd.${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.} $intro
+You are the read-only third-party overseer of a DIFFERENT Claude Code session that is on a long autonomous \`goal\` run. Target session id: $sid. Target cwd: $cwd.${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.} $intro
 
 --- $label (truncated) ---
 $goal_head
@@ -491,8 +495,8 @@ EOF
     printf 'overseer=%s sid=%s cwd=%s origin=%s mon=%s\n' \
       "$(sq "$OVERSEER")" "$(sq "$sid")" "$(sq "$cwd")" "$(sq "$host")" "$(sq "$mon")"
     printf 'pfile=%s tfile=%s native=%s move=%s\n' "$(sq "$pfile")" "$(sq "$tfile")" "$(sq "$native")" "$(sq "$mfile")"
-    printf 'tm=(%s)\nbin=%s\npath_pre=%s\nopts=(%s)\n' \
-      "$(sq "${TM[@]}")" "$(sq "$bin")" "$(sq "$path_pre")" "$(sq "${opts[@]}")"
+    printf 'delay=%s tm=(%s)\nbin=%s\npath_pre=%s\nopts=(%s)\n' \
+      "$secs" "$(sq "${TM[@]}")" "$(sq "$bin")" "$(sq "$path_pre")" "$(sq "${opts[@]}")"
     cat <<'RUN'
 set -m
 # An overseer is a helper, not a session the user drives: no board shows a card for
@@ -535,7 +539,9 @@ launch() {
   fi
 }
 host=$origin note=
+printf '[goal-monitor] first check at %s\n' "$(date -d "+$delay seconds" '+%F %T %Z')"
 while :; do
+  sleep "$delay"; delay=0   # only the first start waits
   launch "$host" "$note"
   rc=$?
   [ -s "$move" ] || break
@@ -582,7 +588,7 @@ RUN
     >> "$state_dir/spawn.log" 2>/dev/null
 
   # UserPromptSubmit and SessionStart stdout is added to the session as context.
-  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, cadence $CADENCE). It closes itself when the goal is done; stop it early with: goal cancel"
+  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, first check in $CADENCE, then every $CADENCE). It closes itself when the goal is done; stop it early with: goal cancel"
 }
 
 # The last goal_status entry the CLI wrote into the transcript, as one compact JSON
