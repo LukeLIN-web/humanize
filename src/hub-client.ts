@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 
+import { isMain } from "./is-main.js";
+
 export interface HubRpcOptions {
   url: string;
   method: string;
@@ -110,7 +112,7 @@ async function cliMain(): Promise<void> {
   console.log(JSON.stringify(result, null, 2));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   cliMain().catch((error: unknown) => {
     const message = error instanceof Error ? error.stack ?? error.message : String(error);
     console.error(message);
