@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Offline tests for the fleet GPU request protocol and live wait graph."""
 import argparse
 import tempfile
