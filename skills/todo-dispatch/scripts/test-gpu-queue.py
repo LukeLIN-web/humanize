@@ -60,6 +60,39 @@ class Requests(unittest.TestCase):
         q.scan(str(self.path), None, keep, {}, out, 12)
         self.assertEqual(out, ["GPU finished task seven cases"])
 
+    def test_launch_derives_scope_and_checks_the_claim_again(self):
+        row = self.request(1)
+        args = argparse.Namespace(count=1, action="launch", need_gb=10, hold=False, timeout_min=1)
+        with patch.object(q.socket, "gethostname", return_value="a"), \
+                patch.dict(q.os.environ, CLAUDE_BOARD_DIR=str(self.path.parent)), \
+                patch.object(q.subprocess, "check_output", return_value=b"0 1 2 3"), \
+                patch.object(q.os, "execv") as start, patch.object(q.os, "execvp") as work:
+            q.launch(row, args, ["work"])
+            cmd = start.call_args.args[1]
+            self.assertEqual(cmd.count("--exclude"), 1)
+            self.assertEqual(cmd[cmd.index("--exclude") + 1], "2,3")
+            args.action = "execute"
+            q.os.environ["CUDA_VISIBLE_DEVICES"] = "3"
+            with self.assertRaises(ValueError):
+                q.launch(row, args, ["work"])
+            work.assert_not_called()
+            q.os.environ["CUDA_VISIBLE_DEVICES"] = "1"
+            q.launch(row, args, ["work"])
+            work.assert_called_once_with("work", ["work"])
+
+    def test_revocation_after_registration_blocks_execution(self):
+        self.args.missing = ""
+        row = self.request(1)
+        self.path.write_text("## \u73b0\u5728\n" + row["grant"])
+        self.args.action = "launch"
+        self.assertEqual(q.update(self.path, "task", self.args)["state"], "granted")
+        self.path.write_text("")
+        argv = ["gpu_queue.py", "execute", "task", "--digest", self.args.digest, "--", "work"]
+        with patch.dict(q.FLEET, gpu={"plan": str(self.path)}), patch.object(q.sys, "argv", argv), \
+                patch.object(q, "launch") as launch:
+            self.assertEqual(q.main(), 3)
+            launch.assert_not_called()
+
     def test_wait_cycle_and_overbroad_registration(self):
         def host(name, job, waiter):
             return {"host": name, "stale": False, "cards": [{}, {}],
