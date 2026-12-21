@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import time
 import unittest
 from unittest import mock
 
@@ -214,6 +215,8 @@ class Wake(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "wake.py"])
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
+        while b"wake.py" not in open(f"/proc/{child.pid}/cmdline", "rb").read():  # empty until the exec is through
+            time.sleep(0.01)
         pidfile = os.path.join(self.repo, "wake.pid")
         for text, want in [(str(child.pid), child.pid), (f"{wake.HOST}:{child.pid}", child.pid),
                            (f"elsewhere:{child.pid}", 0)]:
