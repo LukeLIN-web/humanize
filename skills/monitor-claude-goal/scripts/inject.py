@@ -16,8 +16,9 @@ Steps, each reported on one stdout line:
      probe is removed and typing replaces it. Text still there -> a human draft: the
      probe is removed, the draft is checked unchanged, and nothing is typed.
   4. The text (whitespace runs, newlines included, become one space) is typed
-     literally and must land exactly; then Enter, and the composer must let go of it.
-     Text that did not land is erased again with BSpace.
+     literally and must land exactly, or as the one "[Pasted text #N]" placeholder the
+     TUI shows for text over 800 characters (Enter submits the whole text); then Enter,
+     and the composer must let go of it. Text that did not land is erased with BSpace.
 Exit codes:
   0  submitted (stdout says when a prompt suggestion was replaced)
   2  no composer on the pane (gone, decision menu, permission prompt): nothing sent
@@ -27,6 +28,7 @@ Exit codes:
      changed under us); the last line says what the composer holds now
 """
 import os
+import re
 import sys
 import time
 
@@ -35,6 +37,7 @@ from pane import capture, parse, squash, tmux  # noqa: E402
 
 GAP = 3.0  # seconds between the two "is a human typing" captures
 TAKE = 1.5  # seconds a dismiss digit is left alone: the TUI takes it 0.4 s after it lands
+PASTED = re.compile(r"\[Pasted text #\d+[^\]]*\]")  # the composer held nothing before we typed, so a lone one is ours
 
 
 def say(msg):
@@ -144,10 +147,12 @@ def main():
             say(f"after the probe the composer reads {probe['composer']!r} (was {first!r}); stopping")
             return 5
 
-    want = squash(text)
+    def landed(s):
+        return squash(s["composer"]) == squash(text) or bool(PASTED.fullmatch(s["composer"] or ""))
+
     p.send(text, literal=True)
-    st = p.settle(st, timeout=3 + len(text) / 100, until=lambda s: squash(s["composer"]) == want)
-    if squash(st["composer"]) != want:
+    st = p.settle(st, timeout=3 + len(text) / 100, until=landed)
+    if not landed(st):
         say(f"the text did not land exactly: composer reads {st['composer']!r}; erasing it")
         p.send("BSpace", repeat=len(text) + 2)
         st = p.settle(st, timeout=3, until=lambda s: s["composer"] in ("", first))
@@ -155,8 +160,8 @@ def main():
         return 5
 
     p.send("Enter")
-    st = p.settle(st, timeout=5, until=lambda s: squash(s["composer"]) != want)
-    if squash(st["composer"]) == want:
+    st = p.settle(st, timeout=5, until=lambda s: not landed(s))
+    if landed(st):
         say("Enter did not submit; the text is still in the composer, no more keys sent")
         return 5
     say("submitted" + (", replacing a prompt suggestion" if replaced else "") +
