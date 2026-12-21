@@ -82,6 +82,22 @@ class Cost(unittest.TestCase):
             self.assertFalse(extract.is_human(row), row)
 
 
+class Rollout(unittest.TestCase):
+    def test_a_fork_does_not_count_its_parents_reads(self):
+        def cat(n):
+            return {"type": "response_item", "ordinal": n, "timestamp": at(n),
+                    "payload": {"type": "custom_tool_call", "input": "cat skills/x/SKILL.md"}}
+        turn = {"type": "event_msg", "payload": {"type": "task_started"}}
+        rows = [{"type": "session_meta", "payload": {"timestamp": at(5), "cwd": "/fork", "subagent_history_start_ordinal": 4}},
+                {"type": "session_meta", "ordinal": 0, "payload": {"timestamp": at(0), "cwd": "/parent"}},
+                {**turn, "ordinal": 1}, cat(2), {**turn, "ordinal": 4}, cat(6)]
+        start, cwd, turns, reads = extract.rollout("\n".join(json.dumps(r) for r in rows))
+        self.assertEqual((start, cwd, turns), (at(5), "/fork", 1))
+        self.assertEqual([(t, s, k) for t, s, k, _, _ in reads], [(1, "x", "full")])
+        whole = extract.rollout("\n".join(json.dumps(r) for r in rows[1:]))  # a rollout that forked nothing counts all
+        self.assertEqual([r[0] for r in whole[3]], [1, 2])
+
+
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=2).result
     failed = len(result.failures) + len(result.errors)
