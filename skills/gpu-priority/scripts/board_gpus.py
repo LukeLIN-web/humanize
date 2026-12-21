@@ -5,9 +5,10 @@ core/gpus.py), the same data the board's GPUs panel draws.
 
     python3 board_gpus.py [host ...] [--brief]
 
-A host argument keeps the hosts whose name contains it; one that matches no
-board host is an error, naming the hosts the board has. --brief leaves out the
-per-card rows: only the host headers and the CLAIM, WAIT and FREE lines.
+A host argument keeps the hosts whose name contains it or is contained in it
+(the board may shorten a host's name); one that matches no board host is an
+error, naming the hosts the board has. --brief leaves out the per-card rows:
+only the host headers and the CLAIM, WAIT and FREE lines.
 """
 import argparse
 import functools
@@ -62,12 +63,12 @@ def main() -> None:
     snap = dispatch.call("GET", "/api/windows")
     names = {w["key"]: w.get("name") or w["key"] for w in snap["windows"]}
     known = [h["host"] for h in snap.get("gpus", [])]
-    missing = [a for a in args.hosts if not any(a in h for h in known)]
+    missing = [a for a in args.hosts if not any(a in h or h in a for h in known)]
     if missing:  # a host spelled as the board does not spell it would print nothing
         sys.exit(f'no board host matches {" ".join(missing)}; board hosts: {" ".join(known)}')
     free: dict[str, list[int]] = {}
     for h in snap.get("gpus", []):
-        if args.hosts and not any(a in h["host"] for a in args.hosts):
+        if args.hosts and not any(a in h["host"] or h["host"] in a for a in args.hosts):
             continue
         print(f'== {h["host"]}{"  STALE" if h["stale"] else ""}')
         for c in [] if args.brief else h["cards"]:
