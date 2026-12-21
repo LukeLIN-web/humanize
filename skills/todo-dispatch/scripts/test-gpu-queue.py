@@ -52,8 +52,13 @@ class Requests(unittest.TestCase):
         self.assertEqual(q.decision(row, prefix + block, 3)[0], "blocked")
         self.assertEqual(q.decision(row, prefix + block, 10)[0], "due")
         self.args.action = "finish"
+        self.args.result = "seven cases"
         self.assertEqual(self.request(10)["state"], "finished")
         self.assertEqual(list(q.requests(self.path)), [])
+        keep, out = {}, []
+        q.scan(str(self.path), None, {"requests": {"task": []}}, keep, out, 11)
+        q.scan(str(self.path), None, keep, {}, out, 12)
+        self.assertEqual(out, ["GPU finished task seven cases"])
 
     def test_wait_cycle_and_overbroad_registration(self):
         def host(name, job, waiter):
