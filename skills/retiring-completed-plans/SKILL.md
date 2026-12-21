@@ -1,6 +1,7 @@
 ---
 name: retiring-completed-plans
 description: Use when asked to clean up docs/exec-plan(清理/清库/归档 exec-plan、把做完的 plan 删了),or right after a plan's result page is settled and the plan file should be retired
+disable-model-invocation: true
 ---
 
 # exec-plan 清库(做完的 plan 退役)
