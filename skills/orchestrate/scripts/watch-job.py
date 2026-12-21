@@ -49,7 +49,8 @@ watch is armed rather than one wake-up at a time.
 
 A `.log` file that matches --alive but no --log glob is a log nobody reads for failures (a
 per-worker or evaluator log the launcher writes next to its products): the first round that
-sees one prints NOT IN --log once per --state, and --check lists them.
+sees one prints NOT IN --log once per --state, and --check lists them. A per-item `audit.log`
+does not count: what it holds is that item's result.
 """
 import argparse
 import glob
@@ -64,8 +65,13 @@ import time
 # "ECC error", not a bare "ECC": Isaac Sim logs "ECC is enabled on physical device" at every start.
 # "\bOOM", not a bare "OOM": object names in perception logs (CANNED_MUSHROOM) contain it.
 # "ERROR" as well as "Error": shell launchers and logging print the level in capitals.
-ALERT = (r"Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
-         r"|ECC error|Xid|\brc=[1-9]")
+# Not PyTorch's allocator warning that one request did not fit: every healthy vLLM start prints it, and a
+# request that fails for good raises an OutOfMemoryError, a line of its own.
+ALERT = (r"^(?!.*CUDACachingAllocator\.cpp.*memory (?:allocation|mapping) failed with OOM).*"
+         r"(?:Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
+         r"|ECC error|Xid|\brc=[1-9])")
+# Per-item logs named so hold what an audit found in that item: a result, not a failure of the job.
+ITEM_LOG = "audit.log"
 PER_FILE = 5
 ROUND_MAX = 20
 SEEN_MAX = 5000
@@ -190,7 +196,8 @@ def kind_lines(ranked, limit):
 def unread_logs(a):
     """`.log` files under --alive that no --log glob reads. --alive is globbed first: a log created between
     the two globs then lands in neither or in both, never in --alive alone."""
-    alive = {p for g in a.alive for p in glob.glob(g, recursive=True) if p.endswith(".log")}
+    alive = {p for g in a.alive for p in glob.glob(g, recursive=True)
+             if p.endswith(".log") and os.path.basename(p) != ITEM_LOG}
     read = {p for g in a.log for p in files_of(g)}
     return sorted(alive - read)
 
