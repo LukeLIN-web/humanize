@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """GPU requests shared by the dispatchers. Only the active section of the fleet plan can grant one.
 
+A ready request with one leg of at most LANE_CARDS cards and LANE_MINUTES minutes, all inside the cards of a
+`- GPU-LANE HOST CUDA,CUDA` line there, is granted without a line of its own, one per repo at a time. Its work
+is stopped when its minutes since the first claim run out; after that it needs a decision line like any other.
+
 request JOB --repo REPO --digest SHA --need HOST:COUNT:CUDA,CUDA --minutes M [--missing TEXT] [--note TEXT]
 status [JOB]                     # JSON, including the exact row the lead can put in the plan
 block JOB --minutes M REASON     # print a timed deferral for the lead, never edit the plan
@@ -23,6 +27,10 @@ from pathlib import Path
 
 from fleet import FLEET
 
+LANE_CARDS = 2
+LANE_MINUTES = 45
+LANE_KILL_S = 60  # between the TERM at the end of a lane grant and the KILL
+
 
 def scope(spec):
     host, count, ids = spec.split(":")
@@ -37,16 +45,20 @@ def token(row):
     return f"{row['job']} {row['digest']} {needs} {row['minutes']}m"
 
 
-def decision(row, plan, now):
-    """An exact, unique active line. Explanations live on separate lines."""
+def current(plan):
+    """The words of each line in the active section."""
     active = False
-    matches = []
     for line in plan.splitlines():
         if line.startswith("## "):
             active = line.strip() == "## \u73b0\u5728"
-        fields = line.split()
-        if active and fields[:1] == ["-"] and fields[1:2] in (["GPU-GRANT"], ["GPU-BLOCK"]) and fields[2:3] == [row["job"]]:
-            matches.append(" ".join(fields))
+        elif active:
+            yield line.split()
+
+
+def decision(row, plan, now):
+    """An exact, unique active line. Explanations live on separate lines."""
+    matches = [" ".join(fields) for fields in current(plan)
+               if fields[:1] == ["-"] and fields[1:2] in (["GPU-GRANT"], ["GPU-BLOCK"]) and fields[2:3] == [row["job"]]]
     if row.get("finished"):
         return "finished", ""
     if len(matches) > 1:
@@ -65,6 +77,52 @@ def decision(row, plan, now):
     return "pending", ""
 
 
+def lanes(plan):
+    """Cards the lead opened to small requests on each host, and the lane lines that do not parse."""
+    cards, bad = defaultdict(set), []
+    for fields in current(plan):
+        if fields[1:2] == ["GPU-LANE"]:
+            if len(fields) == 4 and fields[0] == "-" and re.fullmatch(r"\d+(,\d+)*", fields[3]):
+                cards[fields[2]].update(map(int, fields[3].split(",")))
+            else:
+                bad.append(" ".join(fields))
+    return cards, bad
+
+
+def in_lane(row, plan):
+    """Small enough, and every candidate card is in a lane on that host."""
+    if len(row["needs"]) != 1 or row["minutes"] > LANE_MINUTES or row.get("missing"):
+        return False
+    need = row["needs"][0]
+    return need["count"] <= LANE_CARDS and set(need["cuda"]) <= lanes(plan)[0][need["host"]]
+
+
+def lane_end(row):
+    """A lane grant lasts its minutes from the first claim, or from the grant until then."""
+    return row.get("claimed", row["lane"]) + 60 * row["minutes"] + LANE_KILL_S
+
+
+def lane(root, row, plan, now):
+    """One live lane grant per repo. A claimed one runs out its time even if the lane closes; an unclaimed
+    one is dropped when the lane closes or its time passes, and has to win the repo's turn again."""
+    if "lane" in row:
+        live = now < lane_end(row) - LANE_KILL_S
+        if "claimed" in row:
+            return (("preparing" if row.get("missing") else "granted"), "lane") if live else ("pending", "lane time used")
+        if live and in_lane(row, plan):
+            return "granted", "lane"
+        del row["lane"]
+    if "claimed" in row or not in_lane(row, plan):
+        return "pending", ""
+    for file in root.glob("*.json"):
+        other = json.loads(file.read_text())
+        if (other["job"] != row["job"] and other["repo"] == row["repo"] and "lane" in other
+                and not other.get("finished") and now < lane_end(other)):
+            return "pending", "lane taken by " + other["job"]
+    row["lane"] = now
+    return "granted", "lane"
+
+
 def read_plan(path):
     try:
         return path.read_text(encoding="utf-8")
@@ -77,8 +135,10 @@ def update(path, job, args=None):
     root = path.parent / "markers" / "gpu-requests"
     root.mkdir(parents=True, exist_ok=True)
     file = root / (job + ".json")
-    with (root / (job + ".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # POSIX locks: some hosts reach this directory over NFS and one by its local path, and flock does not
+    # exclude across those two.
+    with (root / (job + ".lock")).open("a") as lock, (root / ".lane.lock").open("a") as turn:
+        fcntl.lockf(lock, fcntl.LOCK_EX)
         now = int(time.time())
         old = json.loads(file.read_text()) if file.exists() else {}
         row = dict(old)
@@ -99,7 +159,11 @@ def update(path, job, args=None):
             row.setdefault("finished", now)
             if getattr(args, "result", ""):
                 row.setdefault("result", args.result)
-        state, reason = decision(row, read_plan(path), now)
+        plan = read_plan(path)
+        state, reason = decision(row, plan, now)
+        if state == "pending" and ("lane" in row or in_lane(row, plan)):
+            fcntl.lockf(turn, fcntl.LOCK_EX)  # held through the write, so two jobs of a repo cannot both pass
+            state, reason = lane(root, row, plan, now)
         if state in ("granted", "preparing", "blocked"):
             row.setdefault("answered", now)
         if state == "granted":
@@ -130,6 +194,9 @@ def scan(config, repo, last, keep, out, now):
         return
     keep["requests"] = {}
     try:
+        keep["bad_lanes"] = lanes(read_plan(Path(config)))[1]
+        if keep["bad_lanes"] and keep["bad_lanes"] != last.get("bad_lanes"):
+            out.append("GPU lane lines ignored, use - GPU-LANE HOST CUDA,CUDA: " + " | ".join(keep["bad_lanes"]))
         for r in requests(Path(config), repo, last.get("requests", {})):
             job, state = r["job"], r["state"]
             if state == "finished":
@@ -236,6 +303,9 @@ def launch(row, args, command):
         cards = set(map(int, os.environ["CUDA_VISIBLE_DEVICES"].split(",")))
         if len(cards) != count or not cards.issubset(need["cuda"]):
             raise ValueError("claim outside approved scope")
+        if row["reason"] == "lane":
+            left = max(1, int(lane_end(row) - LANE_KILL_S - time.time()))
+            command = ["timeout", f"--kill-after={LANE_KILL_S}", f"{left}s", *command]
         os.execvp(command[0], command)
     board = os.environ.get("CLAUDE_BOARD_DIR") or FLEET["board"]["dir"]
     scripts = Path(board).expanduser().resolve() / "scripts"

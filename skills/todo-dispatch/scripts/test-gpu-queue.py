@@ -17,9 +17,10 @@ class Requests(unittest.TestCase):
         self.args = argparse.Namespace(job="task", action="request", repo="project", digest="12345678",
                                        need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit")
 
-    def request(self, now):
+    def request(self, now, job="task", **changes):
+        args = argparse.Namespace(**{**vars(self.args), "job": job, **changes})
         with patch.object(q.time, "time", return_value=now):
-            return q.update(self.path, "task", self.args)
+            return q.update(self.path, job, args)
 
     def test_retry_handover_and_revocation(self):
         row = self.request(10)
@@ -93,6 +94,103 @@ class Requests(unittest.TestCase):
                 patch.object(q, "launch") as launch:
             self.assertEqual(q.main(), 3)
             launch.assert_not_called()
+
+    LANES = "## \u73b0\u5728\n- GPU-LANE a 0,1,2\n- GPU-LANE b 0\n"
+
+    def claim(self, now, job="task", **changes):
+        with patch.dict(q.os.environ, GPU_REQUEST_ID=job):
+            return self.request(now, job, action="execute", **changes)
+
+    def test_lane_grants_small_requests_one_per_repo(self):
+        self.args.missing = ""
+        self.path.write_text(self.LANES)
+        first = self.request(100)
+        self.assertEqual((first["state"], first["reason"], first["granted"]), ("granted", "lane", 100))
+        self.assertEqual(self.request(101, "second")["reason"], "lane taken by task")
+        self.assertEqual(self.request(102, "third", repo="elsewhere")["state"], "granted")
+        self.request(103, "third", action="finish", repo="elsewhere")
+        self.assertEqual(self.request(104, "fourth", repo="elsewhere")["state"], "granted")
+        end = 100 + 60 * self.args.minutes + q.LANE_KILL_S
+        self.assertEqual(self.request(end - 1, "second")["state"], "pending")
+        self.assertEqual(self.request(end, "second")["state"], "granted")
+        self.assertEqual(self.request(end + 1)["reason"], "lane taken by second")
+        self.assertEqual(self.claim(end + 2)["state"], "pending")
+
+    def test_a_claim_keeps_its_lane_until_its_time_runs_out(self):
+        self.args.missing = ""
+        self.path.write_text(self.LANES)
+        self.request(0)
+        self.assertEqual(self.claim(100)["claimed"], 100)
+        end = 100 + 60 * self.args.minutes + q.LANE_KILL_S
+        self.assertEqual(self.request(end - 1, "second")["reason"], "lane taken by task")
+        self.path.write_text("")
+        self.assertEqual(self.claim(end - q.LANE_KILL_S - 2)["state"], "granted")
+        self.path.write_text(self.LANES)
+        self.assertEqual(self.request(end - q.LANE_KILL_S - 1, missing="next phase")["state"], "preparing")
+        self.assertEqual(self.request(end - q.LANE_KILL_S)["reason"], "lane time used")
+        self.assertEqual(self.request(end, "second")["state"], "granted")
+
+    def test_closing_the_lane_drops_unclaimed_grants(self):
+        self.args.missing = ""
+        self.path.write_text(self.LANES)
+        self.request(0)
+        self.path.write_text("")
+        self.assertEqual(self.request(1)["state"], "pending")
+        self.path.write_text(self.LANES)
+        self.assertEqual(self.request(2, "second")["state"], "granted")
+        self.assertEqual(self.request(3)["reason"], "lane taken by second")
+
+    def test_decision_lines_override_the_lane(self):
+        self.args.missing = ""
+        self.path.write_text(self.LANES)
+        row = self.request(0)
+        block = row["grant"].replace("GRANT", "BLOCK") + " 99 busy"
+        for line, state in ((row["grant"], "granted"), (block, "blocked")):
+            self.path.write_text(self.LANES + line + "\n")
+            self.assertEqual(self.request(1)["state"], state)
+            self.assertNotEqual(self.request(1)["reason"], "lane")
+
+    def test_a_request_that_ran_on_a_decision_line_does_not_get_the_lane(self):
+        self.args.missing = ""
+        row = self.request(0)
+        self.path.write_text(self.LANES + row["grant"] + "\n")
+        self.claim(1)
+        self.path.write_text(self.LANES)
+        self.assertEqual(self.request(2)["state"], "pending")
+        self.assertNotIn("lane", self.request(3))
+
+    def test_lane_refuses_big_or_outside_requests(self):
+        lanes = "## \u73b0\u5728\n- GPU-LANE a 0,1,2\n"
+        cases = (dict(minutes=q.LANE_MINUTES + 1), dict(missing="build"), dict(need=[q.scope("a:3:0,1,2")]),
+                 dict(need=[q.scope("a:1:2,3")]), dict(need=[q.scope("a:1:0"), q.scope("b:1:0")]))
+        for i, case in enumerate(cases):
+            for plan in (lanes, lanes.replace("\u73b0\u5728", "other")):
+                self.path.write_text(plan)
+                self.assertEqual(self.request(1, f"job{i}", **{"missing": "", **case})["state"], "pending", case)
+        bad = ("- GPU-LANE a 0,1 opened for smoke tests", "- GPU-LANE a 0,\uff0c1")
+        self.path.write_text(lanes.replace("- GPU-LANE a 0,1,2", "\n".join(bad)))
+        self.assertEqual(self.request(1, missing="")["state"], "pending")
+        out, keep = [], {}
+        q.scan(str(self.path), None, {}, keep, out, 2)
+        q.scan(str(self.path), None, keep, {}, out, 3)
+        self.assertEqual([x for x in out if "lane lines" in x], ["GPU lane lines ignored, use - GPU-LANE HOST CUDA,CUDA: "
+                                                             + " | ".join(bad)])
+
+    def test_a_lane_job_is_stopped_when_its_time_runs_out(self):
+        self.args.missing = ""
+        self.path.write_text(self.LANES)
+        self.request(1)
+        self.claim(1)
+        self.path.write_text(self.LANES + "- GPU-GRANT other 12345678 a:1:0,1 5m\n")
+        self.request(2, "other")
+        args = argparse.Namespace(count=1, action="execute")
+        with patch.object(q.socket, "gethostname", return_value="a"), patch.object(q.time, "time", return_value=61), \
+                patch.dict(q.os.environ, CUDA_VISIBLE_DEVICES="1"), \
+                patch.object(q.os, "execvp", side_effect=SystemExit) as work:
+            for job, command in (("task", ["timeout", "--kill-after=60", "240s", "work"]), ("other", ["work"])):
+                with self.assertRaises(SystemExit):
+                    q.launch(self.claim(61, job), args, ["work"])
+                work.assert_called_with(command[0], command)
 
     def test_head_of_line_needs_only_the_missing_cards(self):
         waiter = {"gpu_request": "first", "registration": "first",
