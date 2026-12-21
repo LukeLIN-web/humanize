@@ -4,7 +4,7 @@
 
 ## 来源
 
-- **别的会话**：它的 session id 或 transcript 路径。
+- **别的会话**：它的 session id，或 transcript、Codex rollout 的路径。
 - **派单卡**：它的 run 记录 `<checkout>/.humanize/runs/<UTC 时刻>-<卡名>/`（`python3 <todo-dispatch>/scripts/runs.py list` 列出），
   连旁观者会话一起读；`usage`（token，hmz 价目表有的模型才有钱数）在卡的会话结束时才写。
 - **hmz run**：它的 epic 目录；不给来源时取当前目录最新的 epic。
@@ -15,7 +15,8 @@
 user 打的字、审稿。写任何一条之前先读它指的那几行：
 
 ```bash
-cd /tmp && $PY -I <本 skill 目录>/scripts/digest.py <来源> --show <行号> [--log <日志>]   # 那一行前后的可读视图
+cd /tmp && python3 -I <本 skill 目录>/scripts/digest.py <来源> --show <行号> [--log <日志>]   # Claude 日志那一行前后的可读视图
+python3 <skill-trace-review>/scripts/extract.py --calls <rollout> --text --grep <正则>   # Codex 的
 ```
 
 ## 多出来的候选（「卡在哪、哪里慢」）
