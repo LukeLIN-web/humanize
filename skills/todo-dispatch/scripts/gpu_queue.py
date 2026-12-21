@@ -146,6 +146,23 @@ def scan(config, repo, last, keep, out, now):
         out.append(f"GPU request scan incomplete: {e}")
 
 
+def waiters(host):
+    """A claim helper can appear between the lock and process samples."""
+    return (p for p in host["waiting"] if "gpu_wait.py claim " not in p["cmd"])
+
+
+def claim_progress(host, waiter):
+    """The total requested and the part already claimed by this local queue entry."""
+    options = waiter["cmd"].partition(" -- ")[0]
+    num = re.search(r"--num-gpus[= ](\d+)", options)
+    count = int(num[1]) if num else 1
+    job = waiter.get("gpu_request")
+    if count <= 1 or "--ahead" not in options.split() or not job or waiter.get("registration") != job:
+        return count, 0
+    cards = {i for p in host["claims"] if p.get("gpu_request") == job for i in p["cuda"]}
+    return count, len(cards)
+
+
 def contention(snap, now):
     """Possible dependencies only. Never release a card based on a sampled wait graph."""
     names = {w["key"]: w.get("name") or w["key"] for w in snap.get("windows", [])}
@@ -164,13 +181,13 @@ def contention(snap, now):
                     held[job][h["host"], card] = p.get("started_at") or now
     for h in hosts:
         host = h["host"]
-        for p in h["waiting"]:
+        for p in waiters(h):
             job = owner(p)
             options = p["cmd"].partition(" -- ")[0]
-            if "gpu_wait.py" not in options or "gpu_wait.py claim " in options:
+            if "gpu_wait.py" not in options:
                 continue
-            num = re.search(r"--num-gpus[= ](\d+)", options)
-            count = int(num[1]) if num else 1
+            count, claimed = claim_progress(h, p)
+            remaining = count - claimed
             skip = re.search(r"--exclude[= ]([0-9,]+)", options)
             excluded = set(map(int, re.findall(r"\d+", skip[1]))) if skip else set()
             candidates = set(range(len(h["cards"]))) - excluded
@@ -188,14 +205,16 @@ def contention(snap, now):
             if held[job]:
                 since = p.get("started_at") or now
                 minutes = sum(max(0, now - max(since, t)) for t in held[job].values()) / 60
-                yield (f"GPU {job} holding {sorted(held[job])} waiting for {host} x{count} "
+                progress = (f"{host} {claimed}/{count} claimed, {remaining} more" if claimed
+                            else f"waiting for {host} x{count}")
+                yield (f"GPU {job} holding {sorted(held[job])} {progress} "
                        f"among CUDA {sorted(candidates)} ({minutes:.1f} card-min overlap)")
             owners = defaultdict(set)
             for other, cards in held.items():
                 for machine, card in cards:
                     if machine == host and card in candidates:
                         owners[card].add(other)
-            if len(candidates) - len(owners) < count:
+            if len(candidates) - len(owners) < remaining:
                 for jobs in owners.values():
                     blockers[job].update(jobs - {job})
     try:
