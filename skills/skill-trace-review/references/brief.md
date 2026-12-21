@@ -8,11 +8,11 @@
 - trace：{TRACE_FILE}。
   - 每段 `======== #k` 是一次调用，新的在前。`INVOKED` 是怎么调起来的，`REQUEST` 是调用前 user 说的话。
   - 后面是会话接着做了什么：`A:` 模型说的话，`T:` 工具调用，`R:` 工具结果摘要，`HUMAN:` user 的下一句。user 的纠正、抱怨、追问是最强的信号。
-  - `========` 那一行带原始 jsonl 的路径，要看细节就去读原文件。`T:`、`R:` 行是截断的；要数某条命令、看完整的命令和结果，或者看 user 和模型的原话，用本文件旁边的 `../scripts/extract.py --calls <jsonl> [--grep 正则] [--results N] [--text]`（Claude 会话和 Codex rollout 都行；`--text` 把 user 的消息和模型的文字按顺序一起打出来，后台任务的通知只留状态和摘要），不自己写解析脚本。
+  - `========` 那一行带原始 jsonl 的路径，要看细节就去读原文件。`T:`、`R:` 行是截断的；要数某条命令、看完整的命令和结果，或者看 user 和模型的原话，用本文件旁边的 `../scripts/extract.py --calls <jsonl> [--grep 正则] [--results N] [--text]`（Claude 会话和 Codex rollout 都行；`--text` 把 user 的消息和模型的文字按顺序一起打出来，后台任务的通知只留状态和摘要），不自己写解析脚本。可以一次给上百份：`--grep-result 正则` 在结果里找报错，`--after <skill>` 只看拿到这个 skill 之后的，`--count` 每份只印一行计数。
   - `INVOKED` 标 `Read(path)` 的是按路径读正文的会话：审稿、改稿的 subagent 和别的 skill 的 subagent 都这样读，也被记成调用。和真调用（Skill、/slash）分开数，文件第一行给了两类各多少。
   - 文件第二行是 skill 目录最近一次提交的时间和之后的调用数；只算改动之后的调用时照它切。
   - 先通读最新的 8–10 次，其余的按需 grep。trace 一行约 300 B，一次读 80 行以内（`sed -n 'a,bp'`，或 Read 带 offset、limit）；超过约 30 KB 的输出只会留下 2 KB 预览。先 `grep -n '^======== #' <trace>` 拿到每段的起止行号。
-  - Codex 跑的 skill 另有 `<skill>.codex.txt`，每段第二行是 rollout 路径。rollout 里 `event_msg` 的 `task_started` 开一个 tick，`response_item` 的 `custom_tool_call`（`input` 是跑的命令）和 `custom_tool_call_output` 是工具调用和结果，`message`（role=assistant）是模型说的话，`compacted` 是压缩。
+  - Codex 跑的 skill 另有 `<skill>.codex.txt`，每段第二行是 rollout 路径。Codex 没有 Skill 工具，按路径读正文就是真调用；Claude 和 Codex 哪边次数多，先看哪边。rollout 里 `event_msg` 的 `task_started` 开一个 tick，`response_item` 的 `custom_tool_call`（`input` 是跑的命令）和 `custom_tool_call_output` 是工具调用和结果，`message`（role=assistant）是模型说的话，`compacted` 是压缩。
 - 上一轮关于这个 skill 的报告条目：{PREVIOUS}。没有就是第一次审。
 - 查一句话是哪天加的：`git -C <仓库> log -L <起>,<止>:<相对路径> --format='%cs %s' -s | head`，或者用 `git blame`。比最新一次调用还新的句子，trace 判不了，标「太新」。
 

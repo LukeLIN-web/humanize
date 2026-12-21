@@ -2,7 +2,8 @@
 
     python3 extract.py <out_dir> --list [--days 7]
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
-    python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--results N] [--text]
+    python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--grep-result REGEX]
+                         [--after SKILL] [--results N] [--text] [--count]
     python3 extract.py --cost <tsv> [--days 30]
     python3 extract.py --spent <home> <from> <to>
 
@@ -18,7 +19,10 @@ largest cost first.
 characters of its result. --grep keeps the calls whose input matches; the last line per file is
 the count, so counting a command is one call. --text also prints, in order, what the user wrote
 (`[user]`; a task notification is cut to its status and summary) and the model's text (`[model]`),
-whole; --grep then keeps the texts that match too.
+whole; --grep then keeps the texts that match too. --grep-result keeps the calls whose result matches
+(an error message, say). --after keeps what came after the session first got the skill: its Skill or
+slash call, or the first call that names its SKILL.md; a file that never did is skipped. --count prints
+one line per file, `<calls matched> of <calls>  <path>`, and a total.
 
 --cost writes <tsv>: for each skill that resolves as for --list, what one Skill call or slash command of it
 spent, over the invocations of the last --days days: n, median, p90, max, largest p90 first. An invocation
@@ -377,7 +381,7 @@ def opt(args, name, default):
         i = args.index(name)
         v = args[i + 1]
         del args[i:i + 2]
-        return int(v)
+        return type(default)(v)
     return default
 
 
@@ -590,10 +594,16 @@ NOTE = re.compile(r"<(status|summary)>(.*?)</\1>", re.S)
 
 def tool_calls(path):
     """([time, tool, whole input, result] per tool call, [(calls before it, time, who, text)] per message
-    of the user or the model) of a Claude transcript or a Codex rollout."""
-    calls, by_id, texts = [], {}, []
-    for e in events(open(path, errors="ignore").read()):
+    of the user or the model) of a Claude transcript or a Codex rollout; a forked subagent's own only."""
+    calls, by_id, texts, own = [], {}, [], None
+    with open(path, errors="ignore") as fh:
+        raw = fh.read()
+    for e in events(raw):
         p, ts = e.get("payload") or {}, e.get("timestamp", "")
+        if e.get("type") == "session_meta" and own is None:  # rows below it are the parent's, as in rollout()
+            own = p.get("subagent_history_start_ordinal") or 0
+        if own and e.get("ordinal", own) < own:
+            continue
         t = typed(e.get("message", {}).get("content")).strip() if e.get("type") == "user" else ""
         if t.startswith("<task-notification>"):
             texts.append((len(calls), ts, "user", "<task-notification> " + " | ".join(
@@ -626,20 +636,40 @@ def tool_calls(path):
     return calls, texts
 
 
+def got_skill(calls, texts, skill):
+    """How many calls came before the session had the skill, None when it never did."""
+    named = re.compile(rf"/{re.escape(skill)}/SKILL\.md")
+    handed = re.compile(rf'"skill": "(?:[\w-]+:)?{re.escape(skill)}"')
+    slash = re.compile(rf"<command-name>/(?:[\w-]+:)?{re.escape(skill)}</command-name>")
+    at = [i for i, c in enumerate(calls) if named.search(c[2]) or c[1] == "Skill" and handed.search(c[2])][:1]
+    at += [n for n, _, who, t in texts if who == "user" and slash.search(t)][:1]
+    return min(at) if at else None
+
+
 def show_calls(args):
-    pat = None
-    if "--grep" in args:
-        i = args.index("--grep")
-        pat = re.compile(args[i + 1])
-        del args[i:i + 2]
+    def pattern(name):
+        said = opt(args, name, "")
+        return re.compile(said) if said else None
+
+    def flag(name):
+        return name in args and not args.remove(name)
+
+    pat, in_result, after = pattern("--grep"), pattern("--grep-result"), opt(args, "--after", "")
     results = opt(args, "--results", 0)
-    with_text = "--text" in args
-    if with_text:
-        args.remove("--text")
+    with_text, count = flag("--text"), flag("--count")
+    totals = [0, 0, 0]
     for path in args:
         calls, texts = tool_calls(path)
-        said = [x for x in texts if with_text and (pat is None or pat.search(x[3]))]
-        hits = [(i, c) for i, c in enumerate(calls) if pat is None or pat.search(c[2])]
+        start = got_skill(calls, texts, after) if after else 0
+        if start is None:
+            continue
+        said = [x for x in texts if with_text and x[0] >= start and (pat is None or pat.search(x[3]))]
+        hits = [(i, c) for i, c in enumerate(calls) if i >= start and (pat is None or pat.search(c[2]))
+                and (in_result is None or in_result.search(c[3]))]
+        if count:
+            print(f"{len(hits)} of {len(calls) - start}  {path}")
+            totals = [totals[0] + bool(hits), totals[1] + 1, totals[2] + len(hits)]
+            continue
         print(f"## {path}")
         rows = sorted([(n, 0, ts, f"[{who}] {ts}\n{t}\n") for n, ts, who, t in said]
                       + [(i, 1, c[0], f"[{i}] {c[0]} {c[1]}\n{c[2]}\n" + (
@@ -649,6 +679,8 @@ def show_calls(args):
             print(r[3])
         print(f"calls matched: {len(hits)} of {len(calls)}"
               + (f"; texts matched: {len(said)} of {len(texts)}" if with_text else ""))
+    if count:
+        print(f"files with a match: {totals[0]} of {totals[1]}; calls matched: {totals[2]}")
 
 
 def main():

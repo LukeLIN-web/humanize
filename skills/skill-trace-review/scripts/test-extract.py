@@ -5,6 +5,7 @@ Run:  python3 skills/skill-trace-review/scripts/test-extract.py   (exit 0 = all 
 """
 import atexit
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -108,6 +109,44 @@ class Rollout(unittest.TestCase):
         self.assertEqual([(t, s, k) for t, s, k, _, _ in reads], [(1, "x", "full")])
         whole = extract.rollout("\n".join(json.dumps(r) for r in rows[1:]))  # a rollout that forked nothing counts all
         self.assertEqual([r[0] for r in whole[3]], [1, 2])
+
+
+class Calls(unittest.TestCase):
+    def setUp(self):
+        def ran(n, cmd, out):
+            return [{"type": "response_item", "timestamp": at(n), "payload": {"type": "custom_tool_call", "name": "exec", "call_id": str(n), "input": cmd}},
+                    {"type": "response_item", "timestamp": at(n), "payload": {"type": "custom_tool_call_output", "call_id": str(n), "output": out}}]
+        self.codex = self.write("rollout-1.jsonl", [
+            *ran(1, "make", "error: old"), *ran(2, "cat /p/skills/x/SKILL.md", "text"), *ran(3, "digest", "error: refused"), *ran(4, "ls", "a")])
+        self.claude = self.write("c.jsonl", [
+            call(1, "m1", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make"}}]),
+            {"type": "user", "timestamp": at(1), "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "error: old"}]}},
+            slash(2, "x"),
+            call(3, "m2", [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}}])])
+
+    def write(self, name, rows):
+        path = os.path.join(TMP, name)
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows))
+        return path
+
+    def printed(self, *args):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            extract.show_calls(list(args))
+        return out.getvalue()
+
+    def test_a_call_is_found_by_its_result(self):
+        got = self.printed(self.codex, "--grep-result", "refused")
+        self.assertIn("digest", got)
+        self.assertIn("calls matched: 1 of 4", got)
+
+    def test_counting_after_the_skill_was_read(self):
+        got = self.printed(self.codex, self.claude, "--grep-result", "error", "--after", "x", "--count")
+        self.assertEqual(got.splitlines(), [f"1 of 3  {self.codex}", f"0 of 1  {self.claude}",
+                                            "files with a match: 1 of 2; calls matched: 1"])
+
+    def test_a_session_that_never_had_the_skill_is_left_out(self):
+        self.assertEqual(self.printed(self.codex, "--after", "y", "--count"), "files with a match: 0 of 0; calls matched: 0\n")
 
 
 if __name__ == "__main__":
