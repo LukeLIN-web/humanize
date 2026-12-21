@@ -6,7 +6,7 @@ status [JOB]                     # JSON, including the exact row the lead can pu
 block JOB --minutes M REASON     # print a timed deferral for the lead, never edit the plan
 check JOB --digest SHA [--wait]  # exit 0 only while ready and granted
 launch JOB --digest SHA --need-gb G [--hold] [--count N] -- COMMAND ...
-finish JOB --digest SHA          # retire a completed or withdrawn request
+finish JOB --digest SHA [--result TEXT] # retire a completed or withdrawn request
 """
 import argparse
 import fcntl
@@ -97,6 +97,8 @@ def update(path, job, args=None):
             raise ValueError("artifact digest mismatch")
         if args and args.action == "finish":
             row.setdefault("finished", now)
+            if getattr(args, "result", ""):
+                row.setdefault("result", args.result)
         state, reason = decision(row, read_plan(path), now)
         if state in ("granted", "preparing", "blocked"):
             row.setdefault("answered", now)
@@ -114,10 +116,12 @@ def update(path, job, args=None):
         return dict(row, state=state, reason=reason, grant="- GPU-GRANT " + token(row), **elapsed)
 
 
-def requests(path, repo=None):
+def requests(path, repo=None, previous=()):
     for file in sorted((path.parent / "markers" / "gpu-requests").glob("*.json")):
         row = json.loads(file.read_text())
-        if not row.get("finished") and (not repo or row["repo"] == repo):
+        if repo and row["repo"] != repo:
+            continue
+        if not row.get("finished") or file.stem in previous:
             yield update(path, file.stem)
 
 
@@ -126,8 +130,11 @@ def scan(config, repo, last, keep, out, now):
         return
     keep["requests"] = {}
     try:
-        for r in requests(Path(config), repo):
+        for r in requests(Path(config), repo, last.get("requests", {})):
             job, state = r["job"], r["state"]
+            if state == "finished":
+                out.append(f"GPU finished {job} {r.get('result', '')}".rstrip())
+                continue
             key = [state, r["reason"], r["missing"], r["note"]]
             keep["requests"][job] = key
             if state in ("pending", "conflict", "due") or last.get("requests", {}).get(job) != key:
@@ -246,6 +253,8 @@ def main():
             p.add_argument("--note", default="")
         if verb == "check":
             p.add_argument("--wait", action="store_true", help="poll the plan without taking a place on the host")
+        if verb == "finish":
+            p.add_argument("--result", default="", help="one-line outcome for the next dispatcher scan")
         if verb == "block":
             p.add_argument("reason")
         if verb in ("launch", "execute"):
