@@ -47,7 +47,8 @@ name the independent copies: a real directory (not a link) of the same name unde
 <home>/.codex/skills, .agents/skills or .claude/skills, which drifts from the canonical one.
 A skill that Codex read also gets <out_dir>/<skill>.codex.txt: one block per rollout started in the
 window (turns, full and partial reads, compactions, cwd, path), then each read and compaction by
-turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in no column.
+turn. A turn is one tick of a loop; hash checks (sha256sum, stat) are counted in no column. The
+history a forked subagent inherits from its parent is not counted as its own.
 
 Homes: `dispatch.homes` with <NN> replaced by each host in `dispatch.card_hosts`, then ~ here (so a
 transcript reachable both ways is written with the path every host can open), from the
@@ -214,15 +215,21 @@ def read_kind(piece: str) -> str:
 
 def rollout(raw: str):
     """One Codex rollout: start, cwd, turns, and (turn, skill, kind, command, time) per SKILL.md named in a
-    tool call, plus (turn, "", "compacted", "", time) per compaction. Skill lists in the prompt are not tool calls."""
+    tool call, plus (turn, "", "compacted", "", time) per compaction. Skill lists in the prompt are not tool calls.
+    A forked subagent's rollout opens with its parent's history, up to `subagent_history_start_ordinal`: those
+    reads are the parent's, already counted in its own rollout."""
     start = cwd = ""
-    turn, rows = 0, []
+    turn, rows, own = 0, [], 0
     keep = ('"session_meta"', '"compacted"', '"task_started"', "SKILL.md")
     for e in events("\n".join(l for l in raw.splitlines() if any(k in l for k in keep))):
         p = e.get("payload") or {}
         t = e.get("type")
         if t == "session_meta":
-            start, cwd = p.get("timestamp") or e.get("timestamp", ""), p.get("cwd", "")
+            if not start:  # the first row is this rollout's; a fork carries its parent's after it
+                start, cwd = p.get("timestamp") or e.get("timestamp", ""), p.get("cwd", "")
+                own = p.get("subagent_history_start_ordinal") or 0
+        elif e.get("ordinal", own) < own:
+            continue
         elif t == "compacted":
             rows.append((turn, "", "compacted", "", e.get("timestamp", "")))
         elif t == "event_msg" and p.get("type") == "task_started":
