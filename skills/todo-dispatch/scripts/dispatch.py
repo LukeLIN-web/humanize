@@ -721,9 +721,11 @@ def close_card(said: list[str]) -> int:
     w, mine = find_card(said[0]), me()
     if force is not None:
         return force_close(w, force, how or "failed")
+    # a Codex card stopped on its limit writes nothing to its timeline: the notice sits in last_error while it is idle
+    stuck = w.get("status") == "idle" and notice(w.get("last_error"))
     deadline = time.time() + float(wait or 0)
     while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
-        at, typed, acted = settled(timeline(w["key"]), mine)
+        at, typed, acted = ({"ts": "last_error", "text": stuck}, [], []) if stuck else settled(timeline(w["key"]), mine)
         if (at and not typed and not acted) or time.time() >= deadline:
             break
         time.sleep(20)
