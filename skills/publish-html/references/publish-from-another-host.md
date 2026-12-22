@@ -10,4 +10,4 @@
    rrun.sh <socket> "$S" <host> 1900 '<打出的命令>'
    ```
 
-   这条 rrun 用 `run_in_background` 发，不在前台等（user 2026-12-08「以后不要前台等这个」）。打出的提交号要是刚提交的那个。`publish.sh` 要跑几分钟，退出时打出的就是那边会话的回复，转给 user。远端 tmux 让它不随本地会话退出：不用 `setsid nohup`、日志文件，也不写等它退出的循环。
+   这条 rrun 用 `run_in_background` 发，不在前台等（user 2026-12-08）。打出的提交号要是刚提交的那个。`publish.sh` 要跑几分钟，退出时打出的就是那边会话的回复，转给 user。远端 tmux 让它不随本地会话退出：不用 `setsid nohup`、日志文件，也不写等它退出的循环。
