@@ -16,7 +16,7 @@ has()  { if grep -qE -- "$3" <<<"$2"; then _ok "$1"; else _bad "$1 (no [$3] in: 
 hasnt() { if grep -qE -- "$3" <<<"$2"; then _bad "$1 ([$3] in: $2)"; else _ok "$1"; fi; }
 
 T=$(cd "$(mktemp -d)" && pwd); trap 'rm -rf "$T"' EXIT
-unset "${!DRY_@}"
+unset $(compgen -v DRY_)
 L="$T/a copy"; mkdir "$L"; cd "$L" || exit 2
 cp "$HERE/launch-head.sh" .
 
