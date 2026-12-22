@@ -300,8 +300,9 @@ class Scan(unittest.TestCase):
         self.assertNotIn("Fable", self.scan())  # the lead switches them
         out = self.lead()
         self.assertIn("Fable 周额度 100%（h 的账号）：切 Opus a", out)
-        self.assertIn("Fable 周额度 96%（g 的账号）：切 Opus me（自己）、x-dispatcher（派单员）", out)
-        self.assertNotIn("Opus b", out)
+        self.assertIn("Fable 周额度 96%（g 的账号）：切 Opus b、me（自己）、x-dispatcher（派单员）", out)
+        self.board.fable = {"h": 94, "g": 94}
+        self.assertNotIn("切 Opus", self.lead())
 
     def test_gpu_rows_and_plan_times(self):
         host = {"host": "h", "stale": False, "cards": [{"index": 0, "procs": []}, {"index": 1, "procs": [JOB]}],
