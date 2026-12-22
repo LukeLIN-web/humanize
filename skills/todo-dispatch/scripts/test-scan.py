@@ -528,6 +528,15 @@ class Scan(unittest.TestCase):
         self.assertNotIn("接力停了", out)
         os.utime(log, (old, old))
         self.assertQuiet(self.scan())  # a relay that ended is not one that stopped
+        put("2026-12-13T11:30:00-08:00 RELAY_START pgid=43 to=proj-dispatcher restart: x",
+            "2026-12-13T11:40:00-08:00 RELAY_END stopped by TERM")
+        out = self.scan()
+        self.assertIn("接力被停掉（open item A）", out)
+        self.assertNotIn("接力结束", out)
+        self.assertNotIn("接力停了", out)
+        put("2026-12-13T11:50:00-08:00 RELAY_END stopped by TERM",
+            "2026-12-13T11:50:05-08:00 RELAY_START pgid=44 to=proj-dispatcher restart: x")
+        self.assertQuiet(self.scan())  # stopped to be started again
         self.write(LEDGER.replace("- [ ] **open item A**", "- [x] **open item A**")
                    .replace("do A", f"do A（接力日志 `{log}`）"))
         self.commit("todo")

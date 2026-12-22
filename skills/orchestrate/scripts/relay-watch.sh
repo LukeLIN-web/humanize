@@ -9,7 +9,8 @@
 #
 # <card> is what claude-board's board-send.py takes (a session name, such as a repo's dispatcher).
 # Stop the session's Monitor on the same watch.sh first: the two would share --state.
-# Writes relay.pgid and relay.<host>.log next to watch.sh. Stop: kill -TERM -- -$(cat relay.pgid).
+# Writes relay.pgid and relay.<host>.log next to watch.sh. Stop: kill -TERM -- -$(cat relay.pgid), logged as
+# `RELAY_END stopped by TERM`: the scan then tells a relay somebody stopped from one that died.
 # One relay per directory: a second one started there while the first runs logs RELAY_REFUSED and exits 2.
 # The log's RELAY_START line ends with the command that starts this relay again, and every run of
 # watch.sh logs a `watch rc=` line: todo-dispatch's scan.py reads the log a ledger item names.
@@ -55,6 +56,7 @@ if [ -n "$old" ] && mapfile -d '' -t a 2>/dev/null </proc/"$old"/cmdline && [ "$
   fi
 fi
 ps -o pgid= -p $$ | tr -d ' ' >"$D/relay.pgid"
+trap 'echo "$(date -Is) RELAY_END stopped by TERM"; exit 143' TERM
 echo "$(date -Is) RELAY_START pgid=$(cat "$D/relay.pgid") to=$TO restart: cd $(printf %q "$D");" \
   "CLAUDE_BOARD_DIR=$(printf %q "$BOARD") setsid nohup bash $(printf '%q ' "$SELF" "$W" "$TO" "$TITLE" "$@")</dev/null >/dev/null 2>&1 &"
 last="" note=""
