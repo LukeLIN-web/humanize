@@ -278,12 +278,31 @@ class DispatchNames(unittest.TestCase):
             self.assertEqual(other.stdout.readline(), "held\n")
             with self.assertRaises(SystemExit) as e:
                 run("--name", "proj-lead")
-            self.assertIn("another session has been opening a card named 'proj-lead'", str(e.exception.code))
+            self.assertIn("another session has been opening a card as 'proj-lead'", str(e.exception.code))
             self.assertEqual(run("--name", "proj-x")[0], 0)  # another name is free
         finally:
             other.communicate("")
         BOARD.windows.pop("h2:999")
         self.assertEqual(run("--name", "proj-lead")[0], 0)  # let go with the process that held it
+
+    def test_two_openings_in_one_place_take_turns(self):
+        code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('dispatch', sys.argv[1]); "
+                "d = importlib.util.module_from_spec(s); s.loader.exec_module(d); f = d.lock_name(sys.argv[2]); "
+                "print('held', flush=True); sys.stdin.read()")
+        other = subprocess.Popen([sys.executable, "-c", code, os.path.join(HERE, "dispatch.py"), f"h2:{PROJ}"], cwd=HERE,
+                                 text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 env={**os.environ, "PYTHONPATH": HERE})
+        try:
+            self.assertEqual(other.stdout.readline(), "held\n")
+            with self.assertRaises(SystemExit):
+                run()
+            self.assertNotIn("h2:999", BOARD.windows)  # nothing opened while the other one is
+        finally:
+            BOARD.windows["h2:7"] = {"key": "h2:7", "host": "h2", "cwd": PROJ, "started_at": time.time() * 1000 + 60000,
+                                     "name": "proj-aa"}  # the card the other one opened
+            other.communicate("")
+        rc, out = run()
+        self.assertEqual((rc, out["key"]), (0, "h2:999"))
 
     def test_rename_that_never_shows_warns_and_still_sends_the_prompt(self):
         BOARD.new_name = "proj-cc"
