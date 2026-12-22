@@ -1,13 +1,13 @@
 ---
 name: cross-repo-sync
 description: >-
-  跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 14 天一轮（到期由定时任务开卡）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
+  跨仓库 memory 同步，按 repo 关系图做的跨仓库操作，约 7 天一轮（到期由定时任务开卡）——按关系图让每个仓库只有一个 memory store、各机各 cwd 的 project 键都链到它；几个仓库共有的 memory 只在一个 topic store 里有正本，订阅它的仓库放软链、索引里有它一节；碎片和分叉的副本合并回正本；给 topic 的正本做过期体检；顺着图的 uses 边把上游的接口变化带进下游的 memory。Triggers: 跨仓库同步 memory、mem sync、memory 分叉、各机 memory 不一样、通用 memory 合并、repo 关系图、cross-repo watcher.
 argument-hint: "[可选：只看哪个仓库或 topic]"
 ---
 
 # 跨仓库 memory 同步（一轮）
 
-**约 14 天一轮，不常驻**（user 2026-11-14：「不用启动监视器。就和 memory 一样定期提醒开一次就行，比如 14 天」）。到期就自动开卡做（user 2026-12-21，选「到期自动开一张卡做」）：定时任务每天跑一次 `memsync.py due --open`，上一轮（hub `log.md` 最后一行的日期）满 14 天，就在 hub（关系图所在的 git 仓库）里开一张卡跑本 skill，那张卡还在干活就不重开，撞限停掉的关掉重开。user 叫跑时手动开也一样。按下面六步走完就关。
+**约 7 天一轮（user 2026-12-22），不常驻（user 2026-11-14）**。到期就自动开卡做（user 2026-12-21，选「到期自动开一张卡做」）：定时任务每天跑一次 `memsync.py due --open`，上一轮（hub `log.md` 最后一行的日期）满 7 天，就在 hub（关系图所在的 git 仓库）里开一张卡跑本 skill，那张卡还在干活就不重开，撞限停掉的关掉重开。user 叫跑时手动开也一样。按下面七步走完就关。
 
 ## 模型
 
@@ -16,7 +16,7 @@ argument-hint: "[可选：只看哪个仓库或 topic]"
 - **会话怎么写**：订阅者索引里每个 topic 节的第一行写着正本在哪。会话改 topic 里的 memory 时 Claude Code 拒绝写软链、报出目标路径，改动自然落进正本；索引行照那一行去改正本的 `MEMORY.md`。新写的 memory 落在会话自己仓库的 store，是不是通用由 watcher 判。
 - 公开仓库（包括本仓库）的 memory 不进它自己的仓库，store 在 hub 里。
 
-## 一轮六步
+## 一轮七步
 
 ### 1. 看现状
 
@@ -61,16 +61,23 @@ python3 <本 skill>/scripts/memsync.py apply
 
 同一条规矩常以不同的文件名散在几个仓库里（「术语盲读只在 CI 跑」在三个仓库各叫一个名字），所以判之前按内容的关键词 grep 所有 store 和 topic，不只比文件名；找到同义的就并成一条。
 
-### 5. 顺着 `uses` 边
+### 5. 给 topic 的正本做过期体检
+
+订阅仓库自己的 memory 体检跳过软链，topic 的正本只在这一步查（user 2026-12-22）。图里每个 topic 的 store 都过一遍，不只第 4 步读过的那几条，照订阅仓库 memory store 的 `CLAUDE.md` 里体检那一节做：扫会过期的写法，命中的逐条现查，事实变了就改，整条不再成立才删，user 的裁定不动。
+
+- 只在某台机器上成立的句子，到那台机器上查；查不了的不改，写进汇报。
+- 删了文件或改了索引行，把别处指向它的链接一起改掉，再跑一遍 `memsync.py apply`。
+
+### 6. 顺着 `uses` 边
 
 对每条 `A uses B`：
 
 - **上游改了接口**：B 自上一轮以来的提交里改了 A 会用到的东西（脚本名和参数、API 路径、配置键、文件位置），grep A 的 store 和 A 订阅的 topic 里提到它的 memory，过时的改正本（topic 的改 hub 里那份）。
 - **下游记着上游的坑**：A 的 memory 里有「B 的某处要绕着走」这类条目，在 B 里修掉比每个下游各记一份好。不替 B 改代码；在汇报里列出来（哪条 memory、建议在 B 里怎么修），由 user 派。
 
-### 6. 记账和汇报
+### 7. 记账和汇报
 
-hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下一次到期）：时间、合并了哪些、promote 了哪些、uses 边上改了哪些、留给 user 的。汇报就是这一行加上要 user 定的事，不用 AskUserQuestion。
+hub 的 `log.md` 追加一行，以 `- YYYY-MM-DD` 开头（`due` 按它算下一次到期）：时间、合并了哪些、promote 了哪些、体检改了和删了哪些、uses 边上改了哪些、留给 user 的。汇报就是这一行加上要 user 定的事，不用 AskUserQuestion。
 
 ## 合并规则
 

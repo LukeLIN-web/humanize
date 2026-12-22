@@ -26,7 +26,7 @@ same way in several subscribers is the topic's older line: `~`. Exit 0 clean, 1 
 apply does every `+` and prints the paths it changed per git checkout, for a pathspec commit.
 promote moves a memory file and its index line from a repo's store into a topic, then applies.
 due says so when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is N days old
-(default 14) or there is none, and prints nothing before that. With --open (cron, once a day) it then opens a
+(default 7) or there is none, and prints nothing before that. With --open (cron, once a day) it then opens a
 card in the hub that runs this skill, by todo-dispatch's `dispatch.py auto`. The card is named after the last
 round's date, so nothing is opened while that card is at work, and one that stopped on a usage limit is
 closed and opened again.
@@ -511,7 +511,7 @@ def main():
     p.add_argument("file")
     p.add_argument("topic")
     d = sub.add_parser("due")
-    d.add_argument("--days", type=int, default=14)
+    d.add_argument("--days", type=int, default=7)
     d.add_argument("--open", action="store_true")
     a = ap.parse_args()
     if a.cmd == "due":
