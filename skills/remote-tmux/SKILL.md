@@ -8,11 +8,11 @@ description: >-
 
 Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain performs ssh exactly once, at step 2. That includes ssh from inside the remote shell: a second host gets its own session (steps 1–4 with its own `$S`).
 
-## One-time connection setup (once per task chain)
+## Connection setup
 
 1. **Exclusive session name**: `S=<agent>_<purpose>` (e.g. `myagent_train`). Never reuse a session another agent is using — you would interleave commands, fight over the pane, and mix outputs. Check first with `tmux -L <private-socket> has-session -t "$S" 2>/dev/null` (socket: step 2); skip straight to "Sending" only if it belongs to your own task chain.
 
-2. **Open the local tmux on a private socket and ssh (the only ssh of the whole workflow)**:
+2. **Open the local tmux on a private socket and ssh**:
    ```bash
    T="tmux -L <private-socket>"   # every tmux call of the chain goes through $T; an exact-match pane target is "=$S:", with the colon
    $T new-session -d -s "$S" -x 220 -y 500   # tall: output taller than the pane is lost under the remote tmux layer
