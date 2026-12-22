@@ -34,8 +34,8 @@ git, gh and the board are only read. What it compares with the last round:
   asking and every row, so the report's 等 user part is this output and nothing kept in mind; a
   round that lists other things ends with the count of the old ones it did not list, and that
   they stay out of the report;
-- (the lead) cards still on Fable whose account's Fable week is used up (a dispatcher's card, the
-  lead's own included, at 95%: once it hits the limit it cannot switch);
+- (the lead) cards still on Fable whose account's Fable week has reached FABLE_SWITCH (before the
+  limit: a dispatcher's card, the lead's own included, cannot switch itself once it hits it);
 - (a dispatcher) every IDEA2TODO, a card to open that runs /idea2todo, once the previous one
   (`<repo dir>-idea2todo-…`; a Codex card by the --name dispatch.py kept for it) stopped working;
 - (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule). Whose a
@@ -86,6 +86,7 @@ CLOCK = re.compile(r"(?:(\d{1,2})-(\d{1,2}) )?\b([01]?\d|2[0-3]):([0-5]\d)\b(?![
 STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (the 5-hour rule)
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
+FABLE_SWITCH = 95  # percent of an account's Fable week at which its Fable cards go to Opus (user 2026-12-22)
 IDEA2TODO = 2 * 3600  # how often a repo's dispatcher opens a card that runs /idea2todo (user 2026-12-12: a trial, may grow)
 RELAY_QUIET = 20 * 60  # relay-watch.sh logs a line after every ten-minute run of its watch: this long with none, it died or hangs
 RELAY_LOG = re.compile(r"(?<![\w.~/$}-])[~/][^\s`'\"，。；、（）()「」【】《》]*/relay\.[\w.-]+\.log")  # an absolute path
@@ -623,10 +624,9 @@ def scan_fable(snap: dict, out: list[str], notes: list[str]) -> None:
             return "（自己）" if w.get("session_id") == me else "（派单员）" if (
                 w.get("name") or "").endswith("-dispatcher") else ""
 
-        switch = [w for w in ws if pct >= 100 or (own(w) and pct >= 95)]
-        if switch:
+        if pct >= FABLE_SWITCH:
             out.append(f"Fable 周额度 {pct:.0f}%（{acct} 的账号）：切 Opus " +
-                       "、".join(f"{w.get('name') or w['key']}{own(w)}" for w in switch))
+                       "、".join(f"{w.get('name') or w['key']}{own(w)}" for w in ws))
 
 
 def spans(ids: set[int]) -> str:
