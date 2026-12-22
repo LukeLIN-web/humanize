@@ -71,7 +71,7 @@ cd /tmp && python3 -I <本 skill 目录>/scripts/digest.py <来源>
 
 - 往 skill 正文加一句之前先过两问：能不能改脚本或工具让这句不用写（参数行为别扭就改参数，不写说明教人绕开）；这句是不是每次调用这个 skill 都用得上。
   只在某类作业、某种设定下才用得上的检查项（如发射前审的一项）加进那个 skill 的 `references/` 里管这一类的清单（orchestrate 的发射前审是 `references/pre-launch-review.md`、盯作业是 `references/watch.md`），
-  没有这样的清单就新建一份，正文只加一句指过去（user 2026-12-09 选 A）。
+  没有这样的清单就新建一份，正文只加一句指过去（user 2026-12-09）。
 - 根目录 `CLAUDE.md` 只收 user 明说的规矩。旁观者、派单员的纠正不是 user 裁定：先找它依据的现有规矩（`CLAUDE.md`、skill、memory），
   找到就让那条好找（改 description 或措辞），不另起一条；找不到才作为自己归纳的写进 memory，写明「不是 user 的裁定」，只写到证据覆盖的情形。
 - memory：`readlink -f` 看它落在哪个仓库，照那里的 `CLAUDE.md`（没有就照 system prompt 的「Memory」一节）写和提交。
@@ -89,7 +89,7 @@ cd /tmp && python3 -I <本 skill 目录>/scripts/digest.py <来源>
 共享的 memory 正本在别的仓库里：改完当场在那个仓库提交，`git -C <那个仓库> commit -m … -- <改的那份文件>`，只带自己改的那份（user 2026-12-07）；那份文件上已有别的会话没提交的行，照下面索引的规矩跟着进提交。同步那一轮只兜底。
 改任何文件之前先 `git status --short <文件>`：别的会话没提交的内容（它在写的 memory、文档页、脚本）不碰，要写的放进报告。
 这个仓库自己的索引（`MEMORY.md`，各会话共用）不在此列，它上面几乎总有别人没提交的行：自己那一行照加，和 memory 文件同一个提交，
-`git commit -m … -- <memory 文件> <索引>`。索引里别人的行跟着进了提交没关系（user 2026-10-15 定，2026-11-22「把别人的提交上去也没事」）；
+`git commit -m … -- <memory 文件> <索引>`。索引里别人的行跟着进了提交没关系（user 2026-10-15、11-22）；
 带进来的行指的文件还没入库、门禁因此红了，就把那份文件也补提交上去，不退回那一行。
 
 ## 5. 报告
