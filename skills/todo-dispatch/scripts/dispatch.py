@@ -302,8 +302,9 @@ def notice(text: str | None, kind: re.Pattern = LIMIT) -> str | None:
 def lock_name(want: str):
     """Hold `want`, a card's name or the `<host>:<cwd>` it opens in, for this process until it exits (keep the
     file returned), against every session of the fleet that opens a card under the same name or in the same
-    place; exits when another still holds it after 5 minutes, more than an opening takes. A POSIX lock, one byte per name in one file: the hosts reach the file over NFS and one of
-    them by its local path, and between those two flock excludes nobody (tried 2026-12-21)."""
+    place; exits when another still holds it after 5 minutes, more than an opening takes. A POSIX lock, one
+    byte per name in one file: the hosts reach the file over NFS and one of them by its local path, and
+    between those two flock excludes nobody (tried 2026-12-21)."""
     path = os.path.join(os.path.dirname(os.path.realpath(CONFIG)), "markers", "card-names.lock")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     f = open(path, "a")
