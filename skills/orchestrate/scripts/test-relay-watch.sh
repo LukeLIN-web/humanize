@@ -113,6 +113,8 @@ eq "second relay: exits 2" "$rc" "2"
 eq "second relay: relay.pgid still the first's" "$(cat "$T/two/relay.pgid")" "$first"
 has "second relay: the log says why and what to do" "$(cat "$T/two"/relay.*.log)" "RELAY_REFUSED: relay $first still watches"
 kill -TERM -- "-$first" 2>/dev/null
+for _ in $(seq 50); do grep -q RELAY_END "$T/two"/relay.*.log && break; sleep 0.2; done
+has "stopped by TERM: the log says so" "$(tail -1 "$T/two"/relay.*.log)" "RELAY_END stopped by TERM"
 
 # ---------------------------------------------------------------- board-send.py from the fleet config; none found
 launch "$L" '0:DONE: ok'

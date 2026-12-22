@@ -339,6 +339,12 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
                     sent_from = next((j for j, m in reversed(marks[:k]) if m == "watch rc="), -1) + 1
                     out.append(f"接力没发出去（{short(title)}）：这几行照收到了办：" + " ／ ".join(lines[sent_from:i])[:600]
                                + f"（全文：{log} 第 {sent_from + 1}–{i} 行）")
+                elif mark == "RELAY_END" and lines[i].endswith("stopped by TERM"):
+                    if "RELAY_START" in [m for _, m in marks[k + 1:]]:
+                        continue  # stopped to be started again
+                    out.append(f"接力被停掉（{short(title)}）：{log} 记了 {lines[i]}，不是作业的信号，不开卡。"
+                               "认领的卡或交接写了是自己停的就不用管；没人认的（外部清场、关机），"
+                               "照日志里最后一行 RELAY_START 的 restart: 后面那条命令在原机重起")
                 elif mark == "RELAY_END":
                     out.append(f"接力结束（{short(title)}）：{lines[i]}。交接写的信号到了，照交接开卡；"
                                "接力发来的那条和这行是同一次结束，只开一张卡")
