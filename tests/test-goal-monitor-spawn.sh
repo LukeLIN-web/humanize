@@ -119,7 +119,7 @@ printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"$CLAUD
   > "$proj/.claude/settings.json"
 expect "the plugin's copy steps aside" "$(PROJ=$proj hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" ""
 expect "the project's copy spawns" \
-  "$(PROJ=$proj HOOK=$proj/.claude/hooks/goal-monitor-spawn.sh hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "kind=goal "
+  "$(PROJ=$proj HOOK=$proj/.claude/hooks/goal-monitor-spawn.sh GOAL_MONITOR_SKILL_FILE=$PROJECT_ROOT/skills/monitor-claude-goal/SKILL.md hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "kind=goal "
 echo '{}' > "$proj/.claude/settings.json"
 expect "a copy the project does not register leaves the plugin's in charge" \
   "$(PROJ=$proj hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')" "kind=goal "

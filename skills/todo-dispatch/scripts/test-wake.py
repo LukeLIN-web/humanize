@@ -204,7 +204,7 @@ class Wake(unittest.TestCase):
                 f.write("elsewhere:4242")
 
         argv = ["wake.py", self.repo, "--card", "proj-dispatcher", "--every", "0"]
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(wake.time, "sleep", sleep), \
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(wake, "time", mock.Mock(wraps=time, sleep=sleep)), \
                 mock.patch.object(wake.dispatch, "call", self.board.call), mock.patch.object(wake, "gh", self.gh), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(wake.main(), 0)
