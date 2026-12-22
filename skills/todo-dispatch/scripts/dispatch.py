@@ -300,9 +300,9 @@ def notice(text: str | None, kind: re.Pattern = LIMIT) -> str | None:
 
 
 def lock_name(want: str):
-    """Hold `want` for this process until it exits (keep the file returned), against every session of the
-    fleet that opens a card under the same name; exits when another still holds it after 5 minutes, more than
-    an opening takes. A POSIX lock, one byte per name in one file: the hosts reach the file over NFS and one of
+    """Hold `want`, a card's name or the `<host>:<cwd>` it opens in, for this process until it exits (keep the
+    file returned), against every session of the fleet that opens a card under the same name or in the same
+    place; exits when another still holds it after 5 minutes, more than an opening takes. A POSIX lock, one byte per name in one file: the hosts reach the file over NFS and one of
     them by its local path, and between those two flock excludes nobody (tried 2026-12-21)."""
     path = os.path.join(os.path.dirname(os.path.realpath(CONFIG)), "markers", "card-names.lock")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -313,7 +313,7 @@ def lock_name(want: str):
             return f
         except (BlockingIOError, PermissionError):
             time.sleep(5)
-    sys.exit(f"another session has been opening a card named {want!r} for 5 minutes: look at `cards {want}`; nothing opened")
+    sys.exit(f"another session has been opening a card as {want!r} for 5 minutes: look at `cards`; nothing opened")
 
 
 def free_name(want: str) -> str | None:
@@ -856,7 +856,9 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
     if want and (why := free_name(want)):
         print(why, file=sys.stderr)
         return 1
-    before = {w["key"] for w in snap["windows"]}
+    # Two openings at once in one place see each other's card as new, and neither can tell its own.
+    held_place = lock_name(f"{host}:{cwd}")  # noqa: F841
+    before = set(cards())
     since = time.time() * 1000 - 5000
     body = {"cwd": cwd, "platform": "hmz" if flow else cli, "host": host}
     if claude_args and cli == "claude":
