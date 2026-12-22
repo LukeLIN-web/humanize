@@ -118,7 +118,7 @@ show up, or more than one new card could be ours (nothing typed); 3 the prompt d
     python3 dispatch.py last <key|name> [<messages, 3>] [<chars each, 2000>]
     python3 dispatch.py close <key|name> [--wait <seconds>]
     python3 dispatch.py close <key|name> --force <reason> [--how <failed|stopped|done>]
-    python3 dispatch.py say <key|name> <text…>
+    python3 dispatch.py say <key|name> <text…|file>
     python3 dispatch.py model <key|name> <model>
     python3 dispatch.py usage [--skill <skill>] [--codex | --claude-or-codex]
 
@@ -144,7 +144,7 @@ and exits 5. `--wait` polls the timeline every 20 s up to that long until it can
 refused the close. With --force it closes a card that can write no handover and shows no notice (one that never
 came up) without those checks, prints the ledger items it still claims, and ends its run record
 with <reason> as <how>: failed by default (the card never came up), stopped when a working card is closed
-on purpose (to reopen it on another model), done when its task was done. `say` types <text> into the card (newlines become spaces); exit 3 when it
+on purpose (to reopen it on another model), done when its task was done. `say` types <text>, or the content of <file>, into the card (newlines become spaces); exit 3 when it
 did not land, or without typing when the card sits on a dialog (an AskUserQuestion or a
 permission prompt: typed text would answer or dismiss it). Every line this script types shows on the card's timeline as sent by the card it
 runs in (type_in).
@@ -672,6 +672,8 @@ def goal_too_long(text: str) -> bool:
 
 def say(said: list[str]) -> int:
     text = " ".join(said[1:])
+    if os.path.isfile(text):  # its content: the card may run on a host that cannot read the path
+        text = open(text, encoding="utf-8").read().strip()
     if goal_too_long(text):
         return 4
     w = find_card(said[0])
