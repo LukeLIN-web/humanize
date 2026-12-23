@@ -120,6 +120,7 @@ bash <本 skill>/scripts/push-shared-main.sh            # 在「推送」那行�
 **派出去的会话问 user 的话只落在它自己的 pane 里**，user 多半看不到：扫描列出在问、等对话框、停住、一轮结束的卡，读它最近的输出
 （`python3 <本 skill>/scripts/dispatch.py last <key 或会话名>` 印它最近写的三段全文，要连工具调用和输入一起看用 `tl`；跨机的卡由 board 转发；`dispatch.py cards` 一卡一行列出全部卡），在等 user 定的问题连同它给的选项和建议原样转给 user，
 并说明它停着占了什么（卡、服务）。扫描读卡的回话认出的「在问 user」也这样转：没带【等 user 定】、连着几次回话都在问的，带了标记、却因为挂着监视器在 board 上显示在跑的。转述台账里等 user 的条目前，当场重读那一条的现行文字，别用早先读到的（条目常被别的会话改过）。
+**卡停在「safeguards flagged this session」的对话框上，当轮替 user 选「Switch to Opus 5.5」，不问**（user 2026-12-23「safeguard卡住了之后你自动帮我切换到 5.5」）：各机 `~/.claude/settings.json` 的 `switchModelsOnFlag` 是 true 时它自己会切，停在框上的是没读到这个设置的卡。先抓那张卡的 pane 看清是这个框、光标停在哪一项，只按这一次；别的对话框照旧转给 user，不替按。汇报里说一句切了哪张。
 user 已经裁定过的事不再问。不用 AskUserQuestion。
 
 **关卡**：空着的卡、做完的要卡条目的卡、作业已发射在等它跑完的卡都不关，也不问 user 要不要关（user 2026-10-24「记住 空着的都不关。」，11-30）。要动的只有下面几种；写着节名的，先读 `references/close-cards.md` 那一节：
