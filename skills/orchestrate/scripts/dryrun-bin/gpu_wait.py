@@ -5,10 +5,13 @@ looked at. Started through `dryrun-bin/run`, which says what each DRY_ variable 
 Cards come from DRY_CARDS. A card is claimed by a lock that the job inherits from fd 10 up, as from the
 real one, so jobs started side by side get different cards and a card is free again once its job is gone.
 When DRY_CARDS cannot satisfy the request at all, it times out at once instead of after --timeout-min.
+With --hold the card is held again once the job is gone, and the launch log gets that line after the job's
+own last one, as from the real one.
 """
 import argparse
 import fcntl
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -16,6 +19,12 @@ from datetime import datetime
 DIR = os.environ.get("DRY_DIR") or sys.exit("dryrun-bin: DRY_DIR is not set; start the launch through dryrun-bin/run")
 CARDS = [int(c) for c in os.environ.get("DRY_CARDS", "100,101,102,103,104,105,106,107").split(",") if c]
 CLAIM_FD = 10
+HELD_AGAIN = """import os, sys, time
+while os.path.exists("/proc/" + sys.argv[1]):
+    time.sleep(0.2)
+time.sleep(0.5)
+for card in sys.argv[2].split(","):
+    print(f"[gpu_hold] {time.strftime('%H:%M:%S')} GPU {card}: holding 97.5 GiB", flush=True)"""
 
 
 def trace(*words):
@@ -96,6 +105,8 @@ def main():
     pin = ",".join(map(str, taken))
     trace("gpu_wait", *options, "->", pin)
     say(f"[gpu_wait] claimed + running on GPU {pin}")
+    if a.hold:   # an orphan in its own session, without the claim's fds
+        subprocess.run(["setsid", "-f", sys.executable, "-c", HELD_AGAIN, str(os.getpid()), pin], check=True)
     for i, fd in enumerate(taken.values()):
         os.dup2(fd, CLAIM_FD + i)
         os.set_inheritable(CLAIM_FD + i, True)
