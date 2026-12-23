@@ -376,7 +376,10 @@ def usage(host: str, cli: str = "claude") -> dict:
 
 
 def row(limits: list[dict], label: str) -> dict | None:
-    return next((x for x in limits if x.get("label") == label), None)
+    """The row named `label`. The panel may append a ` · <note>` to a row's name (2026-12-22:
+    "Current week (all models) · Up to 2x"); an exact match then missed the weekly row, every
+    Max account read as having no weekly limit, and `auto` split cards by count alone."""
+    return next((x for x in limits if str(x.get("label")).split(" · ")[0] == label), None)
 
 
 def plan_scale(host: str) -> int | None:
