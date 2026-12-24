@@ -64,7 +64,7 @@ class Requests(unittest.TestCase):
 
     def test_launch_derives_scope_and_checks_the_claim_again(self):
         row = self.request(1)
-        args = argparse.Namespace(count=1, action="launch", need_gb=10, hold=False, timeout_min=1)
+        args = argparse.Namespace(count=1, action="launch", need_gb=10, hold=False, timeout_min=1, avoid=[])
         with patch.object(q.socket, "gethostname", return_value="a"), \
                 patch.dict(q.os.environ, CLAUDE_BOARD_DIR=str(self.path.parent)), \
                 patch.object(q.subprocess, "check_output", return_value=b"0 1 2 3"), \
@@ -73,6 +73,10 @@ class Requests(unittest.TestCase):
             cmd = start.call_args.args[1]
             self.assertEqual(cmd.count("--exclude"), 1)
             self.assertEqual(cmd[cmd.index("--exclude") + 1], "2,3")
+            args.avoid = [0]
+            q.launch(row, args, ["work"])
+            cmd = start.call_args.args[1]
+            self.assertEqual(cmd[cmd.index("--exclude") + 1], "0,2,3")
             args.action = "execute"
             q.os.environ["CUDA_VISIBLE_DEVICES"] = "3"
             with self.assertRaises(ValueError):

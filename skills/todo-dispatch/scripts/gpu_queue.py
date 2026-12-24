@@ -312,9 +312,10 @@ def launch(row, args, command):
     py = sys.executable
     probe = subprocess.check_output([py, "-c", "import gpu_wait; print(*gpu_wait.cuda_uuids())"], cwd=scripts)
     visible = set(map(int, probe.split()))
-    if len(visible.intersection(need["cuda"])) < count:
+    usable = visible.intersection(need["cuda"]) - set(args.avoid)
+    if len(usable) < count:
         raise ValueError("not enough visible CUDA ordinals in this grant")
-    exclude = ",".join(map(str, sorted(visible.difference(need["cuda"]))))
+    exclude = ",".join(map(str, sorted(visible - usable)))
     os.environ.update(GPU_TOOLS=str(scripts), GPU_REQUEST_ID=row["job"])
     os.execv(py, [py, str(scripts / "gpu_busy.py"), "register", row["job"], "--",
                   py, str(scripts / "gpu_wait.py"), "--ahead", "--exclude", exclude,
@@ -351,6 +352,8 @@ def main():
         if verb == "launch":
             p.add_argument("--need-gb", required=True, type=float)
             p.add_argument("--hold", action="store_true")
+            p.add_argument("--avoid", type=lambda s: [int(x) for x in s.split(",")], default=[],
+                           help="granted CUDA ordinals to leave alone, such as one that faulted: 6 or 5,6")
             p.add_argument("--timeout-min", type=float, default=15)
     cut = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
     args = ap.parse_args(sys.argv[1:cut])
