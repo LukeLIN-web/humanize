@@ -496,6 +496,11 @@ class Scan(unittest.TestCase):
         self.assertIn("上一张还在：proj-idea2todo-1212-1300", out)
         self.assertQuiet(self.scan())
 
+    def test_idea2todo_is_not_due_in_a_repo_the_fleet_config_pauses(self):
+        with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"no_idea2todo": {self.repo: "user paused it"}}}):
+            self.assertNotIn("idea2todo 到点", self.scan())
+        self.assertIn("idea2todo 到点", self.scan())  # taken off the list, it is due again
+
     def test_a_relay_log_an_open_item_names_is_checked_every_round(self):
         log = os.path.join(self.root, "run", "relay.h1.log")
         os.makedirs(os.path.dirname(log))

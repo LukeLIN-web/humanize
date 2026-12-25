@@ -365,8 +365,11 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
 
 def scan_idea2todo(cards: dict, top: str, last: dict, out: list[str], keep: dict, now: float) -> None:
     """Every IDEA2TODO a card named `<repo dir>-idea2todo-…` runs /idea2todo on the repo. Due from the
-    last time this line was printed; while the previous such card is still working it waits for it."""
+    last time this line was printed; while the previous such card is still working it waits for it.
+    Never due for a repo in the fleet config's `dispatch.no_idea2todo` (path: why it is paused)."""
     keep["idea2todo"] = last.get("idea2todo", 0)
+    if top in (dispatch.FLEET.get("dispatch", {}).get("no_idea2todo") or {}):
+        return
     mine = [c for c in cards.values() if c["name"].startswith(os.path.basename(top) + "-idea2todo-")]
     if now - keep["idea2todo"] < IDEA2TODO or any(c["class"] == "working" for c in mine):
         return
