@@ -67,7 +67,10 @@ import time
 # "ERROR" as well as "Error": shell launchers and logging print the level in capitals.
 # Not PyTorch's allocator warning that one request did not fit: every healthy vLLM start prints it, and a
 # request that fails for good raises an OutOfMemoryError, a line of its own.
-ALERT = (r"^(?!.*CUDACachingAllocator\.cpp.*memory (?:allocation|mapping) failed with OOM).*"
+# Nor vLLM's start-up INFO line on kv_cache_memory_bytes ("If OOM'ed, check the difference of initial free
+# memory ..."): advice printed at every start with that option, not an event.
+ALERT = (r"^(?!.*CUDACachingAllocator\.cpp.*memory (?:allocation|mapping) failed with OOM)"
+         r"(?!.*kv_cache_memory_bytes.*If OOM'ed, check the difference of initial free memory).*"
          r"(?:Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
          r"|ECC error|Xid|\brc=[1-9])")
 # Per-item logs named so hold what an audit found in that item: a result, not a failure of the job.

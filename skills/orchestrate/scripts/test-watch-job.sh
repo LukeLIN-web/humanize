@@ -64,9 +64,11 @@ hasnt "check: --match on the exit-code column skips rows with 0" "$out" "12416"
 mkdir -p vllm
 WARN='[rank0]:[W1212 03:24:41.120 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 5320474624 bytes (free: 1, total: 2)'
 WARN2='[rank0]:[W1211 00:41:52.279 CUDACachingAllocator.cpp:528] expandable_segments: memory mapping failed with OOM on device 0 while trying to map 20971520 bytes (free: 1, total: 2)'
-printf '%s\n' "$WARN" "$WARN2" "Application startup complete." "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB" >vllm/serve.log
+KVNOTE="(EngineCore pid=1234) INFO 12-25 17:59:51 [gpu_worker.py:429] Initial free memory 39.8 GiB, reserved 8.0 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly."
+printf '%s\n' "$WARN" "$WARN2" "$KVNOTE" "Application startup complete." "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB" >vllm/serve.log
 out=$($WJ --check --log 'vllm/*.log')
 hasnt "check: the allocator's OOM warning does not wake" "$out" "CUDACachingAllocator"
+hasnt "check: vLLM's start-up note on kv_cache_memory_bytes does not wake" "$out" "kv_cache_memory_bytes"
 has "check: an out-of-memory error still wakes" "$out" "torch.OutOfMemoryError"
 has "check: --match on the allocator's warning lists it" "$($WJ --check --log 'vllm/*.log' --match 'failed with OOM')" "CUDACachingAllocator"
 # .log files under --alive that no --log reads: a worker's is told, a per-item audit.log is not
