@@ -103,6 +103,9 @@
 #                             Codex login; each must reach this host by ssh and see the
 #                             target's cwd at the same path. Default goal_monitor.codex_hosts
 #                             of the fleet config; none = it stays and waits for the reset)
+#   GOAL_MONITOR_TELL         (the todo-dispatch dispatch.py that tells the repo's dispatcher
+#                             card, `<repo dir>-dispatcher`, once when no host is left and the
+#                             goal runs unwatched; default the one beside the skill, empty = off)
 #   GOAL_MONITOR_DRYRUN       (1 = print what would be spawned/killed, act on nothing)
 #
 # SSOT: this file lives in the humanize repo (hooks/). A consuming repo that wires
@@ -133,7 +136,9 @@ fi
 # there. An overseer's context grows with every tick, so after GOAL_MONITOR_SESSION_TICKS
 # ticks (the session's opening one included) the next tick is a fresh session instead:
 # the same restart, on the host it already runs on, and the wrapper adds a note that
-# sends the new session to the last checkpoint in the findings log. It lives and dies
+# sends the new session to the last checkpoint in the findings log. With no host left
+# it stays, keeps typing its ticks (the first one after the reset runs), and says on the
+# board, once, that nobody watches this goal (unwatched()). It lives and dies
 # with the session (the overseer's self-teardown kills both windows) and leaves by
 # itself once window 0 is back at a shell. Every send, move and fresh session is logged
 # to DIR/MON.drive.log.
@@ -177,6 +182,16 @@ drive() {
     kill -TERM -- "-$pg" 2>/dev/null && return 0
     rm -f "$dir/$mon.move"; return 1
   }
+  # Tell the repo's dispatcher card that nobody watches this goal; the user hears of it in
+  # that card's next report. No session id goes along: the tmux server may carry a stale
+  # one, which would sign the line with another session's name.
+  unwatched() {
+    [ -n "${GOAL_MONITOR_TELL:-}" ] || return 0
+    say "told ${GOAL_MONITOR_TELL_CARD:-}: $(env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 \
+      python3 "$GOAL_MONITOR_TELL" say "${GOAL_MONITOR_TELL_CARD:-}" \
+      "旁观者：会话 ${mon#mon-}（$(hostname -s)，$PWD）的 goal 现在没人看，能用的几台 Codex 都停了（$why，试过$tried）。额度恢复后旁观者自己接着看，不用处理；下次给 user 的汇报里带一句。" \
+      2>&1 | tail -n 1)"
+  }
   move() {
     local h next=""
     tried="$tried $cur"
@@ -185,7 +200,7 @@ drive() {
     done
     if [ -z "$next" ]; then
       say "$why on $cur, no host left to move to (tried:$tried); staying"
-      stuck=1; return 1
+      stuck=1; unwatched; return 1
     fi
     if ! restart "$next"; then
       say "$why on $cur, but Codex could not be stopped"; stuck=1; return 1
@@ -476,7 +491,7 @@ EOF
   # it is also how the driver stops Codex for a move.
   # CLAUDE_GOAL_MONITOR keeps this hook out of the overseer; CODEX_GOAL_MONITOR keeps
   # Codex's own goal hook out of a Codex one.
-  local bin who driver="" opts=() extra=()
+  local bin who tell driver="" opts=() extra=()
   if [ "$OVERSEER" = codex ]; then
     bin="$codex_bin"
     opts=(-m "$model")
@@ -487,7 +502,10 @@ EOF
     read -ra extra <<< "$CODEX_ARGS"
     opts+=("${extra[@]}")
     who="Codex $model${effort:+ $effort}"
-    driver="GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
+    # The dispatcher is named after the main checkout, also for a goal in a worktree of it.
+    tell="${GOAL_MONITOR_TELL-$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}"
+    top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
+    driver="GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS GOAL_MONITOR_TELL='$tell' GOAL_MONITOR_TELL_CARD='$(basename "${top:-$cwd}")-dispatcher' bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
   else
     bin="$claude_bin"
     path_pre=""

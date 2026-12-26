@@ -184,9 +184,9 @@ expect "the driver ticks at the cadence" "$out" "--drive '$MON' 1800 "
 expect "the first check waits one cadence" "$out" "^delay=1800 "
 expect "a cadence the driver can't keep is refused" \
   "$(GOAL_MONITOR_CADENCE=1h30m hook UserPromptSubmit --arg prompt 'goal x')" "wants Ns, Nm or Nh"
-expect "a session runs 6 ticks by default" "$out" "^GOAL_MONITOR_SESSION_TICKS=6 bash '"
+expect "a session runs 6 ticks by default" "$out" "^GOAL_MONITOR_SESSION_TICKS=6 .* bash '"
 expect "  tunable" "$(GOAL_MONITOR_SESSION_TICKS=4 hook UserPromptSubmit --arg prompt 'goal x')" \
-  "^GOAL_MONITOR_SESSION_TICKS=4 bash '.*' --drive '$MON' 3600 "
+  "^GOAL_MONITOR_SESSION_TICKS=4 .* bash '.*' --drive '$MON' 3600 "
 expect "  a count that is no number is refused" \
   "$(GOAL_MONITOR_SESSION_TICKS=six hook UserPromptSubmit --arg prompt 'goal x')" "want a number of ticks"
 expect "an unknown overseer is refused" \
@@ -229,6 +229,9 @@ expect "the driver is handed the hosts to move to" \
 printf 'goal_monitor:\n  codex_hosts: [h3, h4]\n' > "$TEST_DIR/fleet.yaml"
 expect "with no override the fleet config names them" \
   "$(FLEET="$TEST_DIR/fleet.yaml" hook UserPromptSubmit --arg prompt 'goal x')" "--drive '$MON' 3600 '[^']*' 'h3 h4'$"
+expect "the driver is handed the dispatcher card to tell" \
+  "$(hook UserPromptSubmit --arg prompt 'goal x')" \
+  "GOAL_MONITOR_TELL='[^']*/todo-dispatch/scripts/dispatch.py' GOAL_MONITOR_TELL_CARD='$(basename "$TEST_DIR")-dispatcher'"
 
 echo "== lifecycle edges"
 expect "SessionEnd tears down" "$(hook SessionEnd --arg reason clear)" "would kill .*target session ended: clear"
@@ -270,6 +273,13 @@ for line in sys.stdin:
     print("working (esc to interrupt)", flush=True); time.sleep(1); print("\033[H\033[2J", end="", flush=True)'
 EOF
 chmod +x "$FAKE/ssh" "$FAKE/codex"
+# dispatch.py: keeps what it is asked to say, and the session id it was given.
+cat > "$FAKE/dispatch.py" <<'EOF'
+import os, sys
+with open(os.environ["FAKE_DIR"] + "/told", "a") as f:
+    print(*sys.argv[1:], os.environ.get("CLAUDE_CODE_SESSION_ID", "no-session"), sep="|", file=f)
+print("sent to h:1")
+EOF
 SOCK="$TEST_DIR/tmux/live.sock"
 TMX=(tmux -S "$SOCK" -f /dev/null)
 # live SID HOSTS — spawn a real overseer for SID on the test server (2 s cadence) and
@@ -279,6 +289,7 @@ live() {
   jq -n --arg sid "$1" --arg cwd "$TEST_DIR" \
     '{hook_event_name: "UserPromptSubmit", session_id: $sid, cwd: $cwd, prompt: "goal x"}' \
   | env -u CLAUDE_GOAL_MONITOR HUMANIZE_FLEET_CONFIG="$TEST_DIR/no-fleet.yaml" TMUX="$SOCK,0,0" TMUX_PANE="$TPANE" \
+      GOAL_MONITOR_TELL="$FAKE/dispatch.py" \
       TMPDIR="$TEST_DIR" GOAL_MONITOR_CODEX_BIN="$FAKE/codex" GOAL_MONITOR_CADENCE=2s \
       GOAL_MONITOR_CODEX_HOSTS="$2" ${TICKS+"GOAL_MONITOR_SESSION_TICKS=$TICKS"} \
       PATH="$FAKE:$PATH" "$HOOK" >/dev/null 2>&1
@@ -297,6 +308,7 @@ if command -v tmux >/dev/null 2>&1; then
   sleep 6   # three more polls: h2 has quota, so it must stay there
   expect "out of quota here: moved to the first host" "$(cat "$log")" "usage limit on $ORIGIN: overseer moved to h1$"
   expect "out of quota there too: moved to the next" "$(cat "$log")" "usage limit on h1: overseer moved to h2$"
+  if [ -e "$TEST_DIR/told" ]; then fail "nothing goes to the board while a host is left"; else pass "nothing goes to the board while a host is left"; fi
   if grep -q "moved to h3" "$log"; then fail "a host with quota keeps the overseer"; else pass "a host with quota keeps the overseer"; fi
   expect "the moved Codex is told where the target is" "$(cat "$TEST_DIR/prompt.h2" 2>/dev/null)" \
     "ssh -o BatchMode=yes $ORIGIN bash -s <<'EOF'"
@@ -310,6 +322,12 @@ if command -v tmux >/dev/null 2>&1; then
   log="$STATE_DIR/$m.drive.log"
   settle "$log" "no host left" || true
   expect "with no host to move to it stays" "$(cat "$log")" "usage limit on $ORIGIN, no host left to move to"
+  settle "$log" "told " || true
+  sleep 5   # two more polls: it is said once
+  expect "  and tells the repo's dispatcher card that nobody watches the goal" "$(cat "$TEST_DIR/told" 2>/dev/null)" \
+    "^say\|$(basename "$TEST_DIR")-dispatcher\|旁观者：会话 7e57bee2（$ORIGIN，$TEST_DIR）的 goal 现在没人看.*\|no-session$"
+  expect "  once" "$(wc -l < "$TEST_DIR/told")" "^1$"
+  expect "  and logs the answer" "$(cat "$log")" "told $(basename "$TEST_DIR")-dispatcher: sent to h:1$"
 
   m="$(live 7e57bee6-0000-4000-8000-000000000001 "h5 h6")"
   log="$STATE_DIR/$m.drive.log"
