@@ -13,7 +13,8 @@
 #         does not write over what the smoke left (put CPU samples, environment dumps there too)
 #   LOG   $EV/logs/<script>.<host>.log: stdout and stderr are appended to it from here on, so a wait for a
 #         line in it ("server up") must look after the last START, or an earlier run's line answers it
-#   MARK  $EV/logs/<script>.<host>.EXITED: emptied now, so that a resumed launch does not read as done
+#   MARK  $EV/logs/<script>.<host>.EXITED: emptied now, so that a resumed launch does not read as done; a
+#         second start while the first still runs on this host exits 3 before it touches MARK or LOG
 # and writes START as the run's first line, `EXITED rc=<n>` as its last, in LOG and in MARK:
 #   watch-job.py --log '<EV>/logs/*.log' --done 'test -s <EV>/logs/run.<host>.EXITED'
 #
@@ -21,7 +22,15 @@
 # called with the exit code, on a signal too (HUP, INT, TERM); let it return, not exit.
 # A chain (row.sh, then run_eval.sh) is one script that sources this and calls the parts: its mark is
 # the chain's. After `exec` there is no EXITED line; a KILL leaves none either.
+#
+# Run instead of sourced, it says whether the launch a log belongs to is over, for a resume script or --done:
+#   bash launch-head.sh ended <log>            # exit 0: the last start or end mark in the log is an end
+# It knows START, LAUNCH, LAUNCH_START and LAUNCH_END, EXITED as first words of a line, so logs of scripts
+# that do not source this can be asked too. The last line is no answer: gpu_hold.py writes one after the end.
 
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = ended ] && [ $# -eq 2 ]; then
+  awk '/^(START|LAUNCH|LAUNCH_START|LAUNCH_END|EXITED) /{l=$0} END{exit l !~ /^(LAUNCH_END|EXITED) /}' "$2"; exit
+fi
 : "${BASH_SOURCE[1]:?source launch-head.sh from a launch script}"
 HERE=$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd) || exit 2
 case ${MODE:-} in
@@ -31,7 +40,15 @@ case ${MODE:-} in
 esac
 LOG=$EV/logs/$(basename "${BASH_SOURCE[1]}" .sh).$(hostname -s)
 MARK=$LOG.EXITED LOG=$LOG.log
-mkdir -p "$EV/logs" && : >"$MARK" || exit 2
+mkdir -p "$EV/logs" || exit 2
+# A second start while the first still runs is refused: emptying its mark and writing EXITED into it later
+# would read as the first being done. ($$ itself: a script that sourced this and then exec'ed itself.)
+_p=$(sed -n 's/^START .* pid=\([0-9]*\) .*/\1/p' "$LOG" 2>/dev/null | tail -n 1 || :)
+if [ -n "$_p" ] && [ "$_p" != $$ ] && [ ! -s "$MARK" ] &&
+  [[ $(tr '\0' ' ' 2>/dev/null <"/proc/$_p/cmdline") == *"$(basename "${BASH_SOURCE[1]}")"* ]]; then
+  echo "launch-head: pid $_p of this script still runs, see $LOG" >&2; exit 3
+fi
+: >"$MARK" || exit 2
 exec >>"$LOG" 2>&1 || exit 2
 
 _launch_exit() {

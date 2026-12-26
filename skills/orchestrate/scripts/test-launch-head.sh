@@ -75,6 +75,36 @@ for _ in $(seq 50); do [ -e "$L/leaving" ] && break; sleep 0.1; done
 kill -TERM "$pg"; wait $P
 has "on_exit: a second TERM does not cut it short" "$(tail -2 "$L/logs/run.$H.log" | tr '\n' ' ')" "^cleaned up EXITED rc=143 "
 
+# ---------------------------------------------------------------- a second start while the first runs; after a KILL; exec of itself
+script two.sh 'touch "$HERE/up3"; sleep 3; echo first done' 'on_exit() { touch "$HERE/exit_ran.$$"; }'
+bash "$L/two.sh" & P=$!
+for _ in $(seq 50); do [ -e "$L/up3" ] && break; sleep 0.1; done
+out=$(cd "$L" && bash two.sh 2>&1); eq "second start: refused" "$?" 3
+has "second start: names the first" "$out" "pid $P of this script still runs"
+eq "second start: the first one's mark is still empty" "$(wc -c <"$L/logs/two.$H.EXITED")" 0
+eq "second start: one START in the log" "$(grep -c '^START ' "$L/logs/two.$H.log")" 1
+eq "second start: on_exit is not called" "$(find "$L" -maxdepth 1 -name "exit_ran*" | wc -l)" 0
+wait $P; has "second start: the first writes its mark at its own end" "$(cat "$L/logs/two.$H.EXITED")" "^EXITED rc=0 "
+bash "$L/two.sh"; eq "second start: once the first is done it runs" "$?" 0
+rm -f "$L/up3"; bash "$L/two.sh" 2>/dev/null & P=$!
+for _ in $(seq 50); do [ -e "$L/up3" ] && break; sleep 0.1; done
+kill -KILL $P; wait $P 2>/dev/null
+out=$(bash "$L/two.sh" 2>&1); eq "after a KILL (empty mark, no process): runs" "$?:$out" "0:"
+script again.sh 'if [ -z "${AGAIN:-}" ]; then AGAIN=1 exec bash "$HERE/again.sh"; fi; echo second time'
+bash "$L/again.sh"; eq "a script that execs itself after sourcing: runs" "$?" 0
+eq "a script that execs itself after sourcing: two STARTs" "$(grep -c '^START ' "$L/logs/again.$H.log")" 2
+
+# ---------------------------------------------------------------- ended <log>: is the launch over?
+over() { printf "$1" >"$T/x.log"; bash "$HERE/launch-head.sh" ended "$T/x.log"; eq "ended: $2" "$?" "$3"; }
+over 'LAUNCH_START a t\nLAUNCH_END rc=0 t\n' "LAUNCH_END" 0
+over 'START a pid=1 t\nEXITED rc=1 t\n' "EXITED, whatever the code" 0
+over 'START a pid=1 t\nEXITED rc=0 t\n[gpu_hold] 09:40:00 GPU 5: holding\n' "a line of gpu_hold.py after the end" 0
+over 'LAUNCH_START a t\nLAUNCH_END rc=1 t\nLAUNCH_START a t\nstep 1\n' "launched again, still running" 1
+over 'START a pid=1 t\nEXITED rc=0 t\nLAUNCH next.sh\n' "handed over to the next script" 1
+over 'START a pid=1 t\nLAUNCH_ENDED early\n' "a word that only begins like a mark" 1
+over '' "an empty log" 1
+bash "$HERE/launch-head.sh" ended "$T/none.log" 2>/dev/null; [ $? -ne 0 ] && _ok "ended: no such log is not done" || _bad "ended: no such log is not done"
+
 # ---------------------------------------------------------------- MODE
 script run.sh 'echo sample >"$EV/cpu.txt"' 'MODE=$1'
 bash "$L/run.sh" smoke; bash "$L/run.sh" full

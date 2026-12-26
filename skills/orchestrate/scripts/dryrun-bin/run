@@ -19,11 +19,19 @@
 #                           gpu_wait times out at once
 #   DRY_HOST=<name>         what `hostname` says
 #   DRY_GPU_NAME, DRY_GPU_MIB   what nvidia-smi says of each card
-#   DRY_READY_AFTER, DRY_FAIL_AT, DRY_REPLY   the model server
+#   DRY_READY_AFTER, DRY_FAIL_AT, DRY_REPLY, DRY_ENGINE   the model server
+#   DRY_LOAD=0, DRY_MEM_GB=900, DRY_PSI=0   the load, the free memory and the memory pressure (avg10 and the
+#                           others) that the files in PROC_DIR start with, see below
 #   DRY_TIMEOUT=900         seconds until the launch's process group gets TERM (KILL 30 s later): a few
 #                           seconds make the scenario "stopped from outside"
 #   DRY_LINGER=10           seconds that processes may outlive the launch line: more than the job takes when
 #                           the line detaches the job; rc is then the line's, the job's is in its own log
+# The launch gets, besides these:
+#   DRY_PORT                a port of this scenario's own, free now, for a script that wants a number:
+#                           run <scenario> -- bash -c 'PORT=$DRY_PORT exec bash run.sh smoke'
+#   PROC_DIR                dryrun/<scenario>/proc: loadavg, meminfo and pressure/memory of an idle host, for
+#                           scripts that read ${PROC_DIR:-/proc}/meminfo and so on. Write into them while the
+#                           scenario runs to make the host go short of memory
 #
 # Leaves dryrun/<scenario>/ (it must not exist yet): cmd, out (stdout and stderr), rc, trace (one line per
 # stub call and per request to the server), and left when processes were still there DRY_LINGER seconds
@@ -41,6 +49,16 @@ real=$(grep -rn --include='*.sh' --include='*.py' --exclude-dir=dryrun claude-bo
 mkdir -p dryrun
 mkdir "$D" || { echo "run: move the earlier $D away first" >&2; exit 2; }
 mkdir "$D/board" && ln -s "$BIN" "$D/board/scripts"
+if [ -z "${DRY_PORT:-}" ]; then   # from the pid: scenarios started side by side get different ones
+  DRY_PORT=$((21000 + $$ % 11000))
+  while [ -n "$(ss -Htan "sport = :$DRY_PORT")" ]; do DRY_PORT=$((DRY_PORT + 1)); done
+fi
+export DRY_PORT PROC_DIR=${PROC_DIR:-$D/proc}
+mkdir -p "$D/proc/pressure"
+echo "${DRY_LOAD:-0.00} ${DRY_LOAD:-0.00} ${DRY_LOAD:-0.00} 1/1000 1" >"$D/proc/loadavg"
+printf '%-16s%d kB\n' MemTotal: $((1024 * 1048576)) MemFree: $((${DRY_MEM_GB:-900} * 1048576)) \
+  MemAvailable: $((${DRY_MEM_GB:-900} * 1048576)) >"$D/proc/meminfo"
+printf '%s avg10=%.2f avg60=%.2f avg300=%.2f total=0\n' some "${DRY_PSI:-0}"{,,} full "${DRY_PSI:-0}"{,,} >"$D/proc/pressure/memory"
 { env | grep '^DRY_' | sort; printf '%q ' "$@"; echo; } >"$D/cmd"
 : >"$D/trace"
 

@@ -106,6 +106,7 @@ wait
 $W --num-gpus 3 -- true; echo "too many rc=$?"
 python3 "$GPU_TOOLS/gpu_hold.py" use 5 -- echo held; echo "hold rc=$?"
 $W --no-such-option 1 -- true; echo "typo rc=$?"
+$W --race race/x -- echo first; $W --race race/x -- echo second; echo "race rc=$?"
 python3 -c 'import os, sys; sys.path.insert(0, os.environ["GPU_TOOLS"]); from gpu_wait import cuda_uuids, visible_uuids; print("uuids", cuda_uuids()[5][-3:], len(visible_uuids()))'
 EOF
 DRY_CARDS=5,6 "$BIN/run" cards -- bash cards.sh >/dev/null; out=$(cat dryrun/cards/out)
@@ -117,6 +118,9 @@ eq "cards: --slots 2 lets two share a card" "$(grep -cE '^s[12] 5$' <<<"$out")" 
 has "cards: more than there are: 2 at once" "$out" "^too many rc=2$"
 has "cards: gpu_hold on a card nobody claimed is refused" "$out" "^hold rc=1$"
 has "cards: an option gpu_wait does not have fails" "$out" "^typo rc=2$"
+has "cards: --race: the first one runs the job" "$out" "^first$"
+hasnt "cards: --race: the second does not" "$out" "^second$"
+has "cards: --race: it exits 3" "$out" "^race rc=3$"
 has "cards: UUID helpers import" "$out" "^uuids 005 2$"
 
 # ---------------------------------------------------------------- the server: delay, failures from the n-th on, stream, reply text
@@ -145,6 +149,97 @@ has "server: DRY_REPLY is the text" "$out" '"text": "\{\\"action\\": \\"stop\\"\
 eq "server: DRY_FAIL_AT=3- fails the third and the fourth" "$(grep -c '^code 500$' <<<"$out")" 2
 has "server: vLLM's ready line" "$out" "^Application startup complete.$"
 
+# ---------------------------------------------------------------- the server: a script that answers, tokens, load, restarts, many clients, the engine
+cat >answers.py <<'EOF'
+import json, time
+
+def tokens(body):
+    return 40 * len(body["messages"])
+
+def reply(n, path, body):
+    said = body["messages"][-1]["content"]
+    if said == "slow":
+        time.sleep(3)
+    if said == "busy":
+        return {"status": 429}
+    if said == "tool":
+        return {"reasoning": "look first", "tool_calls": [("move", {"dx": 1}), ("stop", {})], "usage": {"completion_tokens": 7}}
+    return f"{n}: {said}"
+EOF
+cat >answers.sh <<'EOF'
+U=http://127.0.0.1:$DRY_PORT
+serve() { python3 "$GPU_TOOLS/fake-openai.py" serve /models/m1 --port "$DRY_PORT" --max-model-len 4096 >>server.log & SP=$!; until curl -sf $U/health >/dev/null; do sleep 0.1; done; }
+ask() { curl -s -w '\n' "$U${2:-/v1/chat/completions}" -d "{\"messages\": [{\"role\": \"user\", \"content\": \"$1\"}]${3:-}}"; }
+python3 "$GPU_TOOLS/fake-openai.py" --port "$DRY_PORT" >/dev/null & sleep 0.5   # DRY_READY_AFTER=1: it has the port, nobody answers there
+curl -s $U/health; echo "early rc=$? $(python3 -c 'import os, socket; s = socket.socket(); print(s.connect_ex(("127.0.0.1", int(os.environ["DRY_PORT"]))))')"
+python3 -c 'import os, socket; socket.socket().bind(("127.0.0.1", int(os.environ["DRY_PORT"])))' 2>&1 | tail -n 1
+kill $!; wait $!
+serve; ask one; ask tool; ask tool /v1/chat/completions ', "stream": true, "stream_options": {"include_usage": true}'; ask busy; ask a /tokenize; curl -s $U/v1/models; echo
+ask slow >/dev/null & sleep 1; curl -s $U/metrics; wait $!
+kill $SP; wait $SP; serve; ask two; ask three
+kill $SP; wait $SP
+EOF
+DRY_READY_AFTER=1 DRY_FAIL_AT=7 DRY_REPLY=answers.py "$BIN/run" answers -- bash answers.sh >/dev/null; out=$(cat dryrun/answers/out)
+has "server: until it is ready the connection is refused" "$out" "^early rc=7 111$"
+has "server: the port is taken from the start" "$out" "Address already in use"
+has "answers.py: the text, by request" "$out" '"content": "1: one"'
+has "answers.py: tokens() is the prompt's length" "$out" '"content": "1: one".*"prompt_tokens": 40, "completion_tokens": 1, "total_tokens": 41'
+has "answers.py: tool calls and reasoning, as vLLM shapes them" "$out" '"message": .*"reasoning": "look first".*"function": \{"name": "move", "arguments": "\{\\"dx\\": 1\}"\}'
+has "answers.py: tool calls end with that finish_reason" "$out" '"finish_reason": "tool_calls"'
+has "answers.py: stream with include_usage: usage in a chunk of its own" "$out" '^data: .*"choices": \[\], "usage": \{"prompt_tokens": 40, "completion_tokens": 7, "total_tokens": 47\}'
+has "answers.py: a status" "$out" 'request 4 gets a 429'
+has "server: /tokenize" "$out" '^\{"count": 40, "max_model_len": 4096'
+has "server: /v1/models has root and max_model_len" "$out" '"root": "/models/m1", "max_model_len": 4096'
+has "server: /metrics counts what it is answering" "$out" '^vllm:num_requests_running\{engine="0"\} 1$'
+has "server: a restart counts on" "$out" '"content": "6: two"'
+has "server: DRY_FAIL_AT over the restart" "$out" 'request 7 gets a 500'
+eq "server: the trace has every status" "$(sed -n 's/^request \([0-9]*\) .* /\1:/p' dryrun/answers/trace | tr '\n' ' ')" "1:200 2:200 3:200 4:429 5:200 6:200 7:500 "
+
+cat >many.sh <<'EOF'
+python3 "$GPU_TOOLS/fake-openai.py" --port "$DRY_PORT" >/dev/null & SP=$!; until curl -sf 127.0.0.1:$DRY_PORT/health >/dev/null; do sleep 0.1; done
+kill -STOP $SP   # nothing accepts: what does not fit in the queue is dropped
+python3 - <<'P'
+import os, socket
+held = []
+for _ in range(200):
+    s = socket.socket(); s.settimeout(0.5)
+    if s.connect_ex(("127.0.0.1", int(os.environ["DRY_PORT"]))):
+        break
+    held.append(s)
+print("connected", len(held))
+P
+kill -CONT $SP; kill $SP
+EOF
+"$BIN/run" many -- bash many.sh >/dev/null; has "server: 200 clients at once all connect" "$(cat dryrun/many/out)" "^connected 200$"
+
+cat >engine.sh <<'EOF'
+serve() { python3 "$GPU_TOOLS/fake-openai.py" serve m --port "$DRY_PORT" & SP=$!; until curl -sf 127.0.0.1:$DRY_PORT/health >/dev/null; do sleep 0.1; done; }
+serve; echo "engine: $(ps -o comm=,args= --ppid $SP)"
+kill $SP; wait $SP; echo "TERM rc=$? engines=$(pgrep -g $$ -cx VLLM::EngineCor)"
+serve; pkill -KILL -P $SP -x VLLM::EngineCor; wait $SP; echo "engine died: rc=$?"
+serve; kill -KILL $SP
+EOF
+out=$(DRY_LINGER=1 DRY_ENGINE=1 "$BIN/run" engine -- bash engine.sh 2>&1); eq "engine: one left by a KILL of the server is reported" "$?" 97
+has "engine: and named" "$out" "^LEFT .*VLLM::EngineCore infinity"
+out=$(cat dryrun/engine/out)
+has "engine: its name for ps and pgrep" "$out" "^engine: VLLM::EngineCor +VLLM::EngineCore infinity$"
+has "engine: goes with the server on TERM" "$out" "^TERM rc=0 engines=0$"
+has "engine: the server ends when it dies" "$out" "^engine died: rc=1$"
+
+# ---------------------------------------------------------------- a port per scenario, the host's readings
+echo 'echo "port $DRY_PORT"; cat "$PROC_DIR"/{loadavg,meminfo,pressure/memory}; echo "full avg10=55.00" >"$PROC_DIR/pressure/memory"; cat "$PROC_DIR/pressure/memory"; sleep 1' >host.sh
+"$BIN/run" host1 -- bash host.sh >/dev/null & DRY_LOAD=80.5 DRY_MEM_GB=100 DRY_PSI=12.5 "$BIN/run" host2 -- bash host.sh >/dev/null; wait $!
+one=$(cat dryrun/host1/out) two=$(cat dryrun/host2/out)
+has "port: a number" "$one" "^port [23][0-9]{4}$"
+[ "$(head -n 1 <<<"$one")" != "$(head -n 1 <<<"$two")" ] && _ok "port: scenarios side by side get different ones" || _bad "port: scenarios side by side get different ones ($one)"
+has "port: written down with the settings" "$(cat dryrun/host1/cmd)" "^DRY_PORT=[0-9]+$"
+DRY_PORT=23456 "$BIN/run" port-own -- bash host.sh >/dev/null; has "port: one set by the caller stays" "$(cat dryrun/port-own/out)" "^port 23456$"
+has "host: idle unless told" "$one" "^full avg10=0.00 avg60=0.00 avg300=0.00 total=0$"
+has "host: load" "$two" "^80.5 80.5 80.5 "
+eq "host: free memory, read as from /proc" "$(awk '/MemAvailable/{print int($2/1048576)}' dryrun/host2/proc/meminfo)" 100
+has "host: pressure" "$two" "^full avg10=12.50 "
+has "host: a script changes them while it runs" "$one" "^full avg10=55.00$"
+
 # ---------------------------------------------------------------- nvidia-smi, hostname, usage
 export DRY_DIR=$T DRY_CARDS=5,6 DRY_GPU_NAME="Card X"
 eq "nvidia-smi: by index, with units" "$("$BIN/nvidia-smi" --query-gpu=index,name,memory.total,utilization.gpu --format=csv,noheader -i 6)" "6, Card X, 100000 MiB, 0 %"
@@ -157,6 +252,7 @@ eq "nvidia-smi: -L" "$("$BIN/nvidia-smi" -L | wc -l)" 2
 eq "hostname: long" "$(DRY_HOST=boxa.lan "$BIN/hostname")" "boxa.lan"
 unset DRY_DIR DRY_CARDS DRY_GPU_NAME
 "$BIN/gpu_wait.py" -- true 2>/dev/null; eq "a stub started without run fails" "$?" 1
+has "fake-openai.py --help works without run" "$("$BIN/fake-openai.py" --help 2>&1)" "DRY_REPLY=<file>"
 "$BIN/run" x bash run.sh >/dev/null 2>&1; eq "run: usage without --" "$?" 2
 
 # ---------------------------------------------------------------- the real gpu_wait.py, where there is one: the stub takes every option it has

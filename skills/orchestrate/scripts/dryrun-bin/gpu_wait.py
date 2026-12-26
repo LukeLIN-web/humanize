@@ -16,7 +16,7 @@ import sys
 import time
 from datetime import datetime
 
-DIR = os.environ.get("DRY_DIR") or sys.exit("dryrun-bin: DRY_DIR is not set; start the launch through dryrun-bin/run")
+DIR = os.environ.get("DRY_DIR") or ("--help" in sys.argv and ".") or sys.exit("dryrun-bin: DRY_DIR is not set; start the launch through dryrun-bin/run")
 CARDS = [int(c) for c in os.environ.get("DRY_CARDS", "100,101,102,103,104,105,106,107").split(",") if c]
 CLAIM_FD = 10
 HELD_AGAIN = """import os, sys, time
@@ -77,6 +77,7 @@ def main():
     ap.add_argument("--stall-alert-min", type=float, default=60.0)
     ap.add_argument("--exclude", default="")
     ap.add_argument("--ahead", action="store_true")
+    ap.add_argument("--race", metavar="DIR")
     ap.add_argument("--hold", action="store_true")
     ap.add_argument("--fill-headroom-mb", type=int)
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
@@ -88,7 +89,16 @@ def main():
     out = {int(x) for x in a.exclude.split(",") if x.strip()}
     cards = [c for c in CARDS if c not in out]
     deadline = time.monotonic() + (a.timeout_min * 60 if len(cards) >= a.num_gpus else 0)
+    won = a.race and os.path.join(a.race, "won")
+
+    def lost():
+        trace("gpu_wait", *options, "-> race lost")
+        say(f"[gpu_wait] another gpu_wait runs the job ({won}); not running it here", file=sys.stderr)
+        sys.exit(3)
+
     while True:
+        if won and os.path.exists(won):
+            lost()
         taken = {}
         for c in cards:
             if len(taken) < a.num_gpus and (fd := claim(c, a.slots)) is not None:
@@ -102,6 +112,14 @@ def main():
             say(f"[gpu_wait] timed out after {a.timeout_min:g} min — no {a.num_gpus} free card(s)", file=sys.stderr)
             sys.exit(2)
         time.sleep(0.2)
+    if won:
+        os.makedirs(a.race, exist_ok=True)
+        try:
+            os.mkdir(won)
+        except FileExistsError:
+            lost()
+        with open(os.path.join(won, "by"), "w") as f:
+            f.write(f"{os.environ.get('DRY_HOST') or os.uname().nodename} pid {os.getpid()}")
     pin = ",".join(map(str, taken))
     trace("gpu_wait", *options, "->", pin)
     say(f"[gpu_wait] claimed + running on GPU {pin}")
