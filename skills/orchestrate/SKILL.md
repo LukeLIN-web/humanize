@@ -69,8 +69,8 @@ description: Run a multi-step engineering/research task as an orchestrator that 
 - **冒烟**：真实入口、最小规模（1 个 task、2 个 episode、1 张卡），看产物目录里有没有东西，再放量。
 - **放量跑**：怎么挂、怎么盯见「长 GPU 作业」第 3、4 步；按时间自查真实产物，不等通知。每次读产物时在**全部已有数据**上重算结论依赖的性质（配对两边是不是同一开局、
   局数守恒、各服务日志里有没有报错），不是开头抽查一次。
-- **两道零上下文审**（必做，各派一个审阅 agent，有只读的 `reviewer` 类型就派它；派单里不写本 skill 的名字、不让它读 SKILL.md，不给你的结论，只给下面说的文件和清单）：
-- **发射前**（长作业放量之前）：派单给要核的文件（runner、发射脚本、等卡器、设计页、条目原文、派单原话）、本 skill 的 `references/pre-launch-review.md` 的绝对路径，写明「照这一页核，只读这一页和它点名的那一页」。你写发射件之前先一次 `cat` 这一页和 `references/launch-kit.md`（派生、冻结、先量、发射记录这些你自己做的），写空跑脚本之前读 `references/dry-run.md`。
+- **两道零上下文审**（必做，各派一个审阅 agent，有只读的 `reviewer` 类型就派它，没有就在派单里写明只读：不改文件、不提交、不起 GPU 进程、不删文件；派单里不写本 skill 的名字、不让它读 SKILL.md，不给你的结论，只给下面说的文件和清单）：
+  - **发射前**（长作业放量之前）：派单给要核的文件（runner、发射脚本、等卡器、设计页、条目原文、派单原话）、本 skill 的 `references/pre-launch-review.md` 的绝对路径，写明「照这一页核，只读这一页和它点名的那一页」。你写发射件之前先一次 `cat` 这一页和 `references/launch-kit.md`（派生、冻结、先量、发射记录这些你自己做的）；训练的、用官方程序或容器判分的、题出自公开仓库的、另攒输入的，再读 `references/pre-launch-review-more.md` 对得上的那一节。写空跑脚本之前读 `references/dry-run.md`。
   - **收尾**（合并之前）审结果页对产物，把这几条原样抄进派单：每个数能不能从产物现算出来；配对、对照是不是同开局、同代码；
     判据和冻结的口径一致；措辞不比数据强。
   - 审的结论记在哪、最多审几轮、合并闸，照仓库的 `CONTRIBUTING.md` 和 memory。
