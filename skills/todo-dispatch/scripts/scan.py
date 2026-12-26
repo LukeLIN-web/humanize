@@ -36,8 +36,11 @@ git, gh and the board are only read. What it compares with the last round:
   they stay out of the report;
 - (the lead) cards still on Fable whose account's Fable week has reached FABLE_SWITCH (before the
   limit: a dispatcher's card, the lead's own included, cannot switch itself once it hits it);
-- (a dispatcher) every IDEA2TODO, a card to open that runs /idea2todo, once the previous one
-  (`<repo dir>-idea2todo-…`; a Codex card by the --name dispatch.py kept for it) stopped working;
+- (a dispatcher) a card to open that runs /idea2todo, once the previous one
+  (`<repo dir>-idea2todo-…`; a Codex card by the --name dispatch.py kept for it) stopped working and
+  IDEA2TODO passed since it was opened (its run record says when); each round that wrote no new item
+  into the ledger doubles that, up to IDEA2TODO_MAX, and a round that did, or a card opened with
+  `--note` (the user's answer), sets it back;
 - (a dispatcher) the repo's cards whose gpu_wait has been queued 5 hours (the 5-hour rule). Whose a
   GPU process, claim or gpu_wait is: the card of the session that started it, else, for one started
   over ssh (it carries no session), every card whose tool calls name its working directory;
@@ -59,6 +62,8 @@ git, gh and the board are only read. What it compares with the last round:
 """
 import argparse
 import datetime as dt
+import difflib
+import glob
 import hashlib
 import json
 import os
@@ -87,7 +92,9 @@ STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (t
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
 FABLE_SWITCH = 95  # percent of an account's Fable week at which its Fable cards go to Opus (user 2026-12-22)
-IDEA2TODO = 2 * 3600  # how often a repo's dispatcher opens a card that runs /idea2todo (user 2026-12-12: a trial, may grow)
+IDEA2TODO = 2 * 3600  # from one card that runs /idea2todo to a repo's next; doubled, up to the cap, by each round that added
+IDEA2TODO_MAX = 8 * 3600  # no item to the ledger, back to the first once one did or the user answered (user 2026-12-25)
+REWRITE = 0.4  # an item under a new title this alike to one the same commit took out is that item, reworded
 RELAY_QUIET = 20 * 60  # relay-watch.sh logs a line after every ten-minute run of its watch: this long with none, it died or hangs
 RELAY_LOG = re.compile(r"(?<![\w.~/$}-])[~/][^\s`'\"，。；、（）()「」【】《》]*/relay\.[\w.-]+\.log")  # an absolute path
 RELAY_MARK = re.compile(r"^\d{4}-\d\d-\d\dT\S+ (RELAY_START|RELAY_END|SEND_FAILED|watch rc=)")
@@ -363,18 +370,48 @@ def scan_relays(path: str, last: dict, out: list[str], keep: dict, now: float) -
             keep["relays"][log] = [len(data), stopped]
 
 
-def scan_idea2todo(cards: dict, top: str, last: dict, out: list[str], keep: dict, now: float) -> None:
-    """Every IDEA2TODO a card named `<repo dir>-idea2todo-…` runs /idea2todo on the repo. Due from the
-    last time this line was printed; while the previous such card is still working it waits for it.
-    Never due for a repo in the fleet config's `dispatch.no_idea2todo` (path: why it is paused)."""
-    keep["idea2todo"] = last.get("idea2todo", 0)
+def added_items(todo: str, since: float) -> list[str]:
+    """The titles of the open items that the commits since `since` whose message names idea2todo put into
+    the ledger. An item moved, claimed or reworded (REWRITE) is not new."""
+    new = []
+    for commit in git("log", "--no-merges", "-i", "--grep=idea2todo", f"--since={int(since)}", "--format=%H", "--", todo).split():
+        was, now = (ledger(git("show", f"{c}:{todo}", check=False)) for c in (commit + "^", commit))
+        gone = [it["text"][:400] for title, it in was.items() if title not in now]
+        for title, it in now.items():
+            if title in was or it["state"] == "x":
+                continue
+            alike = {t: difflib.SequenceMatcher(None, t, it["text"][:400], autojunk=False).ratio() for t in gone}
+            if alike and max(alike.values()) >= REWRITE:
+                gone.remove(max(alike, key=alike.get))
+            else:
+                new.append(title)
+    return new
+
+
+def scan_idea2todo(cards: dict, top: str, todo: str, last: dict, out: list[str], keep: dict, now: float) -> None:
+    """When a card named `<repo dir>-idea2todo-…` is due to run /idea2todo on the repo: IDEA2TODO after the
+    last one was opened, longer when that round added nothing (see IDEA2TODO_MAX). `idea2todo` is when this
+    line was last printed, `idea2todo_gap` the wait that led up to it. While the last card is still working
+    it waits for it. Never due for a repo in the fleet config's `dispatch.no_idea2todo` (path: why it is paused)."""
+    keep["idea2todo"], keep["idea2todo_gap"] = last.get("idea2todo", 0), last.get("idea2todo_gap", IDEA2TODO)
     if top in (dispatch.FLEET.get("dispatch", {}).get("no_idea2todo") or {}):
         return
-    mine = [c for c in cards.values() if c["name"].startswith(os.path.basename(top) + "-idea2todo-")]
+    name = os.path.basename(top) + "-idea2todo-"
+    mine = [c for c in cards.values() if c["name"].startswith(name)]
     if now - keep["idea2todo"] < IDEA2TODO or any(c["class"] == "working" for c in mine):
         return
-    keep["idea2todo"] = now
-    out.append(f"idea2todo 到点：`{DISPATCH} idea2todo {top}`，user 答过上一张的问题就加 `--note <原话和时间>`"
+    gap, why = IDEA2TODO, ""
+    if records := sorted(glob.glob(os.path.join(glob.escape(top), ".humanize", "runs", f"*-{glob.escape(name)}*"))):
+        began = dispatch.runs.events(records[-1])[0]
+        opened = dt.datetime.fromisoformat(began["at"].replace("Z", "+00:00")).timestamp()
+        if not added_items(todo, opened):
+            answered = dispatch.IDEA2TODO_PROMPT.replace("{note}", "").rpartition("{host}")[2] not in began["task"]
+            gap = min(2 * (IDEA2TODO if answered else keep["idea2todo_gap"]), IDEA2TODO_MAX)
+            why = f"上一轮没给台账加新条目，隔了 {gap // 3600} 小时；"
+        if now - opened < gap:
+            return
+    keep["idea2todo"], keep["idea2todo_gap"] = now, gap
+    out.append(f"idea2todo 到点：{why}`{DISPATCH} idea2todo {top}`，user 答过上一张的问题才加 `--note <原话和时间>`"
                + (f"（上一张还在：{'、'.join(c['name'] for c in mine)}，先照「idea2todo 定时一张」关掉）" if mine else ""))
 
 
@@ -829,7 +866,7 @@ def main() -> int:
         cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
         summary.append(f"本仓 {len(cards)} 张卡")
         scan_lead(snap, down, last, out, keep)
-        scan_idea2todo(cards, tops[0], last, out, keep, now)
+        scan_idea2todo(cards, tops[0], a.todo, last, out, keep, now)
         events = scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
         owners = gpu_owners(snap, events)
         scan_queued(snap, {k: c["name"] for k, c in cards.items()}, owners, last, out, now)

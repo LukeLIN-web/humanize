@@ -496,6 +496,50 @@ class Scan(unittest.TestCase):
         self.assertIn("上一张还在：proj-idea2todo-1212-1300", out)
         self.assertQuiet(self.scan())
 
+    def idea2todo_round(self, hours: float, gap: float = 2 * 3600, note: str = "") -> str:
+        """A round `hours` after the last idea2todo card was opened, `gap` seconds after the one before it."""
+        runs = os.path.join(self.repo, ".humanize", "runs")
+        shutil.rmtree(runs, True)
+        os.makedirs(os.path.join(runs, "20261212T210000.000Z-proj-idea2todo-1212-1300"))
+        opened = time.time() - hours * 3600
+        with open(os.path.join(runs, "20261212T210000.000Z-proj-idea2todo-1212-1300", "epic.jsonl"), "w") as f:
+            json.dump({"event": "began", "at": dt.datetime.fromtimestamp(opened, dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                       "task": scan.dispatch.IDEA2TODO_PROMPT.format(me="proj-dispatcher", host="h", note=note)}, f)
+        self.edit_state(idea2todo=opened, idea2todo_gap=gap)
+        return self.scan()
+
+    def test_idea2todo_waits_twice_as_long_after_each_round_that_added_no_item(self):
+        self.scan()
+        with open(self.state) as f:
+            self.assertEqual(json.load(f)["idea2todo_gap"], 2 * 3600)
+        for before, quiet, due in ((2, 3, 4), (4, 7, 8), (8, 7, 8)):
+            self.assertNotIn("idea2todo 到点", self.idea2todo_round(quiet + 0.9, before * 3600))
+            self.assertIn(f"上一轮没给台账加新条目，隔了 {due} 小时", self.idea2todo_round(due + 0.1, before * 3600))
+            with open(self.state) as f:
+                self.assertEqual(json.load(f)["idea2todo_gap"], due * 3600)
+
+    def test_idea2todo_is_back_to_two_hours_once_the_user_answered(self):
+        self.scan()
+        self.assertNotIn("idea2todo 到点", self.idea2todo_round(3.9, 8 * 3600, "user 12-12 13:00「1a」。"))
+        self.assertIn("隔了 4 小时", self.idea2todo_round(4.1, 8 * 3600, "user 12-12 13:00「1a」。"))
+
+    def test_idea2todo_is_back_to_two_hours_once_a_round_added_an_item(self):
+        self.scan()
+        added = LEDGER + "- [ ] **new item E**：do E\n"
+        for subject, text, new in (
+                ("other work", added, False),  # not the round's commit
+                ("idea2todo: claim, reorder", LEDGER.replace("- [ ] **open item A**：do A\n", "")
+                 + "- [ ] [认领 s@h 12-12 13:00] **open item A**：do A\n", False),
+                ("idea2todo: reword", LEDGER.replace("**open item A**：do A", "**open item A, once B is read**：do A"), False),
+                ("idea2todo: done at once", LEDGER + "- [x] **new item E**：did E\n", False),
+                ("idea2todo: reword and add", added.replace("**open item A**", "**open item A, once B is read**"), True)):
+            with self.subTest(subject):
+                git(self.repo, "reset", "-q", "--hard", "origin/main")
+                self.write(text)
+                self.commit(subject)
+                out = self.idea2todo_round(2.1, 8 * 3600)
+                (self.assertIn if new else self.assertNotIn)("idea2todo 到点", out)
+
     def test_idea2todo_is_not_due_in_a_repo_the_fleet_config_pauses(self):
         with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"no_idea2todo": {self.repo: "user paused it"}}}):
             self.assertNotIn("idea2todo 到点", self.scan())
