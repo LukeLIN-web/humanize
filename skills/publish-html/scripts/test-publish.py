@@ -67,6 +67,15 @@ class Case(unittest.TestCase):
         self.fleet(["1", "2", "3"])
         self.manifest(pages={"docs/html/a.html": {"url": "U"}})
         write(os.path.join(REPO, "docs/html/a.html"), PAGE)
+        self.git("init", "-q")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=REPO, check=True,
+                       capture_output=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
 
     def fleet(self, cards, no_cards=()):
         write(os.path.join(TMP, "fleet.yaml"), json.dumps({"dispatch": {
@@ -75,13 +84,15 @@ class Case(unittest.TestCase):
     def manifest(self, **cfg):
         write(os.path.join(REPO, "docs/html/publish.json"), json.dumps({"title_prefix": "T_", "leak": "zzz", **cfg}))
 
-    def run_script(self, name, *args, **env):
+    def run_script(self, name, *args, commit=True, **env):
+        if commit:
+            self.commit()
         cmd = [sys.executable] if name.endswith(".py") else ["bash"]
         return subprocess.run([*cmd, os.path.join(HERE, name), *args], cwd=REPO, env={**self.env, **env}, text=True,
                               capture_output=True, timeout=90)
 
-    def items(self, *args):
-        p = self.run_script("publish.py", *args)
+    def items(self, *args, **kw):
+        p = self.run_script("publish.py", *args, **kw)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
@@ -91,16 +102,47 @@ class Plan(Case):
         self.manifest(pages={"docs/html/a.html": {"url": "U", "files": ["m/*.txt"]}})
         for name in ("keep", "old"):
             write(os.path.join(REPO, "docs/html/m", name + ".txt"), name)
-        d = os.path.join(REPO, "docs/html/")
-        page = {"as": "index.html", "path": d + "a.html"}
-        self.assertEqual(self.items()[0]["batches"], [{"files": [
-            page, {"as": "m/keep.txt", "path": d + "m/keep.txt"}, {"as": "m/old.txt", "path": d + "m/old.txt"}], "remove": []}])
+        def files(batch):
+            for f in batch["files"]:
+                with open(f["path"], encoding="utf-8") as g:
+                    yield f["as"], g.read()
+        page = ("index.html", PAGE)
+        item, = self.items()
+        self.assertEqual([(list(files(b)), b["remove"]) for b in item["batches"]],
+                         [([page, ("m/keep.txt", "keep"), ("m/old.txt", "old")], [])])
         self.assertEqual(self.run_script("publish.py", "--mark", "docs/html/a.html").returncode, 0)
         self.assertEqual(self.items(), [])
-        os.remove(d + "m/old.txt")
-        write(d + "m/new.txt", "new")
-        self.assertEqual(self.items()[0]["batches"], [
-            {"files": [page, {"as": "m/new.txt", "path": d + "m/new.txt"}], "remove": ["m/old.txt"]}])
+        os.remove(os.path.join(REPO, "docs/html/m/old.txt"))
+        write(os.path.join(REPO, "docs/html/m/new.txt"), "new")
+        item, = self.items()
+        self.assertEqual([(list(files(b)), b["remove"]) for b in item["batches"]],
+                         [([page, ("m/new.txt", "new")], ["m/old.txt"])])
+
+    def test_publishes_head_not_the_working_tree(self):
+        path = os.path.join(REPO, "docs/html/a.html")
+        item, = self.items()
+        self.assertEqual((item["uncommitted"], item["last_version"]), (False, None))
+        write(path, PAGE + "half-done")
+        item, = self.items(commit=False)
+        self.assertTrue(item["uncommitted"])
+        with open(item["batches"][0]["files"][0]["path"], encoding="utf-8") as f:
+            self.assertEqual(f.read(), PAGE)
+        # another session commits its edit between the publish and the mark: that edit is still to be published
+        self.commit()
+        p = self.run_script("publish.py", *item["mark"].split(), "v1", commit=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        item, = self.items()
+        self.assertEqual((item["last_version"], item["uncommitted"]), ("v1", False))
+        with open(item["batches"][0]["files"][0]["path"], encoding="utf-8") as f:
+            self.assertEqual(f.read(), PAGE + "half-done")
+
+    def test_an_uncommitted_page_is_a_problem(self):
+        os.remove(os.path.join(REPO, "docs/html/a.html"))
+        self.commit()
+        write(os.path.join(REPO, "docs/html/a.html"), PAGE)
+        item, = self.items(commit=False)
+        self.assertEqual(item["batches"], [])
+        self.assertIn("还没提交", item["problems"][0])
 
     def test_many_files_are_split(self):
         self.manifest(pages={"docs/html/a.html": {"url": "U", "files": ["m/*"]}})
