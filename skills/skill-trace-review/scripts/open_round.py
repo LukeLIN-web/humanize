@@ -7,8 +7,8 @@ $HUMANIZE_FLEET_CONFIG) wires the board, as for todo-dispatch.
 
 A round is its run directory, <repo>/.humanize/skill-trace/<date>/, and is finished once report.md is
 in it. A round later than the last finished one was cut off, and a new card goes on with it; with none,
-a new round starts when the last finished one is EVERY days old (user 2026-12-21, chose「每天看一眼，离上次
-做完满 7 天才开；断掉的第二天自动接着做」). The card carries its round's name, so `dispatch.py auto --name`
+a new round starts when the last finished one is EVERY days old (user 2026-12-25, down from 7; the daily look
+and going on with a cut-off round the next day: user 2026-12-21). The card carries its round's name, so `dispatch.py auto --name`
 opens nothing while that card is at work, and closes one that stopped on a usage limit first. A round
 started by hand has no card.json: it counts as at work for a day after the last file was added to it.
 
@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DISPATCH = os.path.join(HERE, "..", "..", "todo-dispatch", "scripts")
 STATE = os.path.realpath(os.path.join(HERE, "..", "..", "..", ".humanize", "skill-trace"))
 SKILL = "skill-trace-review"
-EVERY = 7
+EVERY = 4
 
 
 def due_round(state: str, today: datetime.date) -> tuple[str | None, str]:

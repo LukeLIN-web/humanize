@@ -31,11 +31,11 @@ class DueRound(unittest.TestCase):
     def due(self, today: str) -> str | None:
         return open_round.due_round(str(self.state), datetime.date.fromisoformat(today))[0]
 
-    def test_a_new_round_seven_days_after_the_last_finished_one(self):
+    def test_a_new_round_four_days_after_the_last_finished_one(self):
         self.assertEqual(self.due("2026-12-20"), "2026-12-20")  # none yet
         self.round("2026-12-21", "card.json", "report.md")
-        self.assertIsNone(self.due("2026-12-27"))
-        self.assertEqual(self.due("2026-12-28"), "2026-12-28")
+        self.assertIsNone(self.due("2026-12-24"))
+        self.assertEqual(self.due("2026-12-25"), "2026-12-25")
 
     def test_a_cut_off_round_goes_on_the_next_day(self):
         self.round("2026-12-07", "card.json", "report.md")
