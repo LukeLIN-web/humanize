@@ -21,6 +21,7 @@ python3 <skill-trace-review>/scripts/extract.py --calls <rollout> --text --grep 
 
 ## 多出来的候选（「卡在哪、哪里慢」）
 
+- **连续被顶回的段**（Sent back 一节），或收尾停在等 user 拍板：先看 goal 条件里「把判断写进条目、问了 user」算不算达成。不算的话改产出那段条件的原文（派单骨架 ③、flow 模板），让「列为待 user 决定」也算完成；或者让 flow 不把任务禁止动手的发现再交回去。
 - **空等按什么结束的拆分**里另外三种：
   - inside a prompt 长：actor 在等审稿人是正常的，否则指向钩子或一次等待，写之前先看日志里那段空档。
   - typed prompt 长：agent 停下来等人；人隔很久才回来问进度，查它停之前有没有挂一个会唤醒自己的等待。
