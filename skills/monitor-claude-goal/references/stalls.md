@@ -17,8 +17,8 @@ When all are confirmed, recover (at most one per tick, §5):
 1. `tmux capture-pane` — re-confirm the wedged tool is *still* running (not just-returned this instant)
 2. `tmux send-keys Escape` to interrupt the hung tool call
 3. `tmux capture-pane` — **confirm the agent returned to an idle prompt**. If it did not, do **not** hammer Escape; notify and stop.
-4. inject the steer via the normal §5 path (text in the input box → §5.0) — **outcome-aware** (§4 step 4): if the awaited job *finished cleanly* → steer onward to the next planned step; if it *crashed/failed* (output missing/truncated, nonzero exit, traceback) → steer the agent to **diagnose the failure and decide on a rerun**, naming the symptom, **never** "continue" as if it had succeeded.
-5. send a **post-hoc host notification** stating you **interrupted a wedged tool call** and what you steered — always flag interrupt-recovery as higher-impact than a plain steer.
+4. inject the steer via the normal §5 path (text in the input box → §5.0), worded by how the awaited job ended (§4 step 4).
+5. notify (§5 step 3): interrupted a wedged tool call, and what you steered; higher impact than a plain steer.
 
 ### 5.2 Stale human-decision prompt → notify-then-pick-recommended
 
@@ -37,13 +37,11 @@ When all hold, pick it (at most one per tick, §5):
 2. Navigate **deterministically**: if the recommended option is already the highlighted default → send nothing. Otherwise send the exact number of `Down`/`Up` keys to land on it, **`capture-pane` after each key** to confirm the highlight moved (never blind-press; if the highlight doesn't track, stop and notify).
 3. send `Enter` to select.
 4. `tmux capture-pane` — **confirm the menu closed and the agent accepted the choice** (it began acting on that option). If the menu is still open, do **not** hammer keys — notify and stop. A form with several question tabs (`Ask  A  B  Submit`) moves to the next tab after `Enter`: repeat steps 1–3 for each question that has a safe recommended option, then `Enter` on `Submit answers`. If one has none, stop there and notify.
-5. send a **post-hoc host notification** stating you **auto-picked the recommended option `<N: label>` after `<timeout>` of no human response**, and that the human can still redirect.
+5. notify (§5 step 3): auto-picked `<N: label>` after `<timeout>` without a human response; the human can still redirect.
 
 ### 5.3 Resource-blocked target → poll-and-resume nudge
 
-A special case of "blocked awaiting a human decision" that §5.2 **cannot** resolve: the target stopped because a resource it needs — **a free GPU / enough VRAM**, occasionally a busy port or a queue slot — isn't available right now, and it punted the call to the human (e.g. an `AskUserQuestion` "which GPUs do I run on?" or a plain "no card is free, waiting for you").
-
-§5.3 closes that stall **without** making the unsafe choice. The overseer does not pick "grab card N" or "kill the other job"; it injects a steer telling the target to **stop sitting idle, re-check availability now, and wait-then-auto-resume**: *if* enough is free this instant → proceed there; *else* set up a **resumable background watcher that polls for capacity and auto-launches the moment a card frees on its own** — never preempting, evicting, or killing anyone else's work.
+The target stopped because a resource it needs (a free GPU, enough VRAM, a port, a queue slot) is not available now, and it left the call to the human. Do not pick "grab card N" or "kill the other job"; inject a steer telling the target to **stop sitting idle, re-check availability now, and wait-then-auto-resume**: *if* enough is free this instant → proceed there; *else* set up a **resumable background watcher that polls for capacity and auto-launches the moment a card frees on its own** — never preempting, evicting, or killing anyone else's work.
 
 Before nudging, confirm **all** of:
 - the block is genuinely **resource-availability**, not a substantive research/design fork — the pane / recent transcript shows the agent waiting on free GPU/VRAM/compute (capacity), not asking *what experiment to run*. If it's a real methodology choice → that's §5.2 territory, not this;
@@ -55,7 +53,7 @@ When all hold, act (at most one per tick, §5):
 2. **If the menu already offers a safe "wait for capacity / auto-start when free" option** (the non-destructive one, distinct from grab-shared-card / kill-others) → select it via the §5.2 deterministic-navigation steps (capture after each arrow; confirm highlight).
 3. **Otherwise inject a free-text steer** via the §5 path, e.g.: *"别停着等人要卡 — 先查一下现在的空闲显存;够就直接在空卡上跑,不够就挂一个可续跑的后台 watcher 轮询显存,等有卡自己空出来再自动开整跑。绝不抢占/停别人的 job,也不要挤会 OOM 的卡。"*
 4. `tmux capture-pane` — confirm the target accepted it (menu closed / steer consumed and it began checking capacity). If not consumed, do **not** hammer keys — notify and stop.
-5. send a **post-hoc host notification** stating you **nudged a GPU/resource-blocked target to poll-and-auto-resume**; the human can still redirect to a specific card.
+5. notify (§5 step 3): nudged a resource-blocked target to poll and auto-resume; the human can still name a card.
 
 ### 5.4 Idle-but-unfinished target → plain resume nudge
 
@@ -70,7 +68,7 @@ Before nudging, confirm **all** of:
 
 When all hold, nudge via the **normal §5 path** (at most one per tick, §5):
 1. `tmux capture-pane` — re-confirm the idle prompt and that no tool/menu appeared in the meantime.
-2. inject a **concrete**, **outcome-aware** steer built from the transcript's own plan (§4 step 4 classification): if the awaited job (GPU run / eval / **download**) *finished cleanly* → name the finished step and the next one (e.g. *"labeling 跑完了,按计划接着走:build label set → train chooser → re-score → attribution → review → ledger,别停在这。"*), never a bare "continue"; if it *crashed/failed* (output missing/truncated, nonzero exit, traceback in the log) → name the symptom and steer the agent to **diagnose and decide on a rerun**, **not** to proceed as if it had succeeded.
+2. inject a **concrete**, **outcome-aware** steer built from the transcript's own plan (§4 step 4): after a clean finish name the finished step and the next one (e.g. *"labeling 跑完了,按计划接着走:build label set → train chooser → re-score → attribution → review → ledger,别停在这。"*), never a bare "continue"; after a crash name the symptom.
 3. `tmux capture-pane` — confirm the steer landed and the agent picked the turn back up. If not consumed → do not hammer keys, notify and stop.
 
 ### 5.5 Dangerous-command guard false-positive → opt-in verified-safe auto-approve
@@ -92,7 +90,7 @@ When all hold, approve (at most one per tick, §5):
 2. Navigate **deterministically** to the proceed option (§5.2 steps: arrow + `capture-pane` after each key; never blind-press), or send nothing if already highlighted.
 3. send `Enter` to confirm.
 4. `tmux capture-pane` — **confirm the command ran and the run resumed** (prompt cleared, job relaunched). If still blocked → do not hammer keys; notify and stop.
-5. send a **post-hoc host notification** stating you **approved a verified-safe destructive command** `<the command>`, with the one-line safety proof (which var was set in-block, which dir it scoped to) — always flag this as higher-impact than a plain steer; the human can still object.
+5. notify (§5 step 3): approved `<the command>`, with the one-line safety proof (which var was set in-block, which dir it scoped to); higher impact than a plain steer, the human can still object.
 
 ### 5.6 Usage-limit (额度) reset → reset-aware auto-wake
 
@@ -111,4 +109,4 @@ When all hold, wake it (at most one per tick, §5):
 2. **If a feedback/rating popup overlays and blocks input** (`How is Claude doing 1/2/3/0`): dismiss it per the §5 modal-popup rule before injecting.
 3. Inject an **outcome-aware** resume nudge naming the next planned step via the §5 path (a human draft in the composer blocks it, §5.0). Never wake the target by submitting the human draft itself.
 4. `tmux capture-pane` — confirm the agent went **busy** / consumed the nudge. If not, do **not** hammer keys or press Enter — notify and stop.
-5. send a **post-hoc host notification** stating you **auto-woke the target after its usage limit reset at `<T>`**.
+5. notify (§5 step 3): woke the target after its usage limit reset at `<T>`.

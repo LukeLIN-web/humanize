@@ -138,7 +138,7 @@ fi
 # itself once window 0 is back at a shell. Every send, move and fresh session is logged
 # to DIR/MON.drive.log.
 drive() {
-  local mon="$1" every="$2" dir="$3" hosts="$4" pane step due waited cur tried="" stuck="" why=""
+  local mon="$1" every="$2" dir="$3" hosts="$4" pane step due waited cur tried="" stuck="" why="" lost=""
   local fresh="${GOAL_MONITOR_SESSION_TICKS:-6}" ticks=1
   pane="$("${TM[@]}" display-message -p -t "=$mon:0.0" '#{pane_id}' 2>/dev/null)" || exit 1
   say() { printf '%s %s\n' "$(date '+%F %T %Z')" "$*" >> "$dir/$mon.drive.log"; }
@@ -220,9 +220,11 @@ drive() {
     ticks=$(( ticks + 1 ))
     sleep 1; "${TM[@]}" send-keys -t "$pane" Enter
     if started || { "${TM[@]}" send-keys -t "$pane" Enter; started; }; then
-      say "tick sent"
+      say "tick sent"; lost=""
     else
       say "tick typed but no turn started, look at the pane"
+      # Whatever took the keys may be gone now: once, try again soon instead of a period later.
+      if [ -z "$lost" ]; then lost=1; due=$(( SECONDS + (every < 300 ? every : 300) )); else lost=""; fi
     fi
   done
 }
@@ -479,7 +481,9 @@ EOF
     bin="$codex_bin"
     opts=(-m "$model")
     [ -n "$effort" ] && opts+=(-c "model_reasoning_effort=$effort")
-    opts+=(-c check_for_update_on_startup=false -c "projects={$trust}")
+    # Near the end of a quota Codex opens a "switch to a cheaper model?" picker, which
+    # would take the next tick and its Enter as the answer.
+    opts+=(-c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true -c "projects={$trust}")
     read -ra extra <<< "$CODEX_ARGS"
     opts+=("${extra[@]}")
     who="Codex $model${effort:+ $effort}"

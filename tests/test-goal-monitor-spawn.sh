@@ -171,8 +171,8 @@ reset
 out="$(hook UserPromptSubmit --arg prompt 'goal 跑一下 plan')"
 expect "Codex is the default overseer" "$out" "kind=goal overseer=codex "
 expect "it runs gpt-6-astra at high effort" "$out" "^opts=\('-m' 'gpt-6-astra' '-c' 'model_reasoning_effort=high' "
-expect "no trust or update prompt holds it at the first frame" "$out" \
-  "'-c' 'check_for_update_on_startup=false' '-c' 'projects=\{\"$TEST_DIR\"=\{trust_level=\"trusted\"\}\}'"
+expect "no trust, update or cheaper-model prompt takes its keys" "$out" \
+  "'-c' 'check_for_update_on_startup=false' '-c' 'notice.hide_rate_limit_model_nudge=true' '-c' 'projects=\{\"$TEST_DIR\"=\{trust_level=\"trusted\"\}\}'"
 expect "it is pointed at the skill's SKILL.md" "$out" "^Read /.*/skills/monitor-claude-goal/SKILL.md "
 expect "its recurrence is the tick driver in window 1" "$out" "goal-monitor-spawn.sh' --drive '$MON' 3600 "
 expect "it is told to create none of its own" "$out" "create no recurrence yourself"
