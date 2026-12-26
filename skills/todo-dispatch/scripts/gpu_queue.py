@@ -8,9 +8,18 @@ is stopped when its minutes since the first claim run out; after that it needs a
 request JOB --repo REPO --digest SHA --need HOST:COUNT:CUDA,CUDA --minutes M [--missing TEXT] [--note TEXT]
 status [JOB]                     # JSON, including the exact row the lead can put in the plan
 block JOB --minutes M REASON     # print a timed deferral for the lead, never edit the plan
+grant JOB --note TEXT [--why TEXT] [--reserve GIB] [--early]  # the lead signs: check, write the plan, commit it
+prune                            # the lead drops the plan lines of finished requests and commits
 check JOB --digest SHA [--wait]  # exit 0 only while ready and granted
 launch JOB --digest SHA --need-gb G [--hold] [--count N] -- COMMAND ...
 finish JOB --digest SHA [--result TEXT] # retire a completed or withdrawn request
+
+grant refuses, listing every reason: a request that is not waiting for a decision, still has `missing` or
+finds too few free cards now (--early signs those two ahead), a plan with uncommitted edits, and a host the
+plan gives a floor (a line `- GPU-MEM-FLOOR HOST GIB` anywhere in it) that would keep less than that once
+--reserve, what this job and the running ones will still take on each host, is off its MemAvailable, or whose
+memory log does not read. It prints what it read, PSI too, which is the lead's to judge. grant and prune
+each leave one commit that holds only the plan.
 """
 import argparse
 import fcntl
@@ -30,6 +39,8 @@ from fleet import FLEET
 LANE_CARDS = 2
 LANE_MINUTES = 45
 LANE_KILL_S = 60  # between the TERM at the end of a lane grant and the KILL
+MEMORY_LOG = "tmp/hostmem/%Y-%m.jsonl"  # under a host's home, UTC month: claude-board's scripts/hostmem.py, a row a minute
+MEMORY_LOG_S = 180  # a last row older than this says nothing about now
 
 
 def scope(spec):
@@ -197,10 +208,12 @@ def scan(config, repo, last, keep, out, now):
         keep["bad_lanes"] = lanes(read_plan(Path(config)))[1]
         if keep["bad_lanes"] and keep["bad_lanes"] != last.get("bad_lanes"):
             out.append("GPU lane lines ignored, use - GPU-LANE HOST CUDA,CUDA: " + " | ".join(keep["bad_lanes"]))
+        done = False
         for r in requests(Path(config), repo, last.get("requests", {})):
             job, state = r["job"], r["state"]
             if state == "finished":
                 out.append(f"GPU finished {job} {r.get('result', '')}".rstrip())
+                done = True
                 continue
             key = [state, r["reason"], r["missing"], r["note"]]
             keep["requests"][job] = key
@@ -209,6 +222,8 @@ def scan(config, repo, last, keep, out, now):
                 urgent = " wait exceeds run estimate" if age >= r["minutes"] and state != "granted" else ""
                 out.append(f"GPU {state} {r['repo']} {age}m{urgent} | {r['grant']} | "
                            f"{r['reason']} {r['missing'] or 'ready'} {r['note']}".rstrip())
+        if done and not repo:
+            out.append(f"GPU prune: `python3 {Path(__file__).resolve()} prune` drops the plan lines of the finished")
     except (ValueError, OSError, KeyError) as e:
         out.append(f"GPU request scan incomplete: {e}")
 
@@ -290,6 +305,97 @@ def contention(snap, now):
         yield "GPU possible wait cycle " + " -> ".join(reversed(error.args[1]))
 
 
+def room(need, plan, reserve, now):
+    """What one leg finds on its host: a line of what was read, too few free cards, too little memory."""
+    # Imported here: both read the board's config, which a requester may not have, and board_gpus imports this file.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gpu-priority" / "scripts"))
+    import board_gpus
+    import dispatch
+    name = need["host"]
+    host = next((h for h in dispatch.call("GET", "/api/windows").get("gpus", [])
+                 if not h["stale"] and (h["host"] in name or name in h["host"])), None)
+    if not host:
+        return f"{name}: no current row on the board", f"{name} not read", ""
+    free = [i for i in board_gpus.free_ordinals(host) if i in need["cuda"]]
+    cards = "" if len(free) >= need["count"] else f"{name} has {len(free)} of {need['count']} cards free"
+    floor = re.search(rf"^- GPU-MEM-FLOOR {re.escape(name)} (\d+)$", plan, re.M)
+    floor = int(floor[1]) if floor else 0
+    homes = FLEET.get("dispatch", {}).get("homes", "").replace("<NN>", host["host"])
+    try:
+        with open(os.path.join(homes, time.strftime(MEMORY_LOG, time.gmtime(now))), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+            row = json.loads(f.read().splitlines()[-1])
+        if now - row["t"] > MEMORY_LOG_S:
+            raise ValueError("old")
+    except (OSError, ValueError, IndexError):
+        return f"{name}: free CUDA {free}, memory not read", cards, f"{name} memory not read" if floor else ""
+    left = row["mem"]["MemAvailable"] / 2**20 - reserve
+    return (f"{name}: free CUDA {free}, {left:.0f} GiB available after the reserve (floor {floor or 'not in the plan'}), "
+            f"PSI full {row['psi']['full_avg10']}", cards, f"{name} keeps {left:.0f} GiB, floor {floor}" if left < floor else "")
+
+
+def write_plan(path, lines, title, body=""):
+    """Replace the plan in one step and commit it alone, unless it holds someone's uncommitted edits."""
+    git = ["git", "-C", str(path.parent)]
+    if subprocess.run([*git, "diff", "--quiet", "HEAD", "--", path.name]).returncode:
+        raise ValueError("the plan has uncommitted edits or is not in git, commit it first")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    subprocess.run([*git, "commit", "-q", "-m", time.strftime("%m-%d %H:%M ") + title, *(["-m", body] if body else []),
+                    "--", path.name], check=True)
+
+
+def decided(lines, job):
+    """The slice of the active section's line that decides `job`, with the 「上一行」 line that explains it."""
+    active = False
+    for i, line in enumerate(lines):
+        words = line.split()
+        if line.startswith("## "):
+            active = line.strip() == "## 现在"
+        elif active and words[:1] == ["-"] and words[1:3] in (["GPU-GRANT", job], ["GPU-BLOCK", job]):
+            return slice(i, i + 2 if "".join(lines[i + 1:i + 2]).startswith("- 上一行") else i + 1)
+    return None
+
+
+def grant(path, row, args):
+    """Sign one request, after every check a machine can make."""
+    if row["state"] not in ("pending", "blocked", "due"):
+        raise ValueError(f"not signed: {row['job']} is {row['state']} {row['reason']}".rstrip())
+    if not args.note.strip() or "\n" in args.note:
+        raise ValueError("--note is one line")
+    bad = [] if args.early or not row["missing"] else ["missing " + row["missing"]]
+    for need in row["needs"]:
+        said, cards, memory = room(need, read_plan(path), args.reserve, time.time())
+        print(said, file=sys.stderr)
+        bad += [x for x in (cards if not args.early else "", memory) if x]
+    if bad:
+        raise ValueError("not signed: " + "; ".join(bad))
+    lines = read_plan(path).splitlines()  # again: reading the hosts took a while
+    at = decided(lines, row["job"])
+    if at is None:
+        start = lines.index("## 现在") + 1
+        end = next((i for i, line in enumerate(lines) if i >= start and line.startswith("## ")), len(lines))
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        at = slice(end, end)
+    lines[at] = [row["grant"], f"- 上一行是 {args.note.strip().rstrip('。')}（{time.strftime('%m-%d %H:%M')} 签）。跑完两行都删。"]
+    write_plan(path, lines, f"签 {row['job']}", args.why)
+
+
+def prune(path):
+    """Drop the decisions of finished requests from the active section. Returns the lines dropped."""
+    lines, gone, jobs = read_plan(path).splitlines(), [], []
+    for file in sorted((path.parent / "markers" / "gpu-requests").glob("*.json")):
+        while (at := decided(lines, file.stem)) and json.loads(file.read_text()).get("finished"):
+            gone += lines[at]
+            jobs.append(file.stem)
+            del lines[at]
+    if gone:
+        write_plan(path, lines, f"删跑完的 {len(jobs)} 件", "\n".join(jobs))
+    return gone
+
+
 def launch(row, args, command):
     """Register the local leg. Re-read the grant inside the claim before starting any work."""
     host = socket.gethostname().split(".")[0]
@@ -329,7 +435,8 @@ def launch(row, args, command):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="action", required=True)
-    for verb in ("request", "finish", "check", "status", "block", "launch", "execute"):
+    sub.add_parser("prune").set_defaults(job=None)
+    for verb in ("request", "finish", "check", "status", "block", "grant", "launch", "execute"):
         p = sub.add_parser(verb)
         p.add_argument("job", nargs="?" if verb == "status" else None)
         if verb in ("request", "finish", "check", "launch", "execute"):
@@ -347,6 +454,11 @@ def main():
             p.add_argument("--result", default="", help="one-line outcome for the next dispatcher scan")
         if verb == "block":
             p.add_argument("reason")
+        if verb == "grant":
+            p.add_argument("--note", required=True, help="whose, done by when, what goes first; the line under the grant")
+            p.add_argument("--why", default="", help="the reasoning, for the commit message")
+            p.add_argument("--reserve", type=float, default=0, help="GiB this job and the running ones will still take")
+            p.add_argument("--early", action="store_true", help="sign with something missing or too few cards free now")
         if verb in ("launch", "execute"):
             p.add_argument("--count", type=int)
         if verb == "launch":
@@ -361,6 +473,12 @@ def main():
     if not config:
         ap.error("configure gpu.plan")
     path = Path(config)
+    if args.action == "prune":
+        try:
+            print("\n".join(prune(path)) or "nothing to prune")
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            ap.error(str(e))
+        return 0
     if args.job is None:
         print(json.dumps(list(requests(path)), ensure_ascii=False))
         return 0
@@ -377,12 +495,15 @@ def main():
                     previous = current
                 time.sleep(60)
                 row = update(path, args.job, args)
+        if args.action == "grant":
+            grant(path, row, args)
+            row = update(path, args.job, args)
         if args.action in ("launch", "execute"):
             if row["state"] != "granted":
                 print(row["state"], file=sys.stderr)
                 return 3
             launch(row, args, sys.argv[cut + 1:])
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
         ap.error(str(e))
     if args.action == "block":
         if args.minutes <= 0 or not args.reason.strip() or "\n" in args.reason:

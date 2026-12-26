@@ -229,6 +229,20 @@ class DispatchNames(unittest.TestCase):
         self.assertEqual(BOARD.prompts[0], ("h2:999", "/rename proj-w05e"))
         self.assertEqual(out["name"], "proj-w05e")
 
+    def test_the_prompt_goes_in_as_one_paragraph_and_a_goal_says_its_length(self):
+        with open(PROMPT, "w") as f:
+            f.write("/goal do the item\n  then stop\n")
+        BOARD.new_name = "proj-3b"
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                rc, _ = run()
+        finally:
+            with open(PROMPT, "w") as f:
+                f.write("do the item\n")
+        self.assertEqual((rc, BOARD.prompts[-1][1]), (0, "/goal do the item then stop"))
+        self.assertTrue(err.getvalue().startswith("/goal 27 字，限 800\n"), err.getvalue())
+
     def test_a_given_name_is_taken(self):
         BOARD.new_name = "proj-3b"
         rc, out = run("--name", "proj-dispatcher")
@@ -976,6 +990,23 @@ class Cards(unittest.TestCase):
         BOARD.refuse_model = set()
         self.assertEqual(rc, 3)
         self.assertIn("the card sits on a dialog (AskUserQuestion)", out)
+
+    def test_rename_gives_a_card_the_name_no_other_card_has(self):
+        self.addCleanup(BOARD.windows["h2:5"].update, name="proj-w05", status="idle", waiting_for=None)
+        BOARD.prompts.clear()
+        rc, out = self.cli("rename", "h2:5", "other-w06")
+        self.assertEqual((rc, BOARD.prompts), (1, []))
+        self.assertIn("is the name of card h1:6", out)
+        BOARD.windows["h2:5"].update(status="waiting", waiting_for="AskUserQuestion")
+        self.assertEqual((self.cli("rename", "h2:5", "proj-dispatcher")[0], BOARD.prompts), (3, []))
+        BOARD.windows["h2:5"].update(status="working", waiting_for=None)
+        self.assertEqual(self.cli("rename", "h2:5", "proj-dispatcher"), (0, "h2:5 (proj-w05) → proj-dispatcher\n"))
+        self.assertEqual(BOARD.prompts, [("h2:5", "/rename proj-dispatcher")])
+        BOARD.honor_rename = False
+        self.addCleanup(setattr, BOARD, "honor_rename", True)
+        rc, out = self.cli("rename", "h2:5", "proj-lead")
+        self.assertEqual(rc, 3)
+        self.assertIn("did not show on the board within 30 s", out)
 
     def test_usage_prints_one_line_per_account(self):
         rc, out = self.cli("usage")

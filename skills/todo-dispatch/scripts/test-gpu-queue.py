@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Offline tests for the fleet GPU request protocol and live wait graph."""
 import argparse
+import contextlib
+import io
+import json
+import os
+import subprocess
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -60,7 +67,10 @@ class Requests(unittest.TestCase):
         keep, out = {}, []
         q.scan(str(self.path), None, {"requests": {"task": []}}, keep, out, 11)
         q.scan(str(self.path), None, keep, {}, out, 12)
-        self.assertEqual(out, ["GPU finished task seven cases"])
+        self.assertEqual((out[0], len(out)), ("GPU finished task seven cases", 2))
+        self.assertRegex(out[1], r"^GPU prune: `python3 /\S+/gpu_queue.py prune`")  # for the lead, who owns the plan
+        q.scan(str(self.path), "project", {"requests": {"task": []}}, {}, out, 12)
+        self.assertEqual(out[2:], ["GPU finished task seven cases"])
 
     def test_launch_derives_scope_and_checks_the_claim_again(self):
         row = self.request(1)
@@ -230,6 +240,102 @@ class Requests(unittest.TestCase):
         self.assertFalse(any("cycle" in x for x in q.contention({"gpus": hosts}, 110)))
         hosts[0]["stale"] = True
         self.assertFalse(any("holding" in x for x in q.contention({"gpus": hosts}, 110)))
+
+
+class Signing(unittest.TestCase):
+    """grant and prune, on a plan in a git repository of its own."""
+    PLAN = "# plan\n\n## 主机约束\n- GPU-MEM-FLOOR box7 200\n\n## 现在\n- GPU-LANE box8 0\n\n## 接下来\n- later\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.path = self.home / "plan.md"
+        self.path.write_text(self.PLAN)
+        (self.home / "other.md").write_text("one\n")
+        for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "."],
+                     ["commit", "-qm", "start"]):
+            self.git(*args)
+        (self.home / "other.md").write_text("someone is editing\n")
+        self.memory(300)
+        host = {"host": "7", "stale": False}
+        self.free = [0, 2]
+        fakes = {"dispatch": types.SimpleNamespace(call=lambda *a: {"gpus": [host]}),
+                 "board_gpus": types.SimpleNamespace(free_ordinals=lambda h: self.free)}
+        for p in (patch.dict(q.sys.modules, fakes),
+                  patch.dict(q.FLEET, gpu={"plan": str(self.path)}, dispatch={"homes": str(self.home / "<NN>")}, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.home), *args], check=True, capture_output=True, text=True).stdout
+
+    def memory(self, gib, age=0):
+        log = self.home / "7" / time.strftime(q.MEMORY_LOG, time.gmtime())
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps({"t": time.time() - age, "mem": {"MemAvailable": gib * 2**20}, "psi": {"full_avg10": 0}}) + "\n")
+
+    def run_main(self, *argv):
+        """(exit code, stdout, stderr) of one command line."""
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(q.sys, "argv", ["gpu_queue.py", *argv]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = q.main()
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def request(self, job, *more):
+        self.assertEqual(self.run_main("request", job, "--repo", "r", "--digest", "12345678", "--need", "box7:1:0,1",
+                                       "--minutes", "50", *more)[0], 0)
+
+    def test_grant_signs_in_place_and_commits_only_the_plan(self):
+        self.request("job")
+        cwd = os.getcwd()
+        os.chdir("/")
+        self.addCleanup(os.chdir, cwd)
+        code, out, err = self.run_main("grant", "job", "--note", "w1 的整场，20:00 前完。", "--why", "first in line", "--reserve", "90")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "granted"), err)
+        self.assertIn("free CUDA [0], 210 GiB available after the reserve (floor 200)", err)
+        head, tail = self.path.read_text().split("- GPU-LANE box8 0\n")
+        self.assertRegex(tail, r"^- GPU-GRANT job 12345678 box7:1:0,1 50m\n- 上一行是 w1 的整场，20:00 前完（\d\d-\d\d \d\d:\d\d 签）。跑完两行都删。\n\n## 接下来\n- later\n$")
+        self.assertEqual(self.git("show", "--name-only", "--format=%b", "HEAD").split("\n")[0], "first in line")
+        self.assertEqual(self.git("status", "--short").split("\n")[0], " M other.md")
+        self.assertIn("job is granted", self.run_main("grant", "job", "--note", "again")[2])
+
+    def test_grant_refuses_what_a_machine_can_see_and_changes_nothing(self):
+        self.request("late", "--missing", "the image")
+        self.free = [2]
+        code, _, err = self.run_main("grant", "late", "--note", "n", "--reserve", "101")
+        self.assertEqual(code, 2)
+        self.assertIn("not signed: missing the image; box7 has 0 of 1 cards free; box7 keeps 199 GiB, floor 200", err)
+        self.memory(900, age=q.MEMORY_LOG_S + 60)
+        self.assertIn("box7 memory not read", self.run_main("grant", "late", "--early", "--note", "n")[2])
+        self.memory(900)
+        self.path.write_text(self.PLAN + "- being edited\n")
+        self.assertIn("uncommitted edits", self.run_main("grant", "late", "--early", "--note", "n")[2])
+        self.assertEqual(self.path.read_text(), self.PLAN + "- being edited\n")
+        self.path.write_text(self.PLAN)
+        self.assertEqual(json.loads(self.run_main("grant", "late", "--early", "--note", "n")[1])["state"], "preparing")
+
+    def test_grant_takes_the_place_of_a_deferral_and_prune_drops_finished_ones(self):
+        for job in ("one", "two", "three"):
+            self.request(job)
+        block = self.run_main("block", "two", "--minutes", "30", "after one")[1]
+        self.path.write_text(self.PLAN.replace("## 接下来", block + "\n## 接下来"))
+        self.git("commit", "-qm", "defer", "plan.md")
+        for job in ("one", "two"):
+            self.assertEqual(self.run_main("grant", job, "--note", job)[0], 0)
+        plan = self.path.read_text()
+        self.assertNotIn("GPU-BLOCK", plan)
+        self.assertEqual([plan.count(f"上一行是 {j}") for j in ("one", "two")], [1, 1])
+        self.assertEqual(self.run_main("prune")[1], "nothing to prune\n")
+        self.run_main("finish", "one", "--digest", "12345678")
+        self.run_main("finish", "three", "--digest", "12345678")  # it never had a line
+        gone = self.run_main("prune")[1].splitlines()
+        self.assertEqual([gone[0].split()[1:3], gone[1][:7], len(gone)], [["GPU-GRANT", "one"], "- 上一行是 ", 2])
+        self.assertEqual(self.path.read_text(), plan.replace("\n".join(gone) + "\n", ""))
+        self.assertEqual(self.git("show", "--name-only", "--format=%b", "HEAD").split(), ["one", "plan.md"])
 
 
 if __name__ == "__main__":

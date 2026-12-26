@@ -120,6 +120,7 @@ show up, or more than one new card could be ours (nothing typed); 3 the prompt d
     python3 dispatch.py close <key|name> --force <reason> [--how <failed|stopped|done>]
     python3 dispatch.py say <key|name> <text…|file>
     python3 dispatch.py model <key|name> <model>
+    python3 dispatch.py rename <key|name> <new name>
     python3 dispatch.py usage [--skill <skill>] [--codex | --claude-or-codex]
 
 <key|name> is also a session id (a Codex thread id, `codex:` before it or not) or its first 8 characters
@@ -130,7 +131,9 @@ or more.
 `last` prints the last things the card itself wrote (assistant_text only), line breaks kept:
 what it asks the user and what it handed over. `model` switches the card's session to <model>
 (fable, opus); exit 3 when the board refused, with the dialog the card sits on when that is
-why. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
+why. `rename` types `/rename` into the card, its own when a dispatcher came up under a derived name, and
+waits until the board shows the new name (a card at work takes it at once: tried on Claude Code 2.1.358);
+exit 1 when another card has that name, 3 when it did not show or the card sits on a dialog. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
 the readings `auto` picks by (for a task running <skill> with --skill). `close` closes a
 card once it has handed over or stopped: a line it wrote holds HANDOFF or is, whole, a notice of a usage
 limit or a lost login (LIMIT: a card stopped on one can write no handover, and the dispatcher closes it once
@@ -655,6 +658,19 @@ def set_model(said: list[str]) -> int:
     return 3
 
 
+def rename(said: list[str]) -> int:
+    w, want = find_card(said[0]), said[1]
+    if held := next((x for x in cards().values() if x.get("name") == want and x["key"] != w["key"]), None):
+        print(f"{want!r} is the name of card {held['key']} on {held.get('host')}; {w['key']} ({w.get('name')}) not renamed")
+        return 1
+    if w.get("status") == "waiting":
+        print(f"NOT renamed {w['key']} ({w.get('name')}): the card sits on a dialog ({w.get('waiting_for') or '?'})")
+        return 3
+    warning = claim_unique_name(w["key"], w["cwd"], want)[1]
+    print(f"NOT renamed {w['key']}: {warning}" if warning else f"{w['key']} ({w.get('name')}) → {want}")
+    return 3 if warning else 0
+
+
 def show_usage(said: list[str]) -> int:
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
@@ -667,11 +683,13 @@ def show_usage(said: list[str]) -> int:
 
 
 def goal_too_long(text: str) -> bool:
-    if text.startswith("/goal ") and len(text) >= GOAL_MAX_CHARS:
-        print(f"/goal prompt is {len(text)} chars; keep it under {GOAL_MAX_CHARS} or it lands as a paste",
-              file=sys.stderr)
-        return True
-    return False
+    """Whether `text` is a `/goal` prompt that would land as a paste. Says how long one is, so nobody counts it first."""
+    if not text.startswith("/goal "):
+        return False
+    over = len(text) >= GOAL_MAX_CHARS
+    print(f"/goal prompt is {len(text)} chars; keep it under {GOAL_MAX_CHARS} or it lands as a paste" if over
+          else f"/goal {len(text)} 字，限 {GOAL_MAX_CHARS}", file=sys.stderr)
+    return over
 
 
 def say(said: list[str]) -> int:
@@ -805,7 +823,8 @@ def open_idea2todo(said: list[str]) -> int:
 
 def main() -> int:
     verbs = {"cards": (list_cards, 0), "tl": (show_timeline, 1), "last": (show_last, 1), "close": (close_card, 1),
-             "say": (say, 2), "model": (set_model, 2), "usage": (show_usage, 0), "idea2todo": (open_idea2todo, 1)}
+             "say": (say, 2), "model": (set_model, 2), "rename": (rename, 2),
+             "usage": (show_usage, 0), "idea2todo": (open_idea2todo, 1)}
     args = sys.argv[1:]
     verb = args[0] if args and args[0] in verbs else None
     helped = bool({"-h", "--help"} & set(args[:3] if verb == "say" else args))  # further on, it is what `say` says
@@ -818,7 +837,7 @@ def main() -> int:
     clis = clis_of(args)
     host, cwd, prompt_file, *more = [a for a in args if a not in ("--codex", "--claude-or-codex")]
     with open(prompt_file, encoding="utf-8") as f:
-        text = f.read().strip()
+        text = " ".join(f.read().split())  # one paragraph: a line break would send what is above it
     return open_card(host, cwd, text, clis, want, skill, ("--autocompact", autocompact) if autocompact else (),
                      tuple(more[1:]) if more[:1] == ["--hmz"] else ())
 

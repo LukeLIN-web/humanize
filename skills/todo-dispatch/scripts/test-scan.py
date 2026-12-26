@@ -351,6 +351,21 @@ class Scan(unittest.TestCase):
         host["claims"] = host["claims"][1:4]
         self.assertIn("GPU h：锁 eval cuda 0–2,4 → 1–2,4；锁 -train cuda 5–6\n", self.lead())
 
+    def test_a_card_that_does_not_go_by_its_name_is_told_first(self):
+        me = {"key": "h:1", "name": "proj-3b", "session_id": "s-me"}
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-me"}), \
+                mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"repos": ["/x/first"]}}):
+            for name, want, told in (("proj-3b", "proj-dispatcher", True), (None, "proj-dispatcher", True),
+                                     ("proj-dispatcher", "proj-dispatcher", False), ("first-lead-2", "first-lead", False),
+                                     ("proj-dispatcher-2", "proj-dispatcher", True)):
+                out = ["今天第一轮"]
+                scan.scan_name({"windows": [{"key": "h:2", "name": "x"}, {**me, "name": name}]}, want, out)
+                self.assertEqual(len(out), 1 + told, name)
+                if told:
+                    self.assertRegex(out[0], rf"^会话名不对.*dispatch\.py rename h:1 {want}`$")
+            scan.scan_name({"windows": [{"key": "h:2", "name": "x"}]}, "proj-dispatcher", out := [])
+            self.assertEqual(out, [])
+
     def test_what_waits_on_the_user_is_listed_once_and_again_on_a_new_day(self):
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "status": "idle",
                 "triage": "asking", "triage_reason": "在问：A 还是 B？"}
@@ -360,7 +375,9 @@ class Scan(unittest.TestCase):
             f.write("## 接下来\n## 待 user 拍板\n- 给 job 两张\n")
         with mock.patch.dict(scan.dispatch.FLEET, {"gpu": {"plan": plan}}):
             self.scan()
-            self.assertIn("待 user 拍板 新增：给 job 两张", self.lead())
+            out = self.lead()
+            self.assertIn("待 user 拍板 新增：给 job 两张", out)
+            self.assertIn("排程文件各节字节：接下来 0、待 user 拍板 16；主机约束里超过 400 字节的 0 行", out)
             self.assertQuiet(self.scan())
             self.assertNotIn("给 job", self.lead())
             with open(plan, "a") as f:
@@ -368,6 +385,7 @@ class Scan(unittest.TestCase):
             out = self.lead()
             self.assertIn("待 user 拍板 新增：给 eval 一台", out)
             self.assertNotIn("给 job 两张", out)
+            self.assertNotIn("各节字节", out)
             self.assertIn("等 user 的旧问题 1 件（今天第一轮列过、还没答）：这一轮的汇报里一个字不写", out)
             self.board.windows.append(dict(card, key="h:2", name="proj-w02", triage_reason="在问：C？"))
             out = self.scan()

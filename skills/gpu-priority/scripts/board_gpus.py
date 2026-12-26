@@ -109,13 +109,22 @@ def main() -> None:
 MPS = {"nvidia-cuda-mps-control", "nvidia-cuda-mps-server"}
 
 
-def free_cards(h: dict) -> list[int]:
-    """nvidia-smi indices of the cards with no job and no gpu_wait claim.
-    Claims are CUDA ordinals, which skip the cards CUDA can't see."""
-    visible = [c for c in h["cards"] if not any(p["pid"] is None for p in c["procs"] or [])]
-    claimed = {visible[i]["index"] for cl in h["claims"] for i in cl["cuda"] if i < len(visible)}
-    return [c["index"] for c in visible if c["index"] not in claimed and all(
+def visible_cards(h: dict) -> list[dict]:
+    """The cards CUDA can see, in its order: a card's place here is the ordinal claims and requests name."""
+    return [c for c in h["cards"] if not any(p["pid"] is None for p in c["procs"] or [])]
+
+
+def free_ordinals(h: dict) -> list[int]:
+    """CUDA ordinals of the cards with no job and no gpu_wait claim."""
+    claimed = {i for cl in h["claims"] for i in cl["cuda"]}
+    return [i for i, c in enumerate(visible_cards(h)) if i not in claimed and all(
         os.path.basename((p["cmd"].split(" <- ")[-1].split() or [""])[0]) in MPS for p in c["procs"] or [])]
+
+
+def free_cards(h: dict) -> list[int]:
+    """Those cards by their nvidia-smi index."""
+    cards = visible_cards(h)
+    return [cards[i]["index"] for i in free_ordinals(h)]
 
 
 if __name__ == "__main__":

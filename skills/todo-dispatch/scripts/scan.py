@@ -29,6 +29,8 @@ git, gh and the board are only read. What it compares with the last round:
   hitting the Fable limit;
 - (a dispatcher) the lead's card (lead_name), every round it is not on the board or stopped, with what
   reopens it: nobody above the lead would (2026-12-20 it answered 「Not logged in」 for 22 hours);
+- its own card, first of all, when its session name is not the one the lead or the other cards look for,
+  with the command that renames it (not with --state: that is someone having a look);
 - what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
   「待 user 拍板」 when it is new or edited; the first round of a day lists again every card still
   asking and every row, so the report's 等 user part is this output and nothing kept in mind; a
@@ -54,7 +56,7 @@ git, gh and the board are only read. What it compares with the last round:
   queue; any gpu_wait queued
   an hour on one host while another host has idle cards, once until it stops being so (a launcher
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
-  whose time came;
+  whose time came; the bytes of each section of the plan, on the first round of a day;
 - todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
   in full, since a diff of it does not replace the body a compaction brings back, and says to pass
   the Skill call an argument: without one the tool may answer "already loaded" with no body); the first
@@ -420,6 +422,15 @@ def lead_name() -> str | None:
     in a fleet that lists no repos, which has no lead."""
     repos = dispatch.FLEET.get("dispatch", {}).get("repos")
     return os.path.basename(repos[0].rstrip("/")) + "-lead" if repos else None
+
+
+def scan_name(snap: dict, want: str | None, out: list[str]) -> None:
+    """This session's own card under another name than `want` (the lead's may go on: `…-lead-<what>`)."""
+    sid = dispatch.session_id()
+    own = next((w for w in snap["windows"] if sid and w.get("session_id") == sid), None)
+    if own and want and not re.fullmatch(re.escape(want) + ("(-.*)?" if want == lead_name() else ""), own.get("name") or ""):
+        out.insert(0, f"会话名不对：你这张卡（{own['key']}）叫 {own.get('name') or '（没有名）'}，该叫 {want}："
+                      f"跑 `{DISPATCH} rename {own['key']} {want}`")
 
 
 def scan_lead(snap: dict, down: set[str], last: dict, out: list[str], keep: dict) -> None:
@@ -847,6 +858,8 @@ def main() -> int:
         for item in out:
             print(item)
         sys.exit(f"board 没读到（{e}）：这一轮不比，照七步走")
+    if not a.state:
+        scan_name(snap, lead_name() if a.lead else os.path.basename(tops[0]) + "-dispatcher", out)
     if a.lead:
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
@@ -858,6 +871,11 @@ def main() -> int:
                 plan = f.read()
         except OSError:
             plan = ""
+        if again and plan:
+            sizes = {t: "\n".join(plan_rows(plan, re.escape(t))) for t in re.findall(r"^## (.+)$", plan, re.M)}
+            out.append("排程文件各节字节：" + "、".join(f"{t} {len(s.encode()):,}" for t, s in sizes.items())
+                       + f"；主机约束里超过 400 字节的 {sum(len(x.encode()) > 400 for x in sizes.get('主机约束', '').splitlines())} 行："
+                         "照 gpu-priority「在 todo-dispatch 的循环里」第 1 步过一遍")
         scan_asks(plan, last, out, keep, again)
         out.extend(gpu_queue.contention(snap, now))
         summary.append(scan_gpus(snap, plan, last, out, keep, now))
