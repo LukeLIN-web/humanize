@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#
+# pre-commit -- byte caps for the orchestrate pages that a session reads whole, two of them in one `cat`:
+# a Bash output over 30,000 bytes comes back as a 2 KB preview. Looks only at the staged copy of these pages.
+#
+# Turn it on once per clone:  git config core.hooksPath .githooks
+
+caps='skills/orchestrate/references/pre-launch-review.md 12800
+skills/orchestrate/references/launch-kit.md 12800
+skills/orchestrate/references/dry-run.md 13000
+skills/orchestrate/references/pre-launch-review-more.md 8000'
+
+rc=0
+while read -r page cap; do
+  git diff --cached --quiet -- "$page" && continue
+  size=$(git cat-file -s ":$page" 2>/dev/null) || continue   # the commit deletes the page
+  [ "$size" -le "$cap" ] && continue
+  echo "pre-commit: $page is $size bytes, $((size - cap)) over its cap of $cap. Rewrite an item that is already there instead of adding one (see the last section of launch-kit.md), then commit again." >&2
+  rc=1
+done <<<"$caps"
+exit $rc
