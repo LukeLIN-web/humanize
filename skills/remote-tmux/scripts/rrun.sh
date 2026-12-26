@@ -7,8 +7,8 @@
 #   shell, which would otherwise run the command and report local data as remote.
 # - The command travels base64-encoded and runs in a subshell where `clear` does nothing:
 #   quotes, '' and ! arrive intact, and cd / export do not leak into later calls.
-# - Output taller than the pane is lost under a remote tmux layer (rrun says so): redirect it
-#   to a file and read that.
+# - Output of more than about 2,000 lines (tmux's scrollback), or taller than the pane under a tmux
+#   on the remote, is lost (rrun says so): redirect it to a file and read that.
 set -u
 [ $# -ge 5 ] || { sed -n 2,11p "$0" >&2; exit 2; }
 sock=$1 tgt=$2 host=$3 to=$4; shift 4
@@ -22,12 +22,13 @@ $T send-keys -t "$tgt" Enter
 for ((i = 0; i < to; i++)); do
   out=$($T capture-pane -p -J -S - -t "$tgt")
   if grep -q "^W_${u}_WRONG_HOST" <<<"$out"; then echo "WRONG HOST: pane is not on $host" >&2; exit 3; fi
+  [ $i -ne 5 ] || grep -q "^B_${u}_X" <<<"$out" || echo "rrun: not started after 5 s: the ssh login or an earlier command still holds this pane, and this one is queued behind it. If the earlier command is yours and no longer wanted, send C-c to the pane" >&2
   rc=$(sed -n "s/.*M_${u}_RC=\([0-9][0-9]*\)_E.*/\1/p" <<<"$out" | tail -1)
   if [ -n "$rc" ]; then
     awk -v b="B_${u}_X" -v m="M_${u}_RC=" '{ sub(/ +$/, "") }
       on && index($0, m) { s = substr($0, 1, index($0, m) - 1); if (s != "") print s; exit }
       on { print }  index($0, b) == 1 { on = 1 }
-      END { if (!on) print "rrun: output scrolled out of the pane (taller than the pane, or the screen was cleared); the command ran and rrun exits with its status: redirect its output to a file on a disk this machine also sees (not a local temp dir) and read the file" > "/dev/stderr" }' <<<"$out"
+      END { if (!on) print "rrun: output scrolled out of the pane (more than tmux keeps, or the screen was cleared); the command ran and rrun exits with its status: redirect its output to a file on a disk this machine also sees (not a local temp dir) and read the file" > "/dev/stderr" }' <<<"$out"
     exit "$rc"
   fi
   sleep 1

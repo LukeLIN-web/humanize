@@ -4,11 +4,23 @@ For when the remote side needs an agent of its own that you drive with prompts, 
 
 Choose the CLI from the running parent, not from this skill's directory: a Codex parent (including a Codex goal) starts `codex`; a Claude Code parent starts `claude`, unless the user explicitly requests another CLI. This choice also applies to further remote collaborators. If the selected CLI is unavailable or fails to start, report the blocker; do not silently substitute another agent. Reuse an existing session only after confirming it belongs to this task chain and runs the selected CLI; leave a mismatched session intact.
 
-When step 1 finds `$S`, or step 4 attaches to an existing remote session, go on with prompts only if it also already runs the selected CLI.
+When step 1 finds `$S`, or the remote tmux below attaches to an existing session, go on with prompts only if it also already runs the selected CLI.
 
-## Starting the CLI (after step 4's `@fleet-passive`)
+## Opening a tmux on the remote
 
-Then run **one** of the following.
+Only an agent needs one: it survives a dropped connection (step 2's loop redials; then repeat step 3 and this).
+```bash
+$T send-keys -t "$S" 'tmux new -A -s '"$S" Enter
+```
+If this attaches to an existing remote session, inspect the pane before sending a shell marker; leave a mismatched session intact and use a new exclusive name. Confirm the remote shell and mark its pane, so the board keeps it off the dashboard cards (the `@issue` part only if step 2 set one):
+```bash
+<skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> 60 'tmux set-option -p @fleet-passive 1; tmux set-option @issue <tag>'
+```
+In this layer output taller than the pane is lost, and a long job must not be started from it (SKILL.md, *Reading output*). When the agent is done, `exit` its shell so the remote session closes.
+
+## Starting the CLI
+
+Run **one** of the following.
 
 For a **Codex parent** (including a Codex goal), start the interactive Codex TUI. Keep it in this pane with `--no-daemon`, so the board can still map it to its session, and skip the startup update picker:
 ```bash
