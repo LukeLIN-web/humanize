@@ -826,6 +826,38 @@ class DispatchAuto(unittest.TestCase):
                 self.assertEqual(dispatch.main(), rc, more)
             self.assertEqual("no Claude card on host 'a'" in err.getvalue(), rc == 1)
 
+    def test_auto_opens_an_hmz_card_where_every_role_has_quota_and_no_run_is_going(self):
+        week = {"limits": [{"label": "Weekly limit", "used": 5, "resets": resets_in(48)}]}
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(20))
+        BOARD.codex_usage.update(a={"error": "no codex"}, b=week, c=week)
+        homes = os.path.join(TMP, "hmz-auto-homes")
+        for h in "abc":
+            os.makedirs(os.path.join(homes, h), exist_ok=True)
+        fleet = {"homes": os.path.join(homes, "<NN>")}
+        roles = ("--hmz", "@user/f", "actor=claude/m:high", "reviewer=codex/n:high")
+        rc, out, err = self.auto(fleet, PROMPT, *roles)
+        self.assertEqual((rc, out["host"], BOARD.platforms[-1]), (0, "c", "hmz"))  # a has the most Claude quota, no Codex
+        self.assertIn("它的主机上 Codex 用不了", err)
+        BOARD.windows.clear()
+        BOARD.windows["c:1"] = {"key": "c:1", "host": "c", "cwd": PROJ, "platform": "hmz", "status": "busy", "started_at": 0}
+        self.assertEqual(self.auto(fleet, PROMPT, *roles)[1]["host"], "b")
+        BOARD.windows["b:1"] = {"key": "b:1", "host": "b", "cwd": PROJ, "platform": "hmz", "status": "busy", "started_at": 0}
+        BOARD.windows.pop("b:999")
+        self.assertEqual(self.auto(fleet, PROMPT, *roles)[:2], (1, {}))
+        BOARD.windows["c:1"]["status"] = "idle"  # its run ended: the directory is free again
+        self.assertEqual(self.auto(fleet, PROMPT, *roles)[1]["host"], "c")
+        rc, out, err = self.auto(fleet, PROMPT, "--hmz", "@user/f")
+        self.assertEqual((rc, out), (1, {}))
+        self.assertIn("name the flow's roles", err)
+
+    def test_an_hmz_card_on_a_host_with_a_run_going_there_is_refused(self):
+        BOARD.windows["a:1"] = {"key": "a:1", "host": "a", "cwd": PROJ, "platform": "hmz", "status": "busy", "started_at": 0}
+        err, opened = io.StringIO(), len(BOARD.platforms)
+        with mock.patch.object(sys, "argv", ["dispatch.py", "a", PROJ, PROMPT, "--hmz", "f"]), contextlib.redirect_stderr(err):
+            self.assertEqual(dispatch.main(), 1)
+        self.assertIn("one per directory", err.getvalue())
+        self.assertEqual(len(BOARD.platforms), opened)
+
     def test_an_account_whose_newest_card_lost_its_login_is_skipped(self):
         BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
         stopped = {"key": "a:1", "host": "a", "cwd": "/w", "started_at": 0, "name": "w1", "idle_seconds": 60,

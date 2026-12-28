@@ -160,6 +160,7 @@ async def goal_reviewed(
     actor, reviewer, user = agents["actor"], agents["reviewer"], agents["user"]
     workspace = envs["workspace"]
     run = time.strftime("%Y%m%dT%H%M%S")
+    await workspace.write(".hmz/reviews/.gitignore", b"*\n")  # an actor's `git add` leaves them out
     asking = await user.spawn()
     said = await actor.run(f"/goal {task}", session=await actor.spawn(), env=workspace)
     for n in range(1, params.max_reviews + 1):

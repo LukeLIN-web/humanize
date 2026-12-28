@@ -98,7 +98,9 @@ opens an hmz card instead and gives it the prompt as that flow's task (a flow of
 rename, no model switch and no run record of ours; `run` is its epic directory, null while hmz
 has not started the flow. The roles and budget, when given, are written into the host's hmz
 settings first (see hmz_setup); without them the flow runs as it was last set up in <cwd> on that
-host, and hmz stops at its menu where it never was.
+host, and hmz stops at its menu where it never was. `auto` ranks the accounts of the first role's CLI,
+on the hosts where every other role's CLI has quota too. hmz holds one run per directory: a host with
+one going in <cwd> is passed over by `auto` and refused by name.
 
     python3 dispatch.py idea2todo <cwd> [--note <text>]
 
@@ -447,12 +449,13 @@ def no_claude_on(host: str) -> str | None:
 
 
 def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = None,
-              clis: tuple[str, ...] = ("claude",)) -> tuple[str | None, str | None, dict, list[str]]:
+              clis: tuple[str, ...] = ("claude",), also: tuple[str, ...] = ()) -> tuple[str | None, str | None, dict, list[str]]:
     """The host and CLI `auto` opens a card on, among `hosts` and the accounts of `clis`, with its
     account's usage limits and one line of readings per account (see the module docstring for the
-    order); `cost` is the task's task_cost. Given both CLIs, their accounts are ranked together."""
-    now, lines = time.time(), []
-    tag = (lambda cli: "Codex " if cli == "codex" else "Claude ") if len(clis) > 1 else (lambda cli: "")
+    order); `cost` is the task's task_cost. Given both CLIs, their accounts are ranked together. The
+    host must have quota for each CLI of `also` too, whose accounts are read but not ranked."""
+    now, lines, read_clis = time.time(), [], (*clis, *also)
+    tag = (lambda cli: "Codex " if cli == "codex" else "Claude ") if len(read_clis) > 1 else (lambda cli: "")
     need = cost and 100 * cost[1] / WINDOW_TOKENS  # % of a Max PLAN_REF window
     if cost:
         lines.append(f"{cost[0]} 一次的 p90：{cost[1] / 1e6:.1f}M 等效输入 token，按 {PLAN_REF}x 算占 5 小时窗 {need:.0f}%"
@@ -463,7 +466,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
         lines.append(f"{'、'.join(far)}：home 不在共享盘上，auto 不挑（要开在那台就写明主机）")
     windows = [w for w in snap["windows"] if not w.get("hidden")]
     shut = {}  # host -> why no Claude card opens there, whatever its account's quota
-    for h in hosts if "claude" in clis else []:
+    for h in hosts if "claude" in read_clis else []:
         said = [w for w in windows if str(w.get("host")) == h and (w.get("platform") or "claude") == "claude"
                 and w.get("current_task")]  # the first line of the last thing the card wrote
         newest = min(said, key=lambda w: w.get("idle_seconds") or 0, default={})
@@ -480,7 +483,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
             return job, {"error": str(e)}
 
     with ThreadPoolExecutor(8) as pool:
-        reads = dict(pool.map(read, [(c, h) for c in clis for h in hosts
+        reads = dict(pool.map(read, [(c, h) for c in read_clis for h in hosts
                                      if h not in far and not (c == "claude" and h in shut)]))
     accounts: dict[tuple[str, str], dict] = {}
     for (cli, h), r in reads.items():
@@ -524,7 +527,13 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
                      else f"{r['window']}，剩 {100 - r['session']:.0f}% 装不下 {cost[0]} 一次的 p90（{need:.0f}%）"
                      if cost and r["session"] + min(need, 100) > 100 else None)
         rows.append(r)
-    ok = [r for r in rows if not r["skip"]]
+    for other in also:
+        there = {h for r in rows if r["cli"] == other and not r["skip"] for h in r["hosts"]}
+        for r in rows:
+            if r["cli"] in clis and not r["skip"]:
+                r["open"] = [h for h in r.get("open", r["hosts"]) if h in there]
+                r["skip"] = None if r["open"] else f"它的主机上 {tag(other).strip()} 用不了"
+    ok = [r for r in rows if r["cli"] in clis and not r["skip"]]
     best = None
     if ok:
         def tier(r: dict) -> tuple:
@@ -542,7 +551,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
                      + (f"；跳过：{r['skip']}" if r["skip"] else "；选中" if r is best else ""))
     if not best:
         return None, None, {}, lines
-    return min(best["hosts"], key=lambda h: cards[best["cli"], h]), best["cli"], best["limits"], lines
+    return min(best.get("open", best["hosts"]), key=lambda h: cards[best["cli"], h]), best["cli"], best["limits"], lines
 
 
 def clis_of(args: list[str]) -> tuple[str, ...]:
@@ -853,9 +862,22 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
+    cwd = os.path.realpath(os.path.expanduser(cwd))
+    running = {str(w.get("host")) for w in snap["windows"] if flow and w.get("platform") == "hmz"
+               and w.get("status") == "busy" and os.path.realpath(w["cwd"]) == cwd}
+    if host in running or (host == "auto" and running >= {str(h) for h in allowed or hosts} & hosts):
+        print(f"an hmz run is going in {cwd} on {', '.join(sorted(running))}, and hmz holds one per directory", file=sys.stderr)
+        return 1
     if host == "auto":
-        host, cli, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts],
-                                        task_cost(text, skill), clis)
+        also: tuple[str, ...] = ()
+        if flow:
+            roles = [value.split("/")[0] for key, _, value in (one.partition("=") for one in hmz[1:]) if not key.startswith("budget.")]
+            if not roles:
+                print("auto: name the flow's roles (<role>=<cli>/<model>:<effort>), they decide the host", file=sys.stderr)
+                return 1
+            clis, also = (roles[0],), tuple(dict.fromkeys(r for r in roles if r != roles[0]))
+        host, cli, _, lines = pick_host(snap, [h for h in map(str, allowed or sorted(hosts)) if h in hosts - running],
+                                        task_cost(text, skill), clis, also)
         print("\n".join(f"auto: {x}" for x in lines), file=sys.stderr)
         if not host:
             print("auto: no account to open a card on", file=sys.stderr)
@@ -872,7 +894,6 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
     if cli == "claude" and not flow and (why := no_claude_on(host)):
         print(f"no Claude card on host {host!r} (dispatch.no_card_hosts of the fleet config): {why}", file=sys.stderr)
         return 1
-    cwd = os.path.realpath(os.path.expanduser(cwd))
     if flow and hmz[1:] and (why := hmz_setup(host, cwd, flow, hmz[1:])):
         print(f"hmz not set up: {why}", file=sys.stderr)
         return 1
