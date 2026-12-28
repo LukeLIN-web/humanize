@@ -271,10 +271,10 @@ codex_goals() {
     GOAL_MONITOR_CODEX_REVIEW_HOSTS="$HOST" HUMANIZE_FLEET_CONFIG="$TEST_DIR/no-fleet.yaml" \
     GOAL_MONITOR_CLAUDE_BIN="${CLAUDE_FAKE-/bin/true}" "$HOOK" --codex-goals "${1:-$TEST_DIR/work}" 2>&1
 }
-cp "$(command -v sleep)" "$TEST_DIR/codex"
+cp "$BASH" "$TEST_DIR/codex"; mkfifo "$TEST_DIR/idle"   # not sleep: the Rust coreutils refuse to run under another name
 goal active
 expect "no live process holds the thread: nothing" "$(codex_goals)" ""
-env -u TMUX -u TMUX_PANE "$TEST_DIR/codex" 300 9> "$CXHOME/thread-writer-locks/$CX.lock" &
+env -u TMUX -u TMUX_PANE "$TEST_DIR/codex" -c 'read -r -t 300 _ <> "$1"' codex "$TEST_DIR/idle" 9> "$CXHOME/thread-writer-locks/$CX.lock" &
 CXPID=$!
 trap 'kill "$CXPID" 2>/dev/null || true; rm -rf "$TEST_DIR"' EXIT
 sleep 0.3

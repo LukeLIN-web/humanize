@@ -220,9 +220,9 @@ serve; pkill -KILL -P $SP -x VLLM::EngineCor; wait $SP; echo "engine died: rc=$?
 serve; kill -KILL $SP
 EOF
 out=$(DRY_LINGER=1 DRY_ENGINE=1 "$BIN/run" engine -- bash engine.sh 2>&1); eq "engine: one left by a KILL of the server is reported" "$?" 97
-has "engine: and named" "$out" "^LEFT .*VLLM::EngineCore infinity"
+has "engine: and named" "$out" "^LEFT .*VLLM::EngineCore -Sc"
 out=$(cat dryrun/engine/out)
-has "engine: its name for ps and pgrep" "$out" "^engine: VLLM::EngineCor +VLLM::EngineCore infinity$"
+has "engine: its name for ps and pgrep" "$out" "^engine: VLLM::EngineCor +VLLM::EngineCore -Sc "
 has "engine: goes with the server on TERM" "$out" "^TERM rc=0 engines=0$"
 has "engine: the server ends when it dies" "$out" "^engine died: rc=1$"
 

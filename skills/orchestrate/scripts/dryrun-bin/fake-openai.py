@@ -31,6 +31,7 @@ import runpy
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,8 +156,9 @@ class Server(ThreadingHTTPServer):
 def start_engine():
     name = os.path.join(DIR, "VLLM::EngineCore")   # ps and pgrep see it, cut to 15 characters, and argv[0] in full
     if not os.path.islink(name):
-        os.symlink("/bin/sleep", name)
-    engine = subprocess.Popen(["VLLM::EngineCore", "infinity"], executable=name)
+        os.symlink(sys.executable, name)   # not sleep: the Rust coreutils refuse to run under another name
+    engine = subprocess.Popen(["VLLM::EngineCore", "-Sc", "import time; time.sleep(1e9)"], executable=name,
+                              env={**os.environ, "PYTHONHOME": f"{sys.base_prefix}:{sys.base_exec_prefix}"})
 
     def stop(*_):
         engine.kill()
