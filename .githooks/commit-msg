@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# commit-msg -- the message is published with the commit: no private name in it (private-names.py).
+exec python3 "$(dirname "$0")/private-names.py" --message "$1"

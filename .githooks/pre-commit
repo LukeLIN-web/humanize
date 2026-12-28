@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# pre-commit -- byte caps for the orchestrate pages that a session reads whole, two of them in one `cat`:
-# a Bash output over 30,000 bytes comes back as a 2 KB preview. Looks only at the staged copy of these pages.
+# pre-commit -- two checks of what is staged:
+#   1. no private name in an added line or a new file name (private-names.py; commit-msg checks the message);
+#   2. byte caps for the orchestrate pages that a session reads whole, two of them in one `cat`: a Bash output
+#      over 30,000 bytes comes back as a 2 KB preview.
 #
 # Turn it on once per clone:  git config core.hooksPath .githooks
 
@@ -11,6 +13,7 @@ skills/orchestrate/references/dry-run.md 13000
 skills/orchestrate/references/pre-launch-review-more.md 8000'
 
 rc=0
+python3 "$(dirname "$0")/private-names.py" --staged || rc=1
 while read -r page cap; do
   git diff --cached --quiet -- "$page" && continue
   size=$(git cat-file -s ":$page" 2>/dev/null) || continue   # the commit deletes the page
