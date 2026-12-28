@@ -137,7 +137,7 @@ why. `rename` types `/rename` into the card, its own when a dispatcher came up u
 waits until the board shows the new name (a card at work takes it at once: tried on Claude Code 2.1.358);
 exit 1 when another card has that name, 3 when it did not show or the card sits on a dialog. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
 the readings `auto` picks by (for a task running <skill> with --skill). `close` closes a
-card once it has handed over or stopped: a line it wrote holds HANDOFF or is, whole, a notice of a usage
+card once it has handed over or stopped (an hmz card: once its run has ended): a line it wrote holds HANDOFF or is, whole, a notice of a usage
 limit or a lost login (LIMIT: a card stopped on one can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
 typed (person_typed) or `say` typed from this card (asked_by: a request after the handover waits
@@ -725,13 +725,16 @@ def asked_by(e: dict, mine: str) -> bool:
 
 
 def open_claims(w: dict) -> list[str]:
-    """Open items of the ledger above the card's cwd still claimed under the card's name."""
-    name, d = w.get("name") or "", os.path.realpath(w.get("cwd") or "/")
+    """Open items of the ledger above the card's cwd still claimed under the card's name; an hmz card's
+    is `hmz@<host>`, since its sessions change within the run."""
+    name, d = re.escape(w.get("name") or ""), os.path.realpath(w.get("cwd") or "/")
+    if w.get("platform") == "hmz":
+        name = r"hmz@\S*" + re.escape(str(w.get("host")))
     while not os.path.isfile(os.path.join(d, LEDGER)) and d != "/":
         d = os.path.dirname(d)
     if not name or not os.path.isfile(os.path.join(d, LEDGER)):
         return []
-    mark = re.compile(r"- \[ \] \[认领 " + re.escape(name) + r"[@\] ]")
+    mark = re.compile(r"- \[ \] \[认领 " + name + r"[@\] ]")
     return [one_line(line, 80) for line in open(os.path.join(d, LEDGER), encoding="utf-8") if mark.match(line)]
 
 
@@ -756,9 +759,11 @@ def close_card(said: list[str]) -> int:
         return force_close(w, force, how or "failed")
     # a Codex card stopped on its limit writes nothing to its timeline: the notice sits in last_error while it is idle
     stuck = w.get("status") == "idle" and notice(w.get("last_error"))
+    over = w.get("platform") == "hmz" and w.get("status") == "idle" and w.get("transcript_path")
     deadline = time.time() + float(wait or 0)
     while True:  # until it can be closed: a card back at work after a limit may still write its HANDOFF
-        at, typed, acted = ({"ts": "last_error", "text": stuck}, [], []) if stuck else settled(timeline(w["key"]), mine)
+        at, typed, acted = ({"ts": "last_error", "text": stuck}, [], []) if stuck else \
+            ({"ts": "run ended"}, [], []) if over else settled(timeline(w["key"]), mine)
         if (at and not typed and not acted) or time.time() >= deadline:
             break
         time.sleep(20)

@@ -6,6 +6,8 @@ Read by `monitor-claude-goal` when the target is a Codex CLI thread with its own
 
 `--notify-only` always applies, and with no approval path: `inject.py` and `pane.py` know only Claude Code's composer, so send no key to the pane, approved or not. Skip §5 and `references/stalls.md`. Write each finding to the findings log with its evidence and the steer you would have sent, worded so that a human can paste it.
 
+A problem that needs someone to act also goes to the repo's dispatcher card, with the `say` command in your first prompt: one sentence with the thread id, what is wrong and what it affects, and the path of the findings log. Send each problem once, and nothing for a clean tick, a doubt you have not settled or the end of the goal. Log what you sent. When `say` exits non-zero it was not sent: log that and try once more at the next tick.
+
 ## Reading the target
 
 - `tick-state.py <thread-id>` returns, under `session`, the goal as Codex records it (`status`, the whole objective, tokens and seconds used) and the last turn (`turn.open`, `since`). `transcript` is the thread's rollout. `screen` is always null.

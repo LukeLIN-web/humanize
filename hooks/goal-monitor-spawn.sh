@@ -109,7 +109,8 @@
 #                             of the fleet config; none = it stays and waits for the reset)
 #   GOAL_MONITOR_TELL         (the todo-dispatch dispatch.py that tells the repo's dispatcher
 #                             card, `<repo dir>-dispatcher`, once when no host is left and the
-#                             goal runs unwatched; default the one beside the skill, empty = off)
+#                             goal runs unwatched, and each problem found in a Codex goal;
+#                             default the one beside the skill, empty = off)
 #   GOAL_MONITOR_DRYRUN       (1 = print what would be spawned/killed, act on nothing)
 #
 # SSOT: this file lives in the humanize repo (hooks/). A consuming repo that wires
@@ -488,7 +489,11 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
 
   # What differs by overseer: how the skill is reached, where the recurrence comes
   # from, and so what the teardown has to stop.
-  local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick
+  local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick tell card
+  # The dispatcher is named after the main checkout, also for a goal in a worktree of it.
+  tell="${GOAL_MONITOR_TELL-$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}"
+  top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
+  card="$(basename "${top:-$cwd}")-dispatcher"
   # What every tick after the first is told, typed by the tick driver or by a cron.
   tick="Run exactly one tick of $skill_file per §4, as monitor-claude-goal $sid $target --cadence $CADENCE $skill_args --no-schedule, with the goal from your first prompt. Re-read that file only if its sha256 differs from the one in the last checkpoint or its text is no longer in your context (e.g. after a compaction). Start from the last checkpoint in the findings log (§2.1.1), append this tick there with the file's sha256, and state the findings in your output."
   if [ "$OVERSEER" = codex ]; then
@@ -519,6 +524,10 @@ $tick
 "
     where="${target:+ Target tmux pane: $target, on this same tmux server.}"
     rules="You are an auditor: never edit files, never build, never commit, never kill a process, never send a key to the target. The findings log is your only outward action."
+    [ -n "$tell" ] && rules="${rules%.}, with one line per problem to the card that hands out the work of this repo (codex-target.md, Report only):
+
+    env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 '$tell' say '$card' '旁观者：…'
+"
     end="Never close this tmux session yourself, not even when the work looks finished: log that verdict. $(basename "${BASH_SOURCE[0]}") --codex-goals closes it once the goal is no longer active or its Codex process is gone."
   else
     where="${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.}"
@@ -560,7 +569,7 @@ EOF
   # it is also how the driver stops Codex for a move.
   # CLAUDE_GOAL_MONITOR keeps this hook out of the overseer; CODEX_GOAL_MONITOR keeps
   # Codex's own goal hook out of a Codex one.
-  local bin who tell driver="" opts=() extra=()
+  local bin who driver="" opts=() extra=()
   if [ "$OVERSEER" = codex ]; then
     bin="$codex_bin"
     opts=(-m "$model")
@@ -571,10 +580,7 @@ EOF
     read -ra extra <<< "$CODEX_ARGS"
     opts+=("${extra[@]}")
     who="Codex $model${effort:+ $effort}"
-    # The dispatcher is named after the main checkout, also for a goal in a worktree of it.
-    tell="${GOAL_MONITOR_TELL-$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}"
-    top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
-    driver="GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS GOAL_MONITOR_TELL='$tell' GOAL_MONITOR_TELL_CARD='$(basename "${top:-$cwd}")-dispatcher' bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
+    driver="GOAL_MONITOR_SESSION_TICKS=$SESSION_TICKS GOAL_MONITOR_TELL='$tell' GOAL_MONITOR_TELL_CARD='$card' bash '$HERE/$(basename "${BASH_SOURCE[0]}")' --drive '$mon' $secs '$state_dir' '${GOAL_MONITOR_CODEX_HOSTS-$(fleet_hosts codex_hosts)}'"
   else
     bin="$claude_bin"
     path_pre=""

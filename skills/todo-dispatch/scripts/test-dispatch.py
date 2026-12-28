@@ -1054,6 +1054,22 @@ class Cards(unittest.TestCase):
         rc, out = self.cli("close", "proj-w05")
         self.assertEqual((rc, json.loads(out)["closed"], BOARD.closed), (0, True, ["h2:5"]))
 
+    def test_close_an_hmz_card_once_its_run_ended_and_its_claim_is_gone(self):
+        ledger = os.path.join(PROJ, dispatch.LEDGER)
+        os.makedirs(os.path.dirname(ledger), exist_ok=True)
+        self.addCleanup(lambda: os.path.exists(ledger) and os.remove(ledger))
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "ok")]]
+        BOARD.windows["h2:5"].update(platform="hmz", name=None, cwd=PROJ, status="busy", transcript_path="/h/epic.jsonl")
+        with open(ledger, "w") as f:
+            f.write("- [ ] [认领 hmz@h2 12-27 20:00] item\n- [ ] [认领 hmz@h3 12-27 20:00] another host's\n")
+        self.assertEqual((self.cli("close", "h2:5")[0], BOARD.closed), (5, []))  # still running
+        BOARD.windows["h2:5"]["status"] = "idle"
+        rc, out = self.cli("close", "h2:5")
+        self.assertEqual((rc, len(json.loads(out)["claims"]), BOARD.closed), (5, 1, []))
+        with open(ledger, "w") as f:
+            f.write("- [ ] [认领 hmz@h3 12-27 20:00] another host's\n")
+        self.assertEqual((self.cli("close", "h2:5")[0], BOARD.closed), (0, ["h2:5"]))
+
     def test_close_refuses_without_a_handoff_or_after_input_or_tool_calls(self):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "做完了")]]
         rc, out = self.cli("close", "h2:5")

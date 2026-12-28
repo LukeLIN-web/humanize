@@ -284,6 +284,7 @@ expect "  told what it watches" "$out" "of a DIFFERENT Codex CLI session"
 expect "  pointed at the skill and its Codex page" "$out" "^Read /.*/monitor-claude-goal/SKILL.md .* references/codex-target.md"
 expect "  report only, and no Codex review leg" "$out" "^/monitor-claude-goal $CX  --cadence 1h --notify-only$"
 expect "  given the objective" "$out" '^ship "it"$'
+expect "  and one line per problem to the repo's dispatcher card" "$out" "dispatch.py' say '$(basename "$CXPROJ")-dispatcher' '旁观者：…'$"
 expect "  with a cron prompt that names the skill file, not a slash command" "$out" "^Run exactly one tick of /.*/monitor-claude-goal/SKILL.md .* --notify-only --no-schedule, "
 expect "  that never closes itself" "$out" "^Never close this tmux session yourself"
 if printf '%s' "$out" | grep -Eq 'SELF-TEARDOWN|injection'; then
