@@ -10,6 +10,8 @@
 #                        the idle notification and SessionStart: set -> spawn,
 #                        met / impossible / cleared / never set -> tear down the
 #                        overseer spawned for it, and only that one
+#   a Codex goal         --codex-goals: an active goal gets a Claude overseer, any other
+#                        state or a gone process closes it, others' goals are left alone
 #   the overseer         Codex CLI by default, with its tick driver; Claude Code on
 #                        request, with the Codex review leg only it takes
 #   the tick driver      moves a Codex overseer to another host on a usage limit, and
@@ -239,6 +241,85 @@ transcript "$SET"
 out="$(printf '{"hook_event_name":"Stop","session_id":"%s","transcript_path":"%s"}' "$SID" "$TRANSCRIPT" \
   | CLAUDE_GOAL_MONITOR=x TMPDIR="$TEST_DIR" GOAL_MONITOR_DRYRUN=1 "$HOOK" 2>&1)"
 expect "an overseer's own session never spawns one" "$out" ""
+
+echo "== a Codex goal (goals_1.sqlite, a live process named codex)"
+CX="01a2ba9e-ddec-7c92-b7c2-54a24a3fc3f3"
+CXMON="mon-01a2ba9e-ddec"
+CXHOME="$TEST_DIR/codex-home"
+CXPROJ="$TEST_DIR/work/proj"
+mkdir -p "$CXHOME/sessions/2026/12/27" "$CXHOME/thread-writer-locks" "$CXPROJ"
+CXROLL="$CXHOME/sessions/2026/12/27/rollout-2026-12-27T19-08-23-$CX.jsonl"
+jq -nc --arg cwd "$CXPROJ" '{type: "session_meta", payload: {cwd: $cwd}}' > "$CXROLL"
+# goal STATUS — the thread's goal row in that state; no STATUS, no row (cleared).
+goal() {
+  python3 - "$CXHOME/goals_1.sqlite" "$CX" "${1:-}" <<'PY'
+import sqlite3, sys
+db, thread, status = sys.argv[1:]
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE IF NOT EXISTS thread_goals (thread_id TEXT, objective TEXT, status TEXT,"
+            " tokens_used INTEGER, time_used_seconds INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER)")
+con.execute("DELETE FROM thread_goals")
+if status:
+    con.execute("INSERT INTO thread_goals VALUES (?, 'ship \"it\"\nin two steps', ?, 1, 1, 1, 1)", (thread, status))
+con.commit()
+PY
+}
+# codex_goals [DIR] — one run over the goals under DIR.
+codex_goals() {
+  env -u CLAUDE_GOAL_MONITOR -u CLAUDE_PROJECT_DIR CODEX_HOME="$CXHOME" \
+    TMPDIR="$TEST_DIR" TMUX_TMPDIR="$TEST_DIR/tmux" GOAL_MONITOR_DRYRUN="${DRY-1}" \
+    GOAL_MONITOR_CODEX_REVIEW_HOSTS="$HOST" HUMANIZE_FLEET_CONFIG="$TEST_DIR/no-fleet.yaml" \
+    GOAL_MONITOR_CLAUDE_BIN="${CLAUDE_FAKE-/bin/true}" "$HOOK" --codex-goals "${1:-$TEST_DIR/work}" 2>&1
+}
+cp "$(command -v sleep)" "$TEST_DIR/codex"
+goal active
+expect "no live process holds the thread: nothing" "$(codex_goals)" ""
+env -u TMUX -u TMUX_PANE "$TEST_DIR/codex" 300 9> "$CXHOME/thread-writer-locks/$CX.lock" &
+CXPID=$!
+trap 'kill "$CXPID" 2>/dev/null || true; rm -rf "$TEST_DIR"' EXIT
+sleep 0.3
+out="$(codex_goals)"
+expect "an active goal gets a Claude overseer" "$out" "session=$CXMON kind=/goal overseer=claude cwd=$CXPROJ "
+expect "  told what it watches" "$out" "of a DIFFERENT Codex CLI session"
+expect "  pointed at the skill and its Codex page" "$out" "^Read /.*/monitor-claude-goal/SKILL.md .* references/codex-target.md"
+expect "  report only, and no Codex review leg" "$out" "^/monitor-claude-goal $CX  --cadence 1h --notify-only$"
+expect "  given the objective" "$out" '^ship "it"$'
+expect "  with a cron prompt that names the skill file, not a slash command" "$out" "^Run exactly one tick of /.*/monitor-claude-goal/SKILL.md .* --notify-only --no-schedule, "
+expect "  that never closes itself" "$out" "^Never close this tmux session yourself"
+if printf '%s' "$out" | grep -Eq 'SELF-TEARDOWN|injection'; then
+  fail "  and hears nothing of keys or self-teardown"
+else
+  pass "  and hears nothing of keys or self-teardown"
+fi
+expect "a goal outside the given directories is someone else's" "$(codex_goals "$TEST_DIR/work/pro")" ""
+goal usage_limited
+expect "a goal that is not active: nothing" "$(codex_goals)" ""
+echo "$CX " > "$STATE_DIR/$CXMON.native"
+expect "  and its overseer goes" "$(codex_goals)" "would kill tmux session '$CXMON' \(the Codex goal is no longer active"
+goal
+expect "a cleared goal's overseer goes" "$(codex_goals)" "would kill tmux session '$CXMON'"
+touch "$MARKER"
+if codex_goals | grep -q "'$MON'"; then fail "a Claude session's overseer is left alone"; else pass "a Claude session's overseer is left alone"; fi
+rm -f "$MARKER" "$STATE_DIR/$CXMON.native"
+goal active
+echo "$CX " > "$STATE_DIR/$CXMON.native"
+mv "$CXHOME/goals_1.sqlite" "$CXHOME/kept"; echo "not a database, and longer than its header" > "$CXHOME/goals_1.sqlite"
+if codex_goals | grep -q "would kill"; then fail "a database it cannot read tears nothing down"; else pass "a database it cannot read tears nothing down"; fi
+mv "$CXHOME/kept" "$CXHOME/goals_1.sqlite"; rm -f "$STATE_DIR/$CXMON.native"
+
+# For real, on this test's own tmux server.
+printf '#!/bin/sh\nexec sleep 300\n' > "$TEST_DIR/claude-fake"; chmod +x "$TEST_DIR/claude-fake"
+cxtm() { env -u TMUX TMUX_TMPDIR="$TEST_DIR/tmux" tmux "$@" 2>/dev/null; }
+expect "it starts" "$(DRY=0 CLAUDE_FAKE="$TEST_DIR/claude-fake" codex_goals)" "overseer \(Claude Code\) started in tmux session '$CXMON'"
+expect "  and leaves word of its thread" "$(cat "$STATE_DIR/$CXMON.native")" "^$CX "
+expect "a second run changes nothing" "$(DRY=0 CLAUDE_FAKE="$TEST_DIR/claude-fake" codex_goals)" ""
+goal complete
+expect "a complete goal closes it" "$(DRY=0 codex_goals)" "overseer '$CXMON' stopped"
+if cxtm has-session -t "=$CXMON"; then fail "  its tmux session is gone"; else pass "  its tmux session is gone"; fi
+goal active; DRY=0 CLAUDE_FAKE="$TEST_DIR/claude-fake" codex_goals > /dev/null
+kill "$CXPID"; wait "$CXPID" 2>/dev/null || true
+expect "a Codex that exits closes it too" "$(DRY=0 codex_goals)" "overseer '$CXMON' stopped"
+cxtm kill-server || true
 
 echo "== a usage limit moves the overseer (a real tmux server; codex and ssh are fakes)"
 # ssh [-opts] HOST CMD: runs CMD here, as if on HOST. codex: records the host it ran

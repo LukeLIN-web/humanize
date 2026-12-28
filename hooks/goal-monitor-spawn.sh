@@ -13,7 +13,10 @@
 # THIS session — so a goal run always gets reviewed while it runs, without the human
 # remembering to start a watcher.
 #
-# The overseer is Codex CLI, gpt-6-astra at high effort (user 2026-10-19);
+# A Codex CLI session's own `/goal` gets an overseer too, from
+# `goal-monitor-spawn.sh --codex-goals DIR...` (below), not from a hook event.
+#
+# The overseer of a Claude session is Codex CLI, gpt-6-astra at high effort (user 2026-10-19);
 # GOAL_MONITOR_OVERSEER=claude brings back the Claude Code one. Codex CLI has no
 # scheduler (SKILL.md §6), so a Codex overseer gets a second window running this
 # script as its tick driver (`--drive`, below), which types each tick into its pane.
@@ -77,7 +80,8 @@
 #
 # Tunable via env:
 #   GOAL_MONITOR_DISABLE      (1 = hook off)
-#   GOAL_MONITOR_OVERSEER     (default codex — Codex CLI; claude = Claude Code)
+#   GOAL_MONITOR_OVERSEER     (default codex — Codex CLI; claude = Claude Code. A Codex
+#                             goal's overseer is always Claude Code)
 #   GOAL_MONITOR_CADENCE      (default 1h — overseer tick interval; Ns, Nm or Nh)
 #   GOAL_MONITOR_SESSION_TICKS (default 6 — ticks one Codex overseer session runs before
 #                             the tick driver starts a fresh one in its place; 0 = never)
@@ -122,6 +126,36 @@ if [ -n "${TMUX:-}" ]; then
   sock="${TMUX%%,*}"
   TM=(tmux -S "$sock")
   TM_STR="tmux -S '$sock'"
+fi
+
+state_dir="${TMPDIR:-/tmp}/claude-goal-monitor"
+
+# Overseers for Codex goals: `goal-monitor-spawn.sh --codex-goals DIR...`, run every few
+# minutes on each host (cron). It makes the overseers match the goals Codex itself has on
+# record: one for every active goal of a live Codex process working under a DIR, none for
+# a goal that is complete, cleared, paused, blocked or out of quota, or whose process is
+# gone. Codex has hooks, but they don't fit: one goal turn can run for a day without a
+# Stop, and a hook nobody has trusted yet on a host opens every new Codex session there on
+# a review dialog.
+# Each difference goes through this script again as an event, CodexGoal or CodexGoalEnd,
+# with the target's own TMUX and TMUX_PANE, as a hook of that session would have them.
+if [ "${1:-}" = "--codex-goals" ]; then
+  shift
+  export PATH="$HOME/.local/bin:$PATH"   # cron's has neither claude nor jq
+  self="${BASH_SOURCE[0]}"
+  # A failed read must end here: an empty list would tear every overseer down.
+  rows="$(python3 "$(dirname "$self")/../skills/monitor-claude-goal/scripts/codex_thread.py" goals "$@")" || exit 1
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    TMUX="$(jq -r .tmux <<< "$row")" TMUX_PANE="$(jq -r .tmux_pane <<< "$row")" bash "$self" <<< "$row"
+  done <<< "$rows"
+  for mark in "$state_dir"/mon-*.native; do
+    [ -s "$mark" ] || continue   # empty: a Claude session's /goal
+    read -r sid server < "$mark"
+    [[ "$rows" == *"\"session_id\": \"$sid\""* ]] && continue
+    TMUX="$server" bash "$self" <<< "{\"hook_event_name\": \"CodexGoalEnd\", \"session_id\": \"$sid\"}"
+  done
+  exit 0
 fi
 
 # The tick driver of a Codex overseer: `goal-monitor-spawn.sh --drive MON SECONDS DIR HOSTS`,
@@ -284,10 +318,25 @@ command -v jq >/dev/null 2>&1 || die "jq not on PATH ($PATH)"
 command -v python3 >/dev/null 2>&1 || die "python3 not on PATH ($PATH)"
 command -v tmux >/dev/null 2>&1 || die "tmux not on PATH ($PATH)"
 
+payload="$(cat)"
+get() { printf '%s' "$payload" | jq -r "$1 // empty" 2>/dev/null; }
+event="$(get '.hook_event_name')"
+sid="$(get '.session_id')"
+
+# The CLI of the session being watched. The overseer is the other one, so it does not
+# spend the quota the goal runs on (user 2026-12-27). A Codex goal's only reports: what
+# types into a pane (inject.py, pane.py) knows Claude Code's composer alone.
 OVERSEER="${GOAL_MONITOR_OVERSEER:-codex}"
+SKILL_ARGS="${GOAL_MONITOR_SKILL_ARGS:---approve-safe-destructive}"
+watched="Claude Code"
+mon="mon-${sid:0:8}"
+case "$event" in
+  CodexGoal*)
+    watched="Codex CLI" OVERSEER=claude SKILL_ARGS="--notify-only"
+    mon="mon-${sid:0:13}" ;;   # a thread id opens with its start time: 8 digits last 65 s
+esac
 CADENCE="${GOAL_MONITOR_CADENCE:-1h}"
 SESSION_TICKS="${GOAL_MONITOR_SESSION_TICKS:-6}"
-SKILL_ARGS="${GOAL_MONITOR_SKILL_ARGS:---approve-safe-destructive}"
 CODEX_MODEL="${GOAL_MONITOR_CODEX_MODEL:-gpt-6-astra:high}"
 CODEX_ARGS="${GOAL_MONITOR_CODEX_ARGS:---dangerously-bypass-approvals-and-sandbox}"
 CLAUDE_ARGS="${GOAL_MONITOR_CLAUDE_ARGS:---permission-mode bypassPermissions}"
@@ -296,23 +345,17 @@ case "$OVERSEER" in
   *) die "GOAL_MONITOR_OVERSEER=$OVERSEER: want codex or claude" ;;
 esac
 
-payload="$(cat)"
-get() { printf '%s' "$payload" | jq -r "$1 // empty" 2>/dev/null; }
-
-event="$(get '.hook_event_name')"
-sid="$(get '.session_id')"
 cwd="$(get '.cwd')"
 [ -n "$cwd" ] || cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
 transcript="$(get '.transcript_path')"
 transcript="${transcript/#\~/$HOME}"
 [ -n "$sid" ] || exit 0
 
-mon="mon-${sid:0:8}"
-state_dir="${TMPDIR:-/tmp}/claude-goal-monitor"
 pfile="$state_dir/$mon.prompt"
 # A Codex overseer's tick, which its driver types in (see drive()).
 tfile="$state_dir/$mon.tick"
-# Present while the overseer watches a `/goal`, which then decides when it goes.
+# Present while the overseer watches a `/goal`, which then decides when it goes. For a
+# Codex goal it holds the thread id and the target's $TMUX, which --codex-goals reads.
 native="$state_dir/$mon.native"
 # What window 0 runs (written by spawn()), and the host the driver moves it to.
 rfile="$state_dir/$mon.run"
@@ -345,7 +388,7 @@ spawn() {
   local target="" skill_args="$SKILL_ARGS"
   [ -n "${TMUX_PANE:-}" ] && target="$("${TM[@]}" display-message -p -t "$TMUX_PANE" \
     '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null)"
-  [ -n "$target" ] || skill_args="$skill_args --notify-only"
+  [ -n "$target" ] || [[ "$skill_args" == *--notify-only* ]] || skill_args="$skill_args --notify-only"
 
   # Host lists: goal_monitor.KEY of the fleet config, unless the env var is set — `-`
   # rather than `:-`, so an explicitly empty one means none, everywhere.
@@ -362,19 +405,32 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   local host hosts
   host="$(hostname -s 2>/dev/null)"
   hosts="${GOAL_MONITOR_CODEX_REVIEW_HOSTS-$(fleet_hosts codex_review_hosts)}"
-  if [ "$OVERSEER" = claude ] && [ -n "$host" ]; then
+  if [ "$OVERSEER" = claude ] && [ "$watched" = "Claude Code" ] && [ -n "$host" ]; then
     case " $hosts " in
       *" $host "*) skill_args="$skill_args --codex-review ${GOAL_MONITOR_CODEX_REVIEW_MODEL:-gpt-6.1-sol:high}" ;;
     esac
   fi
 
-  local claude_bin codex_bin skill_file model effort secs path_pre p l top trust
+  local claude_bin codex_bin skill_file="" model effort secs path_pre p l top trust
   [[ "$CADENCE" =~ ^[1-9][0-9]*[hms]?$ ]] || die "GOAL_MONITOR_CADENCE=$CADENCE: the hook wants Ns, Nm or Nh"
   case "$CADENCE" in
     *h) secs=$(( ${CADENCE%h} * 3600 )) ;;
     *m) secs=$(( ${CADENCE%m} * 60 )) ;;
     *)  secs="${CADENCE%s}" ;;
   esac
+  # Codex has no Skill tool, and a Codex goal's overseer needs the copy beside this
+  # script, which knows Codex targets: their prompts name the SKILL.md to read.
+  if [ "$OVERSEER" = codex ] || [ "$watched" = "Codex CLI" ]; then
+    for skill_file in "${GOAL_MONITOR_SKILL_FILE:-}" "$HERE/../skills/monitor-claude-goal/SKILL.md" \
+        "$HOME/.claude/skills/monitor-claude-goal/SKILL.md" \
+        "$HOME/.codex/skills/monitor-claude-goal/SKILL.md" \
+        "$HOME/.agents/skills/monitor-claude-goal/SKILL.md"; do
+      [ -n "$skill_file" ] && [ -r "$skill_file" ] && break
+      skill_file=""
+    done
+    [ -n "$skill_file" ] || die "monitor-claude-goal SKILL.md not found; set GOAL_MONITOR_SKILL_FILE"
+    skill_file="$(readlink -f "$skill_file")"
+  fi
   if [ "$OVERSEER" = codex ]; then
     codex_bin="${GOAL_MONITOR_CODEX_BIN:-$(command -v codex 2>/dev/null)}"
     [ -z "$codex_bin" ] && [ -x "$HOME/.local/bin/codex" ] && codex_bin="$HOME/.local/bin/codex"
@@ -390,17 +446,6 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
       case "$l" in /*) p="$l" ;; *) p="$(dirname "$p")/$l" ;; esac
       path_pre="$path_pre:$(dirname "$p")"
     done
-
-    # Codex has no Skill tool: the prompt names the SKILL.md to read.
-    for skill_file in "${GOAL_MONITOR_SKILL_FILE:-}" "$HERE/../skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.claude/skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.codex/skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.agents/skills/monitor-claude-goal/SKILL.md"; do
-      [ -n "$skill_file" ] && [ -r "$skill_file" ] && break
-      skill_file=""
-    done
-    [ -n "$skill_file" ] || die "monitor-claude-goal SKILL.md not found; set GOAL_MONITOR_SKILL_FILE"
-    skill_file="$(readlink -f "$skill_file")"
 
     model="${CODEX_MODEL%%:*}"
     effort=""
@@ -430,7 +475,10 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   [ -n "$clean" ] && goal_head="$clean"
 
   local intro label
-  if [ "$kind" = "/goal" ]; then
+  if [ "$watched" = "Codex CLI" ]; then
+    intro="It was started with Codex's own \`/goal\`: Codex keeps working until it marks the goal complete. tick-state.py returns the goal's status and its whole text. The objective is:"
+    label="goal objective"
+  elif [ "$kind" = "/goal" ]; then
     intro="It was started with Claude Code's own \`/goal\`: after every turn the CLI checks the condition below and keeps the session working until it holds, recording each verdict in the target transcript as a \`goal_status\` entry. This hook closes you once the goal is met, judged impossible or cleared. The condition is:"
     label="goal condition"
   else
@@ -440,7 +488,9 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
 
   # What differs by overseer: how the skill is reached, where the recurrence comes
   # from, and so what the teardown has to stop.
-  local invoke recur unsched="" last="(3)" closes="this pane"
+  local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick
+  # What every tick after the first is told, typed by the tick driver or by a cron.
+  tick="Run exactly one tick of $skill_file per §4, as monitor-claude-goal $sid $target --cadence $CADENCE $skill_args --no-schedule, with the goal from your first prompt. Re-read that file only if its sha256 differs from the one in the last checkpoint or its text is no longer in your context (e.g. after a compaction). Start from the last checkpoint in the findings log (§2.1.1), append this tick there with the file's sha256, and state the findings in your output."
   if [ "$OVERSEER" = codex ]; then
     invoke="Read $skill_file — the monitor-claude-goal skill — and follow it exactly, as if the human had run:
 
@@ -448,7 +498,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     recur="You are Codex CLI, which has no scheduler of its own (§6): window 1 of this tmux session is a tick driver that types a \`--no-schedule\` tick into this pane every $CADENCE. Run one tick now and create no recurrence yourself. Write every tick to the findings log (§2.1.1), not only to your output."
     last="(2)"
     closes="this pane, and the tick driver in window 1 with it"
-    printf '%s' "Tick from the driver in window 1 of this tmux session, every $CADENCE — create no recurrence of your own. Run exactly one tick of $skill_file per §4, as monitor-claude-goal $sid $target --cadence $CADENCE $skill_args --no-schedule, with the goal from your first prompt. Re-read that file only if its sha256 differs from the one in the last checkpoint or its text is no longer in your context (e.g. after a compaction). Start from the last checkpoint in the findings log (§2.1.1), append this tick there with the file's sha256, and state the findings in your output. True terminal only (§6.1): log the verdict, then as your final action run $TM_STR kill-session -t '=$mon'" \
+    printf '%s' "Tick from the driver in window 1 of this tmux session, every $CADENCE — create no recurrence of your own. $tick True terminal only (§6.1): log the verdict, then as your final action run $TM_STR kill-session -t '=$mon'" \
       > "$tfile" || die "cannot write $tfile"
   else
     invoke="Invoke the monitor-claude-goal skill (Skill tool, skill: \"monitor-claude-goal\") and follow it exactly, as if the human had run:
@@ -457,22 +507,41 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     recur="Run one tick now, then self-schedule the recurring cron per §6."
     unsched="(2) CronDelete your cron, "
   fi
+  if [ "$watched" = "Codex CLI" ]; then
+    invoke="Read $skill_file — the monitor-claude-goal skill — and its references/codex-target.md, and follow them exactly, as if the human had run:
+
+/monitor-claude-goal $sid $target --cadence $CADENCE $skill_args"
+    # Not a slash command: that would load the installed copy of the skill, not this one.
+    recur="Run one tick now, then create one recurring cron (CronCreate, every $CADENCE) with exactly this prompt:
+
+$tick
+
+"
+    where="${target:+ Target tmux pane: $target, on this same tmux server.}"
+    rules="You are an auditor: never edit files, never build, never commit, never kill a process, never send a key to the target. The findings log is your only outward action."
+    end="Never close this tmux session yourself, not even when the work looks finished: log that verdict. $(basename "${BASH_SOURCE[0]}") --codex-goals closes it once the goal is no longer active or its Codex process is gone."
+  else
+    where="${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.}"
+    early="; stop it early with: goal cancel"
+    rules="You are an auditor: never edit files, never build, never commit, never kill a process — gated keystroke injection into the target's pane is your only outward action."
+    end="SELF-TEARDOWN (§6.1 true terminal, required): when — and only when — you reach a true terminal, i.e. the target's \`goal\` work is **genuinely complete** (idle-and-done) or the target session is **gone**, wind yourself down in this order: (1) write the terminal verdict to the findings log and state it in your tick output, $unsched$last as your final action run
+
+    $TM_STR kill-session -t '=$mon'
+
+which closes YOUR OWN tmux session ($closes). That is self-teardown of the watcher, not an action against the target — it is the one exception to \"never kill a process\", and it is what stops a finished run from leaving a dead overseer session behind. Never do it while the run is merely stalled, wedged, blocked, rate-limited, or idle-but-unfinished (§5.1–§5.6): those are all resumable and need you alive."
+  fi
   cat > "$pfile" <<EOF || die "cannot write $pfile"
 $invoke
 
-You are the read-only third-party overseer of a DIFFERENT Claude Code session that is on a long autonomous \`goal\` run. Target session id: $sid. Target cwd: $cwd.${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.} $intro
+You are the read-only third-party overseer of a DIFFERENT $watched session that is on a long autonomous \`goal\` run. Target session id: $sid. Target cwd: $cwd.$where $intro
 
 --- $label (truncated) ---
 $goal_head
 --- end ---
 
-$recur You are an auditor: never edit files, never build, never commit, never kill a process — gated keystroke injection into the target's pane is your only outward action.
+$recur $rules
 
-SELF-TEARDOWN (§6.1 true terminal, required): when — and only when — you reach a true terminal, i.e. the target's \`goal\` work is **genuinely complete** (idle-and-done) or the target session is **gone**, wind yourself down in this order: (1) write the terminal verdict to the findings log and state it in your tick output, $unsched$last as your final action run
-
-    $TM_STR kill-session -t '=$mon'
-
-which closes YOUR OWN tmux session ($closes). That is self-teardown of the watcher, not an action against the target — it is the one exception to "never kill a process", and it is what stops a finished run from leaving a dead overseer session behind. Never do it while the run is merely stalled, wedged, blocked, rate-limited, or idle-but-unfinished (§5.1–§5.6): those are all resumable and need you alive.
+$end
 EOF
 
   # What window 0 runs, written to $rfile: the overseer, started again on the host the
@@ -605,12 +674,16 @@ RUN
     "${TM[@]}" kill-session -t "=$mon" 2>/dev/null
     die "tmux new-window failed for the tick driver of '$mon'"
   fi
-  [ "$kind" = "/goal" ] && : > "$native"
+  if [ "$watched" = "Codex CLI" ]; then
+    printf '%s %s\n' "$sid" "${TMUX:-}" > "$native"
+  elif [ "$kind" = "/goal" ]; then
+    : > "$native"
+  fi
   printf '%s\t%s\t%s\t%s\n' "$(date -Is 2>/dev/null)" "$mon" "$sid" "${target:-no-tmux}" \
     >> "$state_dir/spawn.log" 2>/dev/null
 
   # UserPromptSubmit and SessionStart stdout is added to the session as context.
-  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, first check in $CADENCE, then every $CADENCE). It closes itself when the goal is done; stop it early with: goal cancel"
+  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, first check in $CADENCE, then every $CADENCE). It closes itself when the goal is done$early"
 }
 
 # The last goal_status entry the CLI wrote into the transcript, as one compact JSON
@@ -633,6 +706,12 @@ case "$event" in
     exit 0 ;;
   Notification)
     [ "$(get '.notification_type')" = "idle_prompt" ] || exit 0 ;;
+  CodexGoal)
+    spawn /goal "$(get '.objective')"
+    exit 0 ;;
+  CodexGoalEnd)
+    teardown "the Codex goal is no longer active, or its process is gone"
+    exit 0 ;;
 esac
 
 if [ "$event" = "UserPromptSubmit" ]; then

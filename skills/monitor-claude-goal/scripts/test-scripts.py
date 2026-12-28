@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for transcript-delta.py, pane.py, tick-state.py and inject.py.
+"""Tests for transcript-delta.py, pane.py, tick-state.py, codex_thread.py and inject.py.
 
     python3 scripts/test-scripts.py          # exit 0 = all pass
 
@@ -11,6 +11,7 @@ import json
 import os
 import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -365,6 +366,57 @@ def test_inject(tmp):
     tm("kill-server")
 
 
+def test_codex(tmp):
+    """A Codex thread: its rollout through transcript-delta.py, its goal and turn through tick-state.py."""
+    thread, home = "01a2ba9e-ddec-7c92-b7c2-54a24a3fc3f3", os.path.join(tmp, "codex")
+    day = os.path.join(home, "sessions", "2026", "12", "27")
+    os.makedirs(day)
+    path = os.path.join(day, f"rollout-2026-12-27T19-08-23-{thread}.jsonl")
+
+    def ev(**p):
+        return {"timestamp": "2026-12-28T03:08:40.000Z", "type": "event_msg", "payload": p}
+
+    def item(**it):
+        return ev(type="item_completed", item=it)
+    recs = [
+        {"timestamp": "", "type": "session_meta", "payload": {"id": thread, "cwd": tmp}},
+        ev(type="thread_goal_updated", goal={"status": "active", "objective": "ship it"}),
+        ev(type="task_started", turn_attribution={"turn_trigger": "goal"}),
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"text": "twice"}]}},
+        item(type="UserMessage", content=[{"type": "text", "text": "only seed 0"}]),
+        item(type="AgentMessage", content=[{"type": "Text", "text": "on it"}]),
+        item(type="CommandExecution", command=["/bin/bash", "-lc", "make eval\necho"], exit_code=0, aggregated_output="fine"),
+        item(type="CommandExecution", command=["/bin/bash", "-lc", "make x"], exit_code=2, aggregated_output="No rule"),
+        item(type="FileChange", status="completed", changes={"/a.py": {}, "/b.py": {}}),
+        item(type="SubAgentActivity", kind="started", agent_path="/root/train", agent_thread_id="T2"),
+    ]
+    with open(path, "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in recs)
+    run = lambda *a: subprocess.run([sys.executable, os.path.join(HERE, a[0]), *a[1:]], capture_output=True, text=True,
+                                    env={**os.environ, "CODEX_HOME": home})
+    out = run("transcript-delta.py", path).stdout
+    got = [line.split(" ", 2)[2] for line in out.splitlines() if " @" in line]
+    check("codex delta: one item per message, command, change and subagent step", got == [
+        "GOAL status=active ship it", "SYS turn started by goal", "USER only seed 0", "SAY on it", "TOOL sh make eval",
+        "TOOL sh make x", "ERROR exit 2: No rule", "TOOL edit (completed) /a.py /b.py",
+        "NOTE subagent /root/train started, thread T2"], out)
+    at = next(line for line in out.splitlines() if "make eval" in line).split("@")[1].split()[0]
+    raw = run("transcript-delta.py", path, "--raw", at).stdout
+    check("codex delta: --raw prints the whole command and its output", "echo" in raw and "aggregated_output: fine" in raw, raw)
+
+    con = sqlite3.connect(os.path.join(home, "goals_1.sqlite"))
+    con.execute("CREATE TABLE thread_goals (thread_id, objective, status, tokens_used, time_used_seconds, created_at_ms, updated_at_ms)")
+    con.execute("INSERT INTO thread_goals VALUES (?, 'ship it', 'active', 5, 6, 1000, 2000)", (thread,))
+    con.commit()
+    con.close()
+    state = json.loads(run("tick-state.py", thread).stdout)
+    s = state["session"]
+    check("codex tick-state: goal, open turn, cwd and rollout",
+          s["goal"]["status"] == "active" and s["goal"]["objective"] == "ship it" and s["turn"]["open"]
+          and s["cwd"] == tmp and state["transcript"]["path"] == path and state["screen"] is None, state)
+    check("codex rollout: found by thread id", run("codex_thread.py", "rollout", thread).stdout.strip() == path)
+
+
 def main():
     if sys.argv[1:2] == ["--mock"]:
         return mock(sys.argv[2])
@@ -373,6 +425,7 @@ def main():
         test_transcript_delta(tmp)
         test_pane()
         test_checkpoint(tmp)
+        test_codex(tmp)
         if shutil.which("tmux"):
             test_inject(tmp)
         else:

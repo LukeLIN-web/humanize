@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print what a Claude Code transcript gained after a byte offset, one item per record.
+"""Print what a Claude Code transcript or a Codex rollout gained after a byte offset, one item per record.
 
 usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N] [--max-chars N]
        transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N]
@@ -20,6 +20,10 @@ Items (each prefixed with the record time and @<byte offset of the record>, the 
   NOTE     a task notification (background job or Monitor event), its summary
   GOAL     a goal_status record: met and the condition's head
   SYS      a system notice (API retry, compaction, ...)
+In a Codex rollout: USER is any prompt (Codex does not record who typed it), TOOL a finished
+command, file change or search (one that is still running is not there yet), ERROR a command
+that exited non-zero with the end of its output, NOTE what a subagent did, GOAL the goal's
+status, SYS a turn's start and end, a compaction or an error.
 The last line is END with the offset to pass next tick, the file size and mtime.
 A trailing line still being written is left for the next tick.
 Output stops at a record boundary once --max-chars is reached (a page fits one tool
@@ -74,6 +78,9 @@ def result_text(content):
 def items(d, width):
     """Yield (tag, text) for one transcript record."""
     t = d.get("type")
+    if t == "event_msg":
+        yield from codex_items(d.get("payload") or {}, width)
+        return
     if t == "user":
         c = (d.get("message") or {}).get("content")
         if isinstance(c, str):
@@ -118,6 +125,47 @@ def items(d, width):
             yield "SYS", f"{sub}: " + one_line(d.get("content") or "", width)
 
 
+def codex_text(content):
+    return "\n".join(c.get("text") or "" for c in content or [] if isinstance(c, dict))
+
+
+def codex_items(p, width):
+    """Yield (tag, text) for one event_msg payload of a Codex rollout. The response_item
+    records repeat the same messages and calls in the model's own format."""
+    t = p.get("type")
+    if t == "thread_goal_updated":
+        g = p.get("goal") or {}
+        yield "GOAL", f"status={g.get('status')} " + one_line(g.get("objective", ""), width)
+    elif t == "task_started":
+        yield "SYS", f"turn started by {(p.get('turn_attribution') or {}).get('turn_trigger')}"
+    elif t == "task_complete":
+        yield "SYS", "turn complete"
+    elif t in ("turn_aborted", "error", "stream_error", "warning"):
+        yield "SYS", f"{t}: " + one_line(p.get("message") or p.get("reason") or "", width)
+    if t != "item_completed":
+        return
+    it = p.get("item") or {}
+    kind = it.get("type")
+    if kind == "UserMessage":
+        yield "USER", block(codex_text(it.get("content")), TEXT_CAP)
+    elif kind == "AgentMessage":
+        yield "SAY", block(codex_text(it.get("content")), TEXT_CAP)
+    elif kind == "CommandExecution":
+        cmd = it.get("command") or [""]
+        yield "TOOL", "sh " + tool_summary("sh", {"command": cmd[-1] if isinstance(cmd, list) else cmd}, width)
+        if it.get("exit_code"):
+            tail = str(it.get("aggregated_output") or "").rstrip()[-width * 3:]
+            yield "ERROR", block(f"exit {it['exit_code']}: {tail}", width * 4)
+    elif kind == "FileChange":
+        yield "TOOL", f"edit ({it.get('status')}) " + one_line(" ".join(it.get("changes") or {}), width)
+    elif kind == "Extension":
+        yield "TOOL", f"{it.get('kind')} " + one_line(it.get("query") or "", width)
+    elif kind == "SubAgentActivity":
+        yield "NOTE", f"subagent {it.get('agent_path')} {it.get('kind')}, thread {it.get('agent_thread_id')}"
+    elif kind == "ContextCompaction":
+        yield "SYS", "compaction"
+
+
 RESULT_SCAN = 2000  # records read past a tool call when looking for its result
 
 
@@ -133,6 +181,11 @@ def show_raw(path, offsets, cap):
                 continue
             c = (d.get("message") or {}).get("content")
             print(f"@{off} {d.get('type')} {d.get('timestamp') or ''}")
+            if isinstance(d.get("payload"), dict):  # Codex: one record holds the call and its result
+                for k, v in (d["payload"].get("item") or d["payload"]).items():
+                    v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                    print(f"  {k}: " + block(v, cap))
+                continue
             waiting = {}
             if isinstance(c, str):
                 print("    " + block(c, cap))
@@ -226,6 +279,9 @@ def main():
                     kind = "tool_result"
                 elif kind == "attachment":
                     kind = "attachment:" + str((d.get("attachment") or {}).get("type"))
+                elif isinstance(d.get("payload"), dict):
+                    p = d["payload"]
+                    kind = f"{kind}:{(p.get('item') or {}).get('type') or p.get('type')}"
                 skipped[kind] += 1
     if more is not None:
         print(f"MORE offset={more}: the page is full; run again from this offset for the rest")

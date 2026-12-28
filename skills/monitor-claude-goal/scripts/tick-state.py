@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Everything one tick re-checks before auditing, as one JSON object.
 
-usage: tick-state.py [-S <tmux-socket>] <claude-session-id> [<tmux-pane>]
+usage: tick-state.py [-S <tmux-socket>] <claude-session-id | codex-thread-id> [<tmux-pane>]
 
   now           UTC time of this read
   skill_sha256  sha256 of this skill's SKILL.md; skill_changed compares it with the checkpoint
@@ -13,6 +13,9 @@ usage: tick-state.py [-S <tmux-socket>] <claude-session-id> [<tmux-pane>]
   pane          the pane the pid's tty sits in; given_pane_matches when one was passed
   screen        the parsed bottom of that pane (pane.py): composer text, popup, busy,
                 decision menu, permission prompt, usage-limit reset
+For a Codex thread `session` carries its goal (status, whole objective, tokens and seconds
+used) and its last turn, `transcript` is its rollout, and `screen` is null: pane.py reads
+only Claude Code's screen.
 Missing pieces are null with an "error" note; the exit code is 0 unless the usage is wrong.
 """
 import datetime
@@ -26,6 +29,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import codex_thread  # noqa: E402
 import pane as panelib  # noqa: E402
 
 LOG_DIR = "/tmp/claude-goal-monitor"
@@ -73,6 +77,17 @@ def find_session(sid):
         return None, None
 
 
+def find_codex(thread):
+    path = codex_thread.rollout(thread)
+    if not path:
+        return None, None
+    goal = next(iter(codex_thread.goals("WHERE thread_id = ?", (thread,))), None)
+    if goal:
+        goal["created"], goal["updated"] = iso(goal.pop("created_at_ms")), iso(goal.pop("updated_at_ms"))
+    return {"sessionId": thread, "pid": codex_thread.processes().get(thread), "cwd": codex_thread.cwd(path),
+            "transcript": path, "goal": goal, "turn": codex_thread.turn(path)}, "codex"
+
+
 def main():
     a = sys.argv[1:]
     sock = None
@@ -91,7 +106,12 @@ def main():
 
     reg, source = find_session(sid)
     if not reg:
-        out["session"] = {"error": f"no live registry entry or session-map hint for {sid}"}
+        reg, source = find_codex(sid)
+    if not reg:
+        out["session"] = {"error": f"no live registry entry, session-map hint or Codex rollout for {sid}"}
+    elif source == "codex":
+        out["session"] = {"source": source, "session_id": sid, "pid": reg["pid"], "cwd": reg["cwd"],
+                          "goal": reg["goal"], "turn": reg["turn"]}
     else:
         out["session"] = {"source": source, "session_id": reg.get("sessionId"), "pid": reg.get("pid"),
                           "cwd": reg.get("cwd"), "status": reg.get("status"),
@@ -144,7 +164,7 @@ def main():
     except RuntimeError as e:
         out["pane"] = {"error": str(e)}
 
-    if pane_id:
+    if pane_id and source != "codex":
         try:
             out["screen"] = panelib.parse(panelib.capture(sock, pane_id))
             cur = panelib.tmux(sock, "display-message", "-p", "-t", pane_id, "#{cursor_x} #{cursor_y}").split()

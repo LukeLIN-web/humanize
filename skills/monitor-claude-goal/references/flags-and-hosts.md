@@ -18,7 +18,7 @@ Only when `--codex-review` was passed: read `references/codex-review.md` in this
 
 ## Overseer hosts (§2.1, §6)
 
-Identify the overseer host before the first tick. The target is always Claude Code; only the scheduling and notification surfaces differ. Never claim that hourly monitoring exists until the recurring job/task has been created and its identifier or visible schedule has been reported.
+Identify the overseer host before the first tick. The target does not matter here; only the scheduling and notification surfaces differ. Never claim that hourly monitoring exists until the recurring job/task has been created and its identifier or visible schedule has been reported.
 
 | Overseer host | Recurrence | Notification |
 |---|---|---|

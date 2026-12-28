@@ -1,6 +1,6 @@
 ---
 name: monitor-claude-goal
-description: Read-only third-party overseer for a SEPARATE Claude Code session running a long /goal task. Use from Claude Code or Codex when the user says monitor, watch, supervise, audit, steer, "omni session:ID", or asks for hourly checks of another Claude session. Audits transcript, git, processes, and artifacts; may steer only through the strict tmux injection gate. Never edits, builds, commits, merges, or drives the target autonomously.
+description: Read-only third-party overseer for a SEPARATE Claude Code or Codex CLI session running a long /goal task. Use from Claude Code or Codex when the user says monitor, watch, supervise, audit, steer, "omni session:ID", or asks for hourly checks of another session. Audits transcript, git, processes, and artifacts; may steer only through the strict tmux injection gate. Never edits, builds, commits, merges, or drives the target autonomously.
 ---
 
 # monitor-claude-goal
@@ -17,7 +17,7 @@ $monitor-claude-goal <claude-session-id> [<tmux-target>]   # Codex
     [--discover] [--cadence 1h] [--decision-timeout 1h] [--approve-safe-destructive] [--codex-review <MODEL:EFFORT>] [--notify-only] [--no-schedule] [--principles "<extra rules>"]
 ```
 
-- `<claude-session-id>` — the target; `tick-state.py` finds its transcript (§4 step 1).
+- `<claude-session-id>` — the target; `tick-state.py` finds its transcript (§4 step 1). For a Codex CLI target it is the thread id: read `references/codex-target.md` before the first tick; where it differs from this file, it wins.
 - `<tmux-target>` — e.g. `loom:claude-dev`. **Optional**: when omitted, resolve it from the session id via §2.2. The monitor must share the same tmux server as the target.
 - `--cadence 1h` — monitoring interval (default hourly).
 - `--decision-timeout 1h` — grace period before the overseer auto-picks the **recommended** option of an unanswered interactive decision prompt (§5.2) **or** injects the poll-and-resume nudge for a resource-blocked target (§5.3). Default `1h`. Set `off` to keep both as permanent notify-only terminals.
