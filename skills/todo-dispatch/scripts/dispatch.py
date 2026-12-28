@@ -62,7 +62,7 @@ the board never shows the new name, the prompt still goes in and the printed JSO
 
 `--autocompact <tokens>` starts the card's claude with that auto-compact window (at least 100000), for
 that card only: a repo's dispatcher card runs /loop for days, and at the window every card shares its
-context sits near 270K on every turn (user 2026-12-14). A board older than claude-board 08bde47 drops it
+context sits near 270K on every turn (user 2026-12-14). A board older than claude-board dac4469 drops it
 without a word.
 
 Each new card then switches, for that session only, to Opus (user 2026-12-10「之后还是优先开 Opus 吧。fable
@@ -926,7 +926,7 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
         new = [k for k, w in now.items() if k not in before and w["host"] == host
                and os.path.realpath(w["cwd"]) == cwd and w["started_at"] >= since]
         if flow:
-            # A board older than claude-board 291dd36 also shows the helpers hmz starts as cards.
+            # A board older than claude-board 93c1e2d also shows the helpers hmz starts as cards.
             new = sorted(new, key=lambda k: now[k]["started_at"])[:1]
         if new:
             break
