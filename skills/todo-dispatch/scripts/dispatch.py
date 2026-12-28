@@ -905,6 +905,10 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
     if want and (why := free_name(want)):
         print(why, file=sys.stderr)
         return 1
+    # hmz renames a project's .humanize/ (its own folder's old name) to .hmz/ when it finds no .hmz/, and
+    # our scan state, wake pid and run records go with it.
+    if flow and os.path.isdir(os.path.join(cwd, ".humanize")):
+        os.makedirs(os.path.join(cwd, ".hmz"), exist_ok=True)
     # Two openings at once in one place see each other's card as new, and neither can tell its own.
     held_place = lock_name(f"{host}:{cwd}")  # noqa: F841
     before = set(cards())

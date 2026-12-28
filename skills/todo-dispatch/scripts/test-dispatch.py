@@ -535,6 +535,19 @@ class DispatchRun(unittest.TestCase):
         with mock.patch.object(dispatch, "FLEET", {"dispatch": {"homes": "/mnt/<NN>"}}):
             self.assertEqual(run("--hmz", "goal_reviewed")[1]["run"], "/mnt/h2/.hmz/epics/-proj/2026")
 
+    def test_hmz_card_leaves_hmz_no_reason_to_rename_the_projects_humanize_folder(self):
+        ours, theirs = os.path.join(PROJ, ".humanize"), os.path.join(PROJ, ".hmz")
+        self.addCleanup(shutil.rmtree, theirs, ignore_errors=True)
+        had = os.path.isdir(ours)
+        os.makedirs(ours, exist_ok=True)
+        if not had:
+            self.addCleanup(shutil.rmtree, ours, ignore_errors=True)
+        run()
+        self.assertFalse(os.path.exists(theirs))
+        BOARD.windows.clear()
+        run("--hmz", "goal_reviewed")
+        self.assertTrue(os.path.isdir(theirs))
+
     def test_hmz_roles_and_budget_go_into_the_hosts_settings_and_keep_the_rest(self):
         settings = os.path.join(TMP, "homes", "h2", ".hmz", "settings.yaml")
         os.makedirs(os.path.dirname(settings), exist_ok=True)
