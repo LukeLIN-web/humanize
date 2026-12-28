@@ -422,7 +422,13 @@ if command -v tmux >/dev/null 2>&1; then
   m="$(TICKS=2 live 7e57bee3-0000-4000-8000-000000000001 "h2")"
   log="$STATE_DIR/$m.drive.log"
   if [ -e "$TEST_DIR/launches.origin" ]; then fail "no overseer starts before the first cadence is over"; else pass "no overseer starts before the first cadence is over"; fi
-  expect "  and the pane says when it will" "$("${TMX[@]}" capture-pane -p -t "=$m:0.0")" "^\[goal-monitor\] first check at 20"
+  # On a slow runner the pane's shell has printed nothing yet when the hook returns; the line then stays until the first move.
+  for _ in $(seq 25); do
+    pane="$("${TMX[@]}" capture-pane -p -t "=$m:0.0")" || true
+    grep -q "first check at" <<<"$pane" && break
+    sleep 0.2
+  done
+  expect "  and the pane says when it will" "$pane" "^\[goal-monitor\] first check at 20"
   settle "$log" "fresh session" || true
   expect "the first session is typed one tick, two with its opening one" "$(sed '/fresh session/q' "$log")" \
     "tick sent$"
