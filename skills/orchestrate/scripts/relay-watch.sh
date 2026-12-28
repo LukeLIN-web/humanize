@@ -29,7 +29,8 @@
 # config ($HUMANIZE_FLEET_CONFIG, else ~/.humanize/fleet.yaml). It sends through the fleet's board as
 # todo-dispatch's dispatch.py reaches it (a host's own board shows only its own cards unless it has
 # peers, so a card that moved to another host would not be found); if that board cannot be reached,
-# through this host's. A failed send is logged, not retried.
+# through this host's. A failed send is tried again up to four times, RELAY_RETRY_S (30) seconds apart
+# (a loaded board can miss a card for a moment, and DONE is sent once), then logged as SEND_FAILED.
 
 set -u
 [ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
@@ -69,7 +70,11 @@ while :; do
     printf '%s\n' "$msg"
     fleet=$(timeout 30 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print(dispatch.URL); print(dispatch.TOKEN)' "$DSP" 2>/dev/null) || fleet=""
     url=${fleet%%$'\n'*}; tok=${fleet#*$'\n'}; [ -n "$fleet" ] || tok=""
-    printf '%s %s\n' "$TITLE" "$msg" | CLAUDE_BOARD_URL=$url CLAUDE_BOARD_TOKEN=$tok timeout 60 python3 "$BS" "$TO" -; src=$?
+    for try in 1 2 3 4 5; do
+      [ $try = 1 ] || sleep "${RELAY_RETRY_S:-30}"
+      printf '%s %s\n' "$TITLE" "$msg" | CLAUDE_BOARD_URL=$url CLAUDE_BOARD_TOKEN=$tok timeout 60 python3 "$BS" "$TO" -; src=$?
+      [ $src != 0 ] || break
+    done
     if [ $src = 0 ]; then echo "$(date -Is) SENT"; else echo "$(date -Is) SEND_FAILED rc=$src"; fi
   fi
   last=$msg

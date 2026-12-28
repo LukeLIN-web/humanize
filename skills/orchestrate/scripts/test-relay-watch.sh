@@ -98,10 +98,25 @@ eq "crash: watch.sh not relaunched within the pause" "$(cat "$L/runs")" "1"
 has "crash: the traceback is sent" "$(cat "$T/sent")" "Traceback"
 
 # ---------------------------------------------------------------- a send the board refuses: board-send's exit code logged
-mkdir -p "$T/badboard/scripts"; printf 'import sys\nsys.exit(2)\n' >"$T/badboard/scripts/board-send.py"
+mkdir -p "$T/badboard/scripts"; printf 'import sys\nopen("%s/tries", "a").write("x")\nsys.exit(2)\n' "$T" >"$T/badboard/scripts/board-send.py"
 launch "$L" '0:DONE: ok'
-(cd "$L" && CLAUDE_BOARD_DIR="$T/badboard" timeout 20 bash "$RELAY" watch.sh dispatcher t)
+(cd "$L" && RELAY_RETRY_S=0 CLAUDE_BOARD_DIR="$T/badboard" timeout 20 bash "$RELAY" watch.sh dispatcher t)
 has "send refused: board-send's exit code logged" "$(cat "$L"/relay.*.log)" "SEND_FAILED rc=2"
+eq "send refused: five tries" "$(cat "$T/tries")" "xxxxx"
+
+# ---------------------------------------------------------------- a send that fails once goes out on the second try
+mkdir -p "$T/flaky/scripts"
+cat >"$T/flaky/scripts/board-send.py" <<EOF
+import os, sys
+if not os.path.exists("$T/failed-once"):
+    open("$T/failed-once", "w").close(); sys.exit(2)
+open("$T/sent", "a").write(sys.argv[1] + "|" + sys.stdin.read().strip() + "\n")
+EOF
+launch "$L" '0:DONE: ok'
+: >"$T/sent"
+(cd "$L" && RELAY_RETRY_S=0 CLAUDE_BOARD_DIR="$T/flaky" timeout 20 bash "$RELAY" watch.sh dispatcher t)
+eq "send fails once: sent once on the second try" "$(cat "$T/sent")" "dispatcher|t DONE: ok"
+hasnt "send fails once: not logged as failed" "$(cat "$L"/relay.*.log)" "SEND_FAILED"
 
 # ---------------------------------------------------------------- a second relay in the same directory is refused
 mkdir -p "$T/two"; printf 'sleep 30; echo DONE: late; exit 0\n' >"$T/two/watch.sh"
