@@ -49,6 +49,7 @@ from pathlib import Path
 
 DISPATCH = Path(__file__).resolve().parents[2] / "todo-dispatch" / "scripts" / "dispatch.py"
 ENTRY = re.compile(r"^\s*-\s*\[[^\]]*\]\(([^)\s]+\.md)\)")
+LINK = re.compile(r"\]\(([^)\s/]+\.md)\)")
 WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 NOT_MEMORIES = {"MEMORY.md", "CLAUDE.md"}
 INDEX_LINES, INDEX_BYTES, INDEX_WARN = 200, 25_000, 0.8
@@ -58,9 +59,9 @@ def slug(path: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def entry(line: str):
-    m = ENTRY.match(line)
-    return m.group(1) if m else None
+def entries(line: str) -> list[str]:
+    """The memory files an index line links: usually one, several when the line covers related files."""
+    return LINK.findall(line) if ENTRY.match(line) else []
 
 
 def memories(d: Path) -> list[str]:
@@ -291,12 +292,14 @@ def topic_index(g: Graph, run: Run, tn: str, t) -> list[str]:
     files = set(memories(t["dir"]))
     keep, seen, dropped = [], set(), []
     for line in lines:
-        f = entry(line)
-        if f and (not present(t["dir"], f) or f in seen):
-            dropped.append(f)
+        fs = entries(line)
+        bad = [f for f in fs if not present(t["dir"], f) or f in seen]
+        if fs and bad == fs:
+            dropped.extend(fs)
             continue
-        if f:
-            seen.add(f)
+        if bad:
+            run.judge(_bad_links(f"topic {tn}", bad))
+        seen.update(fs)
         keep.append(line)
     if not lines and files:
         keep = [f"# {t['title']}", ""]
@@ -304,7 +307,12 @@ def topic_index(g: Graph, run: Run, tn: str, t) -> list[str]:
                      + " ".join(dropped) if dropped else f"topic {tn}: create its index")
     for f in sorted(files - seen):
         run.judge(f"topic {tn}: {f} has no index line in {path}")
-    return [line for line in keep if entry(line)]
+    return [line for line in keep if entries(line)]
+
+
+def _bad_links(where: str, bad: list[str]) -> str:
+    return (f"{where}: an index line that covers several files also links {' '.join(bad)}, which is missing, "
+            "listed twice or a topic's; take that link out of the line by hand")
 
 
 def mirror_lines(g: Graph) -> dict[str, Counter]:
@@ -318,8 +326,8 @@ def mirror_lines(g: Graph) -> dict[str, Counter]:
         for heading, body in sections(path.read_text(encoding="utf-8").splitlines()):
             if heading in titles:
                 for line in body:
-                    if entry(line):
-                        counts.setdefault(entry(line), Counter())[line.strip()] += 1
+                    for f in entries(line):
+                        counts.setdefault(f, Counter())[line.strip()] += 1
     return counts
 
 
@@ -334,16 +342,23 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
     old = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     subs = repo.get("subscribes", [])
     titles = {"## " + g.topics[tn]["title"]: tn for tn in subs}
-    mirrored = {entry(line): (tn, line) for tn in subs for line in topic_lines[tn]}
+    mirrored = {f: (tn, line) for tn in subs for line in topic_lines[tn] for f in entries(line)}
     out, placed, seen, dropped = [], set(), set(), []
     for heading, body in sections(old):
         tn = titles.get(heading)
         kept = []
         for line in body:
-            f = entry(line)
-            if not f:
+            fs = entries(line)
+            if not fs:
                 if tn is None:
                     kept.append(line)  # a topic section's prose and marker are regenerated
+                continue
+            f = fs[0]
+            bad = [x for x in fs if x in mirrored or not present(sdir, x) or x in seen]
+            if len(fs) > 1 and bad and bad != fs:
+                run.judge(_bad_links(name, bad))
+                seen.update(fs)
+                kept.append(line)
                 continue
             if f in mirrored:
                 own, tf = line.strip(), mirrored[f][0]
@@ -358,10 +373,10 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
                     run.advise(f"{name}: its index line for {f} differs from topic {tf}'s, "
                                f"which apply puts in its place: {own}")
                 continue
-            if not present(sdir, f) or f in seen:
-                dropped.append(f)
+            if bad:
+                dropped.extend(fs)
                 continue
-            seen.add(f)
+            seen.update(fs)
             if tn is not None:
                 run.judge(f"{name}: {f} sits in the {tn} section but is the repo's own file; promote it "
                           f"(memsync.py promote {name} {f} {tn}) or move its line to a repo section")
@@ -370,7 +385,7 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
             placed.add(tn)
             out.extend(_topic_section(g, tn, topic_lines[tn], kept))
             continue
-        emptied = heading is not None and any(entry(line) for line in body) and not any(
+        emptied = heading is not None and any(entries(line) for line in body) and not any(
             line.strip() and not line.lstrip().startswith("<!--") for line in kept)
         if emptied:
             continue  # every entry moved into a topic section
@@ -461,9 +476,10 @@ def promote(g: Graph, repo: str, f: str, topic: str):
         sys.exit(f"{f} already exists in a topic; merge into it instead")
     sidx = g.repos[repo]["dir"] / "MEMORY.md"
     lines = sidx.read_text(encoding="utf-8").splitlines() if sidx.exists() else []
-    line = next((ln for ln in lines if entry(ln) == f), None)
+    line = next((ln for ln in lines if entries(ln) == [f]), None)
     if line is None:
-        sys.exit(f"{f} has no index line in {sidx}; write one first")
+        sys.exit(f"{f} has no index line of its own in {sidx}; write one (and take it out of a line that covers "
+                 "several files) first")
     tdir.mkdir(parents=True, exist_ok=True)
     tidx = tdir / "MEMORY.md"
     tlines = tidx.read_text(encoding="utf-8").splitlines() if tidx.exists() else [f"# {g.topics[topic]['title']}", ""]
