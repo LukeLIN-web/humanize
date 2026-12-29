@@ -260,14 +260,25 @@ class Shell(Case):
 
     def test_prints_the_reply_when_the_turn_ends(self):
         p = self.run_script("publish.sh", MODE="ok", PUBLISH_HTML_TIMEOUT="10")
-        self.assertEqual((p.returncode, p.stdout), (0, "prompt was: /publish-html\n"), p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        reply, live = p.stdout.split("----\n")
+        self.assertEqual(reply, "prompt was: /publish-html\n")
+        self.assertIn("docs/html/a.html U 版本 没记，HEAD", live)  # the stand-in claude publishes nothing
+        self.assertIn("还没发的页：docs/html/a.html\n", live)
         self.assertEqual(self.sessions(), "")
+
+    def test_says_what_is_live(self):
+        self.run_script("publish.py", "--mark", "docs/html/a.html", "--version", "V7")
+        out = self.run_script("publish.py", "--live", "docs/html/a.html").stdout
+        self.assertRegex(out, r"^docs/html/a.html U 版本 V7，和 HEAD（\w+）一致\n还没发的页：无")
+        self.assertRegex(self.run_script("publish.sh", MODE="ok").stdout, "^没有要发的页.*\n还没发的页：无")
 
     def test_arguments_reach_the_plan_and_the_prompt(self):
         self.manifest(pages={"docs/html/a.html": {"url": None}})
-        self.assertEqual(self.run_script("publish.sh", MODE="ok").stdout, "没有要发的页\n")
+        self.assertIn("没有要发的页", self.run_script("publish.sh", MODE="ok").stdout)
         p = self.run_script("publish.sh", "--new", "docs/html/a.html", MODE="ok", PUBLISH_HTML_TIMEOUT="10")
-        self.assertEqual((p.returncode, p.stdout), (0, "prompt was: /publish-html --new docs/html/a.html\n"), p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("prompt was: /publish-html --new docs/html/a.html\n", p.stdout)
 
     def test_out_of_quota_stops_at_once(self):
         p = self.run_script("publish.sh", MODE="limit", PUBLISH_HTML_TIMEOUT="10")

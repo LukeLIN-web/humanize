@@ -13,6 +13,7 @@ publish unchanged pages again. Run from the repo root.
     python3 publish.py --new PAGE   # the same, plus PAGE although it has no URL yet (only when the user names it)
     python3 publish.py --mark PAGE --commit C --version V   # after publishing: record what is now live. An item's
                                     # "mark" is this line up to V, the version id the publish returned
+    python3 publish.py --live [PAGE...]  # what is live now: each PAGE's URL and version, then the pages still to publish
 
 A page whose URL is null was never published on that account. It is left out of the list: a page is first published
 only when the user names it (user 2026-12-08: never-published pages are not published), and --new is how it is named.
@@ -225,6 +226,15 @@ def mark(pages, key, page, commit, version):
         json.dump(state, f, indent=1, sort_keys=True)
 
 
+def live_report(pages, key, asked, left):
+    """for a caller that did not publish itself: whether what is live is what HEAD holds"""
+    versions = load().get(VERSIONS, {})
+    head = git("rev-parse", "--short", "HEAD").decode().strip()
+    out = [f"{page} {pages[page]['url']} 版本 {versions.get(page + key) or '没记'}，"
+           + (f"HEAD（{head}）里还有没发的改动" if page in left else f"和 HEAD（{head}）一致") for page in asked if page in pages]
+    return "\n".join([*out, "还没发的页：" + ("、".join(left) or f"无，登记过 URL 的页线上都和 HEAD（{head}）一致")])
+
+
 if __name__ == "__main__":
     if not os.path.exists(MANIFEST):
         sys.exit(f"没有 {MANIFEST}：在仓库根跑；项目还没接入就照 publish-html 的 "
@@ -251,6 +261,9 @@ if __name__ == "__main__":
             mark(pages, key, page, live["--commit"], live["--version"])
         sys.exit()
     items = [item for a in accounts for item in plan(cfg, *target(cfg, a), a, new)]
+    if allowed and args[:1] == ["--live"]:
+        print(live_report(*target(cfg, who), args[1:], [item["page"] for item in items]))
+        sys.exit()
     if not allowed and (items or marking):
         waiting = "、".join(f"{item['page']}（{item['account']}）" for item in items)
         sys.exit(f"这台机器登录的 claude.ai 账号 {who} 不在 allow_accounts {allow} 里，不发。"

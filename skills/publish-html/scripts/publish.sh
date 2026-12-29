@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Publish the repo's changed HTML pages from a plain shell. The artifact tools exist only in an interactive claude
 # (not in claude -p), so this starts one in a private tmux server with /publish-html as its first prompt, waits for
-# that turn to end, prints its reply and closes the session. Run from the repo root.
+# that turn to end, prints its reply and closes the session, then says from the cache which version of each page is
+# live and what is still to publish, so the caller has nothing to check again. Run from the repo root.
 #
 #   bash <skill>/scripts/publish.sh [--new PAGE]   # the arguments go to publish.py and into the prompt
 #                                        # PUBLISH_HTML_TIMEOUT: seconds to wait for the reply (default 1800)
@@ -11,7 +12,8 @@ set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 plan=$(python3 "$here/publish.py" "$@")
 if [ "$plan" = "[]" ]; then
-  echo "没有要发的页"
+  echo "没有要发的页（刚提交的那版可能是别的会话先发了）"
+  python3 "$here/publish.py" --live
   exit 0
 fi
 
@@ -44,6 +46,11 @@ deadline=$((SECONDS + ${PUBLISH_HTML_TIMEOUT:-1800}))
 while :; do
   rc=0
   python3 "$here/reply.py" "$transcript" || rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "----"
+    python3 -c 'import json, sys; print("\0".join(i["page"] for i in json.loads(sys.argv[1])), end="\0")' "$plan" \
+      | xargs -0 python3 "$here/publish.py" --live
+  fi
   if [ "$rc" != 3 ]; then
     exit "$rc"
   fi
