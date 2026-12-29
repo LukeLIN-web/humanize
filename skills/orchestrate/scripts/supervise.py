@@ -15,7 +15,7 @@ stopped when this process gets TERM, INT or HUP, or when the process that starte
          the frontend, TERM the engine, wait until it is gone, then TERM the frontend. When there is no engine:
            not born yet     a frontend with nothing below it is stopped at once. Something below it may be an
                             engine that has not taken its name yet: wait up to ENGINE_LATE_S (300 s) for that,
-                            then TERM whatever is there
+                            then take what has the GPU open for the engine; if nothing has, TERM all of it
            died before      the frontend is stopped at once
          For a server without an engine process of that name, use job.
 Then everything the command left gets TERM, a child in a session of its own (setsid, torchrun's ranks) as well:
@@ -79,6 +79,13 @@ def engines(pid):
     return [p for p in tree(pid) if read(p, "comm").startswith(ENGINE)]
 
 
+def on_gpu(pid):
+    try:
+        return any(os.readlink(f).startswith("/dev/nvidia") for f in Path(f"/proc/{pid}/fd").iterdir())
+    except OSError:
+        return False
+
+
 def names(pids):
     return " ".join(f"{p}({read(p, 'comm').strip()})" for p in pids)
 
@@ -126,7 +133,10 @@ def stop_server(front, engine_seen):
     while freeze(front):
         below = list(tree(front))
         found = engines(front)
-        if found or not below or time.monotonic() >= late:
+        if found or not below:
+            break
+        if time.monotonic() >= late:
+            found = [p for p in below if on_gpu(p)]     # whatever its name, a KILL of it is what must not happen
             break
         send([front], signal.SIGCONT)
         time.sleep(1)

@@ -22,11 +22,12 @@ T=$(cd "$(mktemp -d)" && pwd)
 pids() { grep -lF "$T/$1" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3; }   # <what follows $T/ on the command line>
 trap 'kill -KILL $(pids "") 2>/dev/null; rm -rf "$T"' EXIT
 cat >"$T/engine.py" <<'E'
-import ctypes, signal, sys, time          # engine.py <seconds until it has its name> <seconds from TERM to its end | never>
+import ctypes, signal, sys, time          # engine.py <seconds until it has its name> <seconds from TERM to its end | never> [gpu: has the GPU open from the start]
 def term(*_):
     print("engine: TERM", flush=True)
     if sys.argv[2] != "never":
         time.sleep(float(sys.argv[2])); print("engine: ended by itself", flush=True); sys.exit(0)
+if sys.argv[3:] == ["gpu"]: gpu = open("/dev/nvidiactl"); signal.signal(signal.SIGTERM, term); print("engine: on the GPU", flush=True)
 time.sleep(float(sys.argv[1]))
 signal.signal(signal.SIGTERM, term)
 ctypes.CDLL(None).prctl(15, b"VLLM::EngineCore", 0, 0, 0)   # PR_SET_NAME
@@ -83,9 +84,14 @@ start serve python3 "$T/front.py" tracker; until_line '^frontend: up' tracker; k
 ended "no engine ever, another process below: ends after ENGINE_LATE_S although that one ignores TERM" 10
 start serve python3 "$T/front.py" engine 60 0; until_line '^frontend: up' unnamed; kill -TERM $P
 ended "a start that hangs before the engine has its name: ends after ENGINE_LATE_S" 10
+if [ -r /dev/nvidiactl ]; then
+  start serve python3 "$T/front.py" tracker,engine 60 2 gpu; until_line '^engine: on the GPU' unnamed; kill -TERM $P
+  ended "a process without the name that has the GPU open" 15
+  order "a process without the name that has the GPU open: ends by itself before the frontend gets TERM" "$LOG" 'engine: TERM\|.*engine: ended by itself\|.*frontend: TERM\|'
+else echo "SKIP: a process without the name that has the GPU open (no /dev/nvidiactl here)"; fi
 unset ENGINE_LATE_S
 
-start serve python3 "$T/front.py" tracker,engine 0 0; until_line '^engine: up' died; sleep 1; kill -KILL $(pids engine.py) 2>/dev/null   # and grep, which has the words too and is gone
+start serve python3 "$T/front.py" tracker,engine 0 0; until_line '^engine: up' died; sleep 1; pids engine.py | xargs kill -KILL 2>/dev/null   # grep, gone by now, is among them
 until_line '^frontend: engine is gone' died; kill -TERM $P
 ended "engine died before the stop: ENGINE_LATE_S is not waited for" 5
 
@@ -96,7 +102,7 @@ has "engine that ignores TERM: named in one ERROR line" "$(grep -c STILL_RUNNING
 has "engine that ignores TERM: with its pid" "$LOG" 'ERROR STILL_RUNNING .*[0-9]+\(VLLM::EngineCor\)'
 hasnt "engine that ignores TERM: the frontend has not got TERM" "$LOG" "frontend: TERM"
 eq "engine that ignores TERM: the card stays held" "$(kill -0 $P && echo waiting)" waiting
-kill -KILL $(pids engine.py) 2>/dev/null   # and grep, which has the words too and is gone
+pids engine.py | xargs kill -KILL 2>/dev/null   # grep, gone by now, is among them
 ended "engine that ignores TERM: once it is gone the rest ends" 10
 rm "$T/grace"
 
