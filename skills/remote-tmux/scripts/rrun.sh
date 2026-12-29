@@ -12,6 +12,7 @@
 set -u
 [ $# -ge 5 ] || { sed -n 2,11p "$0" >&2; exit 2; }
 sock=$1 tgt=$2 host=$3 to=$4; shift 4
+case $tgt in [=%@$]*|*:*) ;; *) tgt="=$tgt:" ;; esac # a bare name also matches a longer one it begins
 T="tmux -L $sock"; u=$(date +%s%N | tail -c 9)
 b64=$(printf '%s' "$*" | base64 -w0)
 $T has-session -t "$tgt" 2>/dev/null || { echo "rrun: no tmux session $tgt on socket $sock" >&2; exit 2; }
@@ -21,7 +22,7 @@ sleep 0.3
 $T send-keys -t "$tgt" Enter
 for ((i = 0; i < to; i++)); do
   out=$($T capture-pane -p -J -S - -t "$tgt")
-  if grep -q "^W_${u}_WRONG_HOST" <<<"$out"; then echo "WRONG HOST: pane is not on $host" >&2; exit 3; fi
+  if grep -q "^W_${u}_WRONG_HOST" <<<"$out"; then echo "WRONG HOST: the pane is not on $host: the ssh line never ran, the connection dropped, or the remote shell was exited" >&2; exit 3; fi
   [ $i -ne 5 ] || grep -q "^B_${u}_X" <<<"$out" || echo "rrun: not started after 5 s: the ssh login or an earlier command still holds this pane, and this one is queued behind it. If the earlier command is yours and no longer wanted, send C-c to the pane" >&2
   rc=$(sed -n "s/.*M_${u}_RC=\([0-9][0-9]*\)_E.*/\1/p" <<<"$out" | tail -1)
   if [ -n "$rc" ]; then

@@ -6,26 +6,21 @@ description: >-
 
 # Remote work via tmux (ssh exactly once)
 
-Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain performs ssh exactly once, at step 2. That includes ssh from inside the remote shell: a second host gets its own session (steps 1–3 with its own `$S`).
+Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through the pattern below; the entire task chain dials a host exactly once, with `ropen.sh`. That includes ssh from inside the remote shell: a second host gets its own session.
 
 ## Connection setup
 
-1. **Exclusive session name**: `S=<agent>_<purpose>` (e.g. `myagent_train`). Never reuse a session another agent is using — you would interleave commands, fight over the pane, and mix outputs. Check first with `tmux -L <private-socket> has-session -t "=$S" 2>/dev/null` (socket: step 2); skip straight to "Sending" only if it belongs to your own task chain.
+```bash
+<skill-dir>/scripts/ropen.sh <private-socket> <S> <host> [<ssh target>]
+```
 
-2. **Open the local tmux on a private socket and ssh**:
-   ```bash
-   T="tmux -L <private-socket>"   # every tmux call of the chain goes through $T; an exact-match pane target is "=$S:", with the colon
-   $T new-session -d -s "$S" -x 220 -y 500
-   $T send-keys -t "$S" 'until ssh <host>; do sleep 8; done' Enter   # redials after a timeout or a dropped connection
-   ```
-   Never the default socket (inside a tmux-hosted agent a bare `tmux` lands there via `$TMUX`): tools that scan it, such as a session dashboard, open their own windows in your session, and your send-keys then land in another agent's input box.
-   If the task chain works on a GitHub issue, tag this session, so CI can close it once the issue closes: `$T set-option -t "=$S:" @issue <tag>`, in the form the project's rules give, `<repo>#N` unless they say otherwise: other repos' reapers on the same box also close sessions by `@issue`, and a bare `N` matches their issue N too.
+It opens local tmux session `<S>`, dials, dials again after a timeout or a dropped connection, and returns once a shell on `<host>` answers.
 
-3. **Wait for login** with the shell-command helper (see "Sending"), bounded, never a fixed sleep:
-   ```bash
-   <skill-dir>/scripts/rrun.sh <private-socket> "$S" <host> 60 true
-   ```
-   `<host>` is what `hostname -s` prints on the remote, not the alias you ssh to. Exit 0: a shell on `<host>` ran the command. Exit 3: the pane is on another machine (the ssh line never ran, or the remote shell was exited). Exit 124 prints the pane tail (password or host-key prompt, or ssh still failing).
+1. **Exclusive session name**: `S=<agent>_<purpose>` (e.g. `myagent_train`), one session per host. Never use a session another agent is using — you would interleave commands, fight over the pane, and mix outputs. `ropen.sh` refuses a name that exists: go straight to "Sending" only if that session belongs to your own task chain.
+2. **A private socket**, never the default one (inside a tmux-hosted agent a bare `tmux` lands there via `$TMUX`): tools that scan it, such as a session dashboard, open their own windows in your session, and your send-keys then land in another agent's input box. Below, `T="tmux -L <private-socket>"`.
+3. **`<host>`** is what `hostname -s` prints on the remote; give the ssh target too when it is another name.
+
+If the task chain works on a GitHub issue, tag the session so CI can close it once the issue closes: `$T set-option -t "=$S:" @issue '<repo>#N'`, or the form the project's rules give.
 
 ## Sending
 
@@ -34,7 +29,7 @@ Never use one-shot `ssh host 'cmd'` invocations. All remote work goes through th
 
 ## Reading output / detecting completion
 
-- Read the pane (a prompt or a TUI; rrun already returns shell output): `$T capture-pane -p -t "$S" | grep -v '^$' | tail -20`.
+- Read the pane (a prompt or a TUI; rrun already returns shell output): `$T capture-pane -p -t "=$S:" | grep -v '^$' | tail -20`.
 - Start long jobs detached (`setsid … > log 2>&1 &`) from this plain ssh shell, not from a tmux on the remote: `setsid` does not leave the pane's cgroup (`tmux-spawn-*.scope`), and systemd-oomd can kill that whole scope under memory pressure. Judge completion by artifacts (files appearing, byte counts growing), not by pane text.
 - **Waiting for a long job**: don't check on it with one tool call per look (`sleep`, `tail`, `nvidia-smi`): every look re-reads the whole conversation. Run the orchestrate skill's `<skill-dir>/../orchestrate/scripts/watch-job.py --log <log> --done '<test command>' --state <file> --for 1740` under one Monitor (`timeout_ms` 1800000; on EXPIRED re-arm the same line): it wakes you only when the job is done, fails or stalls. No `until … sleep` loop in `run_in_background`. If the log is not on a disk this machine also sees, run it through rrun in a second session (`$S-wait`), so it does not block the pane you work in.
 
