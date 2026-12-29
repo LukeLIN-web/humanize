@@ -10,6 +10,7 @@ import io
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -132,7 +133,7 @@ repos:
         (self.t / "MEMORY.md").write_text("- [S](s.md) — new hook\n")
         code, out = self.run_(fix=False)
         self.assertNotIn("! ", out)
-        self.assertRegex(out, r"~ a: its index line for s\.md differs")
+        self.assertRegex(out, r"~ a: index lines older than their topic's: 1;")
 
     def test_promote_moves_file_and_line_then_links_back(self):
         (self.a / "p.md").write_text(mem("p"))
@@ -157,14 +158,35 @@ repos:
         self.assertFalse((self.b / "s.md").is_symlink())
         self.assertNotIn("(s.md)", (self.b / "MEMORY.md").read_text())
 
-    def test_an_index_near_what_a_session_loads_needs_judgment(self):
-        idx = self.a / "MEMORY.md"
-        idx.parent.mkdir(parents=True, exist_ok=True)
-        idx.write_text("- [x](x.md) — pad\n" * 170)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            memsync.report(memsync.check(memsync.Graph(str(self.tmp / "graph.yaml")), fix=False))
-        self.assertRegex(out.getvalue(), r"! .*MEMORY.md 已 1\d\d 行")
+    def test_an_index_near_what_a_session_loads_is_advice_then_needs_judgment(self):
+        for lines, level in ((170, "~"), (190, "!")):
+            (self.a / "MEMORY.md").write_text("- [x](x.md) — pad\n" * lines)
+            self.assertRegex(self.run_(fix=False)[1], rf"{level} .*MEMORY.md 已 1\d\d 行")
+
+    def test_changed_lists_what_the_stores_gained_since_the_last_round(self):
+        hub = self.root / "hub"
+
+        def git(d, *args):
+            subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                           check=True, capture_output=True, env={**os.environ, "GIT_COMMITTER_DATE": "2026-01-02T00:00:00Z"})
+        (self.t / "s.md").write_text(mem("s", "旧的一句。Old one. "))
+        (self.a / "own.md").write_text(mem("own"))
+        (hub / "log.md").write_text("- 2026-01-02 round\n")
+        for d in (hub, self.root / "a"):
+            git(d, "init", "-q")
+            git(d, "add", "-A")
+            git(d, "commit", "-q", "-m", "x")
+        (self.t / "s.md").write_text(mem("s", "旧的一句。新的一句。Old one. New one."))
+        (self.a / "p.md").write_text(mem("p", "字" * 12000))
+        (self.a / "q.md").write_text(mem("q", "whole"))
+        (self.a / "s.md").symlink_to(self.t / "s.md")
+        out = self.tmp / "out"
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            memsync.changed(self.g, hub, out)
+        self.assertEqual(sorted(os.listdir(out)), ["a.1.txt", "a.2.txt", "topic-t.txt"])
+        self.assertEqual((out / "topic-t.txt").read_text().split("\n")[1:3], ["新的一句。", "New one."])
+        self.assertIn("whole", (out / "a.2.txt").read_text())
+        self.assertIn("a: 2 new, 0 edited", said.getvalue())
 
     def test_due_after_the_interval_opens_a_card_named_after_the_last_round(self):
         log = self.tmp / "log.md"

@@ -3,6 +3,7 @@
 
     python3 memsync.py [--graph G] status
     python3 memsync.py [--graph G] apply
+    python3 memsync.py [--graph G] changed <dir>
     python3 memsync.py [--graph G] promote <repo> <file.md> <topic>
     python3 memsync.py [--graph G] due [--days N] [--open]
 
@@ -21,17 +22,21 @@ each repo's memory store and the topic stores it subscribes to. Two invariants:
 
 status marks each finding `!` (needs judgment: merge content, write an index line), `+` (apply
 fixes it) or `~` (advice). A topic's index line that one subscriber's section writes its own way (no
-other subscriber writes it so) is a session's edit that apply would overwrite: `!`; one written the
-same way in several subscribers is the topic's older line: `~`. Exit 0 clean, 1 any `!`, 2 only `+` left.
+other subscriber writes it so) is a session's edit that apply would overwrite: `!`; the ones written the
+same way in several subscribers are the topic's older lines: one `~` per subscriber. Exit 0 clean, 1 any `!`,
+2 only `+` left.
 apply does every `+` and prints the paths it changed per git checkout, for a pathspec commit.
+changed writes what every store gained since the last round's commit, uncommitted edits included: a new
+memory whole, an edited one only its new sentences. One file per store, split so that each fits one tool
+output; the screen shows their names and sizes.
 promote moves a memory file and its index line from a repo's store into a topic, then applies.
 due says so when the last round in the hub's log.md (its last `- YYYY-MM-DD` line) is N days old
 (default 7) or there is none, and prints nothing before that. With --open (cron, once a day) it then opens a
 card in the hub that runs this skill, by todo-dispatch's `dispatch.py auto`. The card is named after the last
 round's date, so nothing is opened while that card is at work, and one that stopped on a usage limit is
 closed and opened again.
-status also flags every store's MEMORY.md past INDEX_WARN of what Claude Code loads into a session
-(INDEX_LINES lines, INDEX_BYTES bytes; the rest is dropped without a word). A repo with the doc-upkeep
+status also flags every store's MEMORY.md that nears what Claude Code loads into a session (INDEX_LINES
+lines, INDEX_BYTES bytes; the rest is dropped without a word): `~` past INDEX_NEAR of it, `!` past INDEX_FULL. A repo with the doc-upkeep
 kit has CI that shortens its index lines, but nothing there removes lines or covers the other stores.
 """
 import argparse
@@ -52,7 +57,9 @@ ENTRY = re.compile(r"^\s*-\s*\[[^\]]*\]\(([^)\s]+\.md)\)")
 LINK = re.compile(r"\]\(([^)\s/]+\.md)\)")
 WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 NOT_MEMORIES = {"MEMORY.md", "CLAUDE.md"}
-INDEX_LINES, INDEX_BYTES, INDEX_WARN = 200, 25_000, 0.8
+SENTENCE_END = re.compile(r"(?<=[。；！？\n])|(?<=[.;!?]) +")
+INDEX_LINES, INDEX_BYTES, INDEX_NEAR, INDEX_FULL = 200, 25_000, 0.8, 0.92
+PAGE = 28_000  # bytes of one file `changed` writes: a tool output holds 30,000
 
 
 def slug(path: str) -> str:
@@ -343,6 +350,7 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
     subs = repo.get("subscribes", [])
     titles = {"## " + g.topics[tn]["title"]: tn for tn in subs}
     mirrored = {f: (tn, line) for tn in subs for line in topic_lines[tn] for f in entries(line)}
+    older = 0
     out, placed, seen, dropped = [], set(), set(), []
     for heading, body in sections(old):
         tn = titles.get(heading)
@@ -369,6 +377,8 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
                     run.judge(f"{name}: its {tn} section has its own index line for {f}, which no other subscriber "
                               f"writes so (an edit made here, not in topic {tf}); apply puts topic {tf}'s line in its "
                               f"place: move what it adds into {f} or topic {tf}'s MEMORY.md first: {own}")
+                elif tn is not None:
+                    older += 1
                 else:
                     run.advise(f"{name}: its index line for {f} differs from topic {tf}'s, "
                                f"which apply puts in its place: {own}")
@@ -397,6 +407,8 @@ def repo_index(g: Graph, run: Run, name: str, repo, topic_lines: dict[str, list[
             if out and out[-1].strip():
                 out.append("")
             out.extend(_topic_section(g, tn, topic_lines[tn], []))
+    if older:
+        run.advise(f"{name}: index lines older than their topic's: {older}; apply puts the topic's in their place")
     for f in sorted(set(memories(sdir)) - seen - set(mirrored)):
         run.judge(f"{name}: {f} has no index line in {path}")
     write_if_changed(run, path, old, out, f"{name}: rewrite {path}"
@@ -440,8 +452,10 @@ def check(g: Graph, fix: bool) -> Run:
     for d in [r["dir"] for r in g.repos.values()] + [t["dir"] for t in g.topics.values()]:
         data = (d / "MEMORY.md").read_bytes() if (d / "MEMORY.md").is_file() else b""
         lines = data.count(b"\n")
-        if lines >= INDEX_WARN * INDEX_LINES or len(data) >= INDEX_WARN * INDEX_BYTES:
-            run.judge(f"{d / 'MEMORY.md'} 已 {lines} 行、{len(data) / 1000:.1f} KB，会话只加载前 {INDEX_LINES} 行、"
+        used = max(lines / INDEX_LINES, len(data) / INDEX_BYTES)
+        if used >= INDEX_NEAR:
+            tell = run.judge if used >= INDEX_FULL else run.advise
+            tell(f"{d / 'MEMORY.md'} 已 {lines} 行、{len(data) / 1000:.1f} KB，会话只加载前 {INDEX_LINES} 行、"
                       f"{INDEX_BYTES // 1000} KB，超出的静默丢掉（topic 的行也算在每个订阅者的索引里）")
     return run
 
@@ -488,6 +502,58 @@ def promote(g: Graph, repo: str, f: str, topic: str):
     print(f"moved {src} -> {tdir / f}")
 
 
+def last_round(hub: Path) -> str:
+    """When the last round was committed: the first commit whose log.md has the date of its last line."""
+    log = hub / "log.md"
+    stamps = re.findall(r"^- (\d{4}-\d{2}-\d{2})", log.read_text(encoding="utf-8"), re.M) if log.exists() else []
+    if not stamps:
+        return ""
+    return subprocess.run(["git", "-C", str(hub), "log", "--reverse", "--format=%cI", f"-S- {stamps[-1]}", "--", "log.md"],
+                          capture_output=True, text=True).stdout.split("\n")[0]
+
+
+def changed(g: Graph, hub: Path, outdir: Path) -> int:
+    since = last_round(hub)
+    if not since:
+        sys.exit(f"no committed round in {hub / 'log.md'}: read the stores whole")
+    outdir.mkdir(parents=True, exist_ok=True)
+    print(f"since {since}")
+    stores = [(n, r["dir"]) for n, r in g.repos.items()] + [(f"topic-{n}", t["dir"]) for n, t in g.topics.items()]
+    for name, d in stores:
+        if not d.is_dir():
+            continue
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(d), *args], capture_output=True, text=True)
+        base = git("rev-list", "-1", f"--before={since}", "HEAD").stdout.strip()
+        parts, new, edited = [], 0, 0
+        for f in memories(d):
+            if (d / f).is_symlink():
+                continue
+            now = (d / f).read_text(encoding="utf-8", errors="replace")
+            was = git("show", f"{base}:./{f}")
+            if not base or was.returncode:
+                new += 1
+                parts.append(f"===== {f}（新）\n{now.rstrip()}\n")
+            elif was.stdout != now:
+                old = {s.strip() for s in SENTENCE_END.split(was.stdout)}
+                gained = [s.strip() for s in SENTENCE_END.split(now) if s.strip() and s.strip() not in old]
+                edited += 1
+                parts.append(f"===== {f}（改，只列新的句子）\n" + ("\n".join(gained) or "（只删了字）") + "\n")
+        pages = [""]
+        for part in parts:
+            if pages[-1] and len((pages[-1] + part).encode()) > PAGE:
+                pages.append("")
+            pages[-1] += part + "\n"
+        for i, page in enumerate(pages if parts else [], 1):
+            p = outdir / (f"{name}.{i}.txt" if len(pages) > 1 else f"{name}.txt")
+            p.write_text(page, encoding="utf-8")
+            print(f"{p}  {len(page.encode())} B")
+        if parts:
+            print(f"  {name}: {new} new, {edited} edited")
+    return 0
+
+
 def due(graph: str, days: int, open_card: bool = False) -> int:
     hub = Path(graph).resolve().parent
     log = hub / "log.md"
@@ -522,6 +588,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     sub.add_parser("apply")
+    sub.add_parser("changed").add_argument("dir")
     p = sub.add_parser("promote")
     p.add_argument("repo")
     p.add_argument("file")
@@ -533,6 +600,8 @@ def main():
     if a.cmd == "due":
         sys.exit(due(graph_path(a.graph), a.days, a.open))
     g = Graph(graph_path(a.graph))
+    if a.cmd == "changed":
+        sys.exit(changed(g, Path(graph_path(a.graph)).resolve().parent, Path(a.dir)))
     if a.cmd == "promote":
         promote(g, a.repo, a.file, a.topic)
         sys.exit(report(check(g, fix=True)))
