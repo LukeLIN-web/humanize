@@ -249,6 +249,9 @@ class Scan(unittest.TestCase):
         card.update(status="idle", triage="asking", triage_reason="在问：A 还是 B？")
         self.assertIn("卡 proj-w01：在问：A 还是 B？", self.scan())
         self.assertQuiet(self.scan())
+        for reason, said in (("空闲 {idle}。写完了", "一轮结束：写完了"), ("已完成，空闲 {idle}。推了", "一轮结束：已完成。推了")):
+            card.update(triage="completed", triage_reason=reason)  # {idle} is the board page's running clock
+            self.assertIn(f"卡 proj-w01：{said}", self.scan())
         self.board.windows.remove(card)
         self.assertIn("卡 不见了：proj-w01", self.scan())
 

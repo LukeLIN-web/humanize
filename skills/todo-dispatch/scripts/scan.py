@@ -297,16 +297,18 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
         if w.get("hidden") or not pick(w):
             continue
         cls, p = card_class(w), prev.get(w["key"])
+        # the board's page fills {idle} with a running clock; the class keeps it as is, or every round is news
+        said = re.sub(r"，空闲 \{idle\}|空闲 \{idle\}。?", "", cls)
         name = w.get("name") or w["key"]
         cards[w["key"]] = {"name": name, "host": w.get("host"), "class": cls}
         if not p:
             if "cards" in last:
-                out.append(f"卡 新出现：{name}（{w.get('host')}）{'' if cls == 'working' else short(cls, 90)}")
+                out.append(f"卡 新出现：{name}（{w.get('host')}）{'' if cls == 'working' else short(said, 90)}")
         elif cls != p["class"] and cls != "working":
-            out.append(f"卡 {name}：{short(cls, 110)}")
+            out.append(f"卡 {name}：{short(said, 110)}")
         elif cls.startswith(("在问", "等对话框")):
             if again:
-                out.append(f"卡 {name}：{short(cls, 110)}（以前列过、还没答，今天重列一次）")
+                out.append(f"卡 {name}：{short(said, 110)}（以前列过、还没答，今天重列一次）")
             else:
                 keep["old_asks"] = keep.get("old_asks", 0) + 1
     for key, p in prev.items():
