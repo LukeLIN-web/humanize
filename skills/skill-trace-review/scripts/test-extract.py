@@ -154,6 +154,15 @@ class Calls(unittest.TestCase):
         self.assertEqual(got.splitlines(), [f"1 of 3  {self.codex}", f"0 of 1  {self.claude}",
                                             "files with a match: 1 of 2; calls matched: 1"])
 
+    def test_only_what_the_user_typed(self):
+        path = self.write("u.jsonl", [
+            call(1, "m1", [{"type": "text", "text": "x" * 500 + " a or b?"}]),
+            call(2, "m2", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]),
+            {"type": "user", "timestamp": at(3), "message": {"content": "<task-notification><status>completed</status></task-notification>"}},
+            {"type": "user", "timestamp": at(4), "origin": {"kind": "human"}, "message": {"content": "a"}}])
+        self.assertEqual(self.printed(path, "--user").splitlines(),
+                         [f"## {path}", "[model] …" + "x" * 392 + " a or b?", f"[user] {at(4)}", "a", ""])
+
     def test_a_session_that_never_had_the_skill_is_left_out(self):
         self.assertEqual(self.printed(self.codex, "--after", "y", "--count"), "files with a match: 0 of 0; calls matched: 0\n")
 

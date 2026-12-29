@@ -3,7 +3,7 @@
     python3 extract.py <out_dir> --list [--days 7]
     python3 extract.py <out_dir> <skill> [<skill> ...] [--days 60] [--keep 60]
     python3 extract.py --calls <transcript-or-rollout.jsonl> [...] [--grep REGEX] [--grep-result REGEX]
-                         [--after SKILL] [--results N] [--text] [--count]
+                         [--after SKILL] [--results N] [--text] [--user] [--count]
     python3 extract.py --cost <tsv> [--days 30]
     python3 extract.py --spent <home> <from> <to>
 
@@ -19,7 +19,8 @@ largest cost first.
 characters of its result. --grep keeps the calls whose input matches; the last line per file is
 the count, so counting a command is one call. --text also prints, in order, what the user wrote
 (`[user]`; a task notification is cut to its status and summary) and the model's text (`[model]`),
-whole; --grep then keeps the texts that match too. --grep-result keeps the calls whose result matches
+whole; --grep then keeps the texts that match too. --user prints only what the user typed (no tool calls, no
+notifications), each after the end of the model's message it answers. --grep-result keeps the calls whose result matches
 (an error message, say). --after keeps what came after the session first got the skill: its Skill or
 slash call, or the first call that names its SKILL.md; a file that never did is skipped. --count prints
 one line per file, `<calls matched> of <calls>  <path>`, and a total.
@@ -80,6 +81,7 @@ import yaml
 
 MAX_EVENTS = 260
 MAX_CHARS_PER_INV = 24000
+ANSWERED = 400
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -655,6 +657,20 @@ def got_skill(calls, texts, skill):
     return min(at) if at else None
 
 
+def show_user(path, texts, pat):
+    """What the user typed, each message after the last ANSWERED characters of the model's text before it."""
+    print(f"## {path}")
+    before = ""
+    for _, ts, who, t in texts:
+        if who == "model":
+            before = t
+        elif not t.startswith("<task-notification>") and (pat is None or pat.search(t)):
+            if before:
+                print("[model] …" + before[-ANSWERED:] if len(before) > ANSWERED else "[model] " + before)
+            print(f"[user] {ts}\n{t}\n")
+            before = ""
+
+
 def show_calls(args):
     def pattern(name):
         said = opt(args, name, "")
@@ -665,12 +681,15 @@ def show_calls(args):
 
     pat, in_result, after = pattern("--grep"), pattern("--grep-result"), opt(args, "--after", "")
     results = opt(args, "--results", 0)
-    with_text, count = flag("--text"), flag("--count")
+    with_text, count, only_user = flag("--text"), flag("--count"), flag("--user")
     totals = [0, 0, 0]
     for path in args:
         calls, texts = tool_calls(path)
         start = got_skill(calls, texts, after) if after else 0
         if start is None:
+            continue
+        if only_user:
+            show_user(path, [x for x in texts if x[0] >= start], pat)
             continue
         said = [x for x in texts if with_text and x[0] >= start and (pat is None or pat.search(x[3]))]
         hits = [(i, c) for i, c in enumerate(calls) if i >= start and (pat is None or pat.search(c[2]))

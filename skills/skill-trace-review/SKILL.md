@@ -45,10 +45,10 @@ Codex 跑的 skill（比如钩子起的旁观者）另有 `<skill>.codex.txt`，
 
 ## 3. 派审
 
-每个 skill（或一组小 skill）派一个 general-purpose agent，后台跑，照第 1 节的上限分批。派单只写三样，不贴 brief 的全文：
+每个 skill（或一组小 skill）派一个 general-purpose agent，后台跑，照第 1 节的上限分批。派单只写这几样，不贴 brief 的全文：
 - 先完整读 `<本 skill>/references/brief.md`，照它做；
 - 它的填空：skill 名和正文路径、trace 文件（没有就写「无」）、上一轮关于它的条目在哪份文件、`growth.tsv` 里它那一行的仓库和 base；
-- 报告写进 `<run>/audit-<skill，用 + 连>.md`。
+- 报告写进 `<run>/audit-<skill，用 + 连>.md`，临时文件放 `<run>/tmp/<这个 agent 的名>/`，不和别的 agent 共用。
 
 ## 4. 核
 
@@ -59,7 +59,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 
 核不过的丢掉。别的会话正在改的文件（`git status` 显示有未提交改动，或 mtime 在 10 分钟内）这一轮不改，记进报告。
 
-改的地方多，就按仓库分组派 agent 去改，相关的 skill 放在同一组。派单写：先完整读 `<本 skill>/references/apply-brief.md` 照它做，再给它的填空。
+改的地方多，就按仓库分组派 agent 去改，相关的 skill 放在同一组。派单写：先完整读 `<本 skill>/references/apply-brief.md` 照它做，再给它的填空和它自己的临时目录。
 
 ## 5. 改
 
@@ -86,7 +86,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 **改法：**
 - 写替换后的原文，不写「建议改进 X」。
 - 公开仓库里不写主机名、本机路径、项目里的名字（提交钩子会查）。
-- 别的会话正在调用的 shell 脚本，先写同目录的临时文件再 `mv` 过去，不原地覆盖（bash 边读边执行，原地改会让正在跑的那次调用出错）；Python 脚本可以直接改。
+- 别的会话正在调用的 shell 脚本，先写同目录的临时文件再 `mv` 过去，不原地覆盖（bash 边读边执行，原地改会让正在跑的那次调用出错）；Python 脚本可以直接改，claude-board 的除外：它的 `.py` 一变，各机的看板都会重启，先在拷贝里改完测完，再一次落下。
 - 有镜像副本的一起改，比如给 Codex 用的 `skills-codex/`、fork 的 fork-local 清单。
 - 按仓库分别提交，只带自己改的路径，提交信息里每条写上证据。
 - 推送照各仓库的规矩；没有规矩就等 user。
