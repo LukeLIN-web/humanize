@@ -22,7 +22,7 @@ class Requests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "plan.md"
         self.args = argparse.Namespace(job="task", action="request", repo="project", digest="12345678",
-                                       need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit")
+                                       need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit", mem_gb=None)
 
     def request(self, now, job="task", **changes):
         args = argparse.Namespace(**{**vars(self.args), "job": job, **changes})
@@ -270,10 +270,10 @@ class Signing(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.home), *args], check=True, capture_output=True, text=True).stdout
 
-    def memory(self, gib, age=0):
+    def memory(self, gib, age=0, psi=0):
         log = self.home / "7" / time.strftime(q.MEMORY_LOG, time.gmtime())
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(json.dumps({"t": time.time() - age, "mem": {"MemAvailable": gib * 2**20}, "psi": {"full_avg10": 0}}) + "\n")
+        log.write_text(json.dumps({"t": time.time() - age, "mem": {"MemAvailable": gib * 2**20}, "psi": {"full_avg10": psi}}) + "\n")
 
     def run_main(self, *argv):
         """(exit code, stdout, stderr) of one command line."""
@@ -321,9 +321,7 @@ class Signing(unittest.TestCase):
     def test_grant_takes_the_place_of_a_deferral_and_prune_drops_finished_ones(self):
         for job in ("one", "two", "three"):
             self.request(job)
-        block = self.run_main("block", "two", "--minutes", "30", "after one")[1]
-        self.path.write_text(self.PLAN.replace("## 接下来", block + "\n## 接下来"))
-        self.git("commit", "-qm", "defer", "plan.md")
+        self.assertEqual(self.run_main("block", "two", "--minutes", "30", "--reason", "after one")[0], 0)
         for job in ("one", "two"):
             self.assertEqual(self.run_main("grant", job, "--note", job)[0], 0)
         plan = self.path.read_text()
@@ -336,6 +334,69 @@ class Signing(unittest.TestCase):
         self.assertEqual([gone[0].split()[1:3], gone[1][:7], len(gone)], [["GPU-GRANT", "one"], "- 上一行是 ", 2])
         self.assertEqual(self.path.read_text(), plan.replace("\n".join(gone) + "\n", ""))
         self.assertEqual(self.git("show", "--name-only", "--format=%b", "HEAD").split(), ["one", "plan.md"])
+
+    def test_block_defers_several_in_one_commit_and_renews_each_with_its_own_reason(self):
+        for job in ("one", "two", "three"):
+            self.request(job)
+        self.assertEqual(self.run_main("block", "one", "--minutes", "1", "--reason", "等 甲 退卡")[0], 0)
+        self.assertEqual(self.run_main("block", "two", "--minutes", "1", "--reason", "after one")[0], 0)
+        head, plan = self.git("rev-parse", "HEAD"), self.path.read_text()
+        self.assertEqual(plan.split("- GPU-LANE box8 0\n")[1].split("\n## ")[0].count("GPU-BLOCK"), 2)  # in the active section
+        for more, says in ((("three",), "three has no reason to keep"), (("nosuch",), "unknown request"),
+                           (("two", "after two"), "not a job slug: after two")):  # the last: a reason without --reason
+            code, _, err = self.run_main("block", "one", *more, "--minutes", "60")
+            self.assertEqual((code, says in err), (2, True), err)
+        self.assertEqual(self.run_main("block", "one", "--minutes", "60", "a reason")[0], 2)
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.path.read_text()), (head, plan))  # none of them, not some
+        later = time.time() + 3600
+        keep, out = {}, []
+        with patch.object(q.time, "time", return_value=later):
+            q.scan(str(self.path), None, {}, keep, out, later)
+            q.scan(str(self.path), "r", {}, {}, mine := [], later)
+        renew = next(x for x in out if x.startswith("GPU defer"))
+        self.assertRegex(renew, r"`python3 /\S+/gpu_queue\.py block one two --minutes M`")
+        self.assertFalse([x for x in mine if x.startswith("GPU defer")])  # the plan is the lead's
+        code, out, err = self.run_main("block", "one", "two", "--minutes", "600")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line.split(None, 7)[2::5] for line in out.splitlines()], [["one", "等 甲 退卡"], ["two", "after one"]])
+        self.assertEqual(self.path.read_text().count("GPU-BLOCK"), 2)
+        self.assertEqual(self.git("rev-list", "--count", f"{head.strip()}..HEAD").strip(), "1")
+        self.assertEqual(self.git("show", "--name-only", "--format=%b", "HEAD").split(), ["one", "two", "理由没变", "plan.md"])
+        self.assertEqual(self.git("status", "--short").split("\n")[0], " M other.md")
+        self.assertEqual(json.loads(self.run_main("status", "two")[1])["state"], "blocked")
+
+    def test_block_takes_back_a_grant_until_it_is_claimed(self):
+        self.request("job")
+        self.run_main("grant", "job", "--note", "w1")
+        self.assertIn("job has no reason to keep", self.run_main("block", "job", "--minutes", "9")[2])
+        self.assertEqual(self.run_main("block", "job", "--minutes", "9", "--reason", "box7 is down")[0], 0)
+        self.assertNotRegex(self.path.read_text(), "GPU-GRANT|上一行是")
+        self.run_main("grant", "job", "--note", "w1")
+        with patch.dict(q.os.environ, GPU_REQUEST_ID="job"):
+            q.update(self.path, "job", argparse.Namespace(action="execute", digest="12345678"))
+        self.assertIn("job is claimed", self.run_main("block", "job", "--minutes", "9", "--reason", "x")[2])
+
+    def test_grant_prints_the_memory_peaks_still_to_come_and_refuses_under_pressure(self):
+        self.request("one", "--mem-gb", "90")
+        self.request("two")
+        self.request("three", "--mem-gb", "60", "--missing", "x")
+        self.request("three")  # repeated once ready: the figure stays
+        for job in ("one", "two"):
+            self.assertEqual(self.run_main("grant", job, "--note", job)[0], 0)
+        self.memory(300, psi=q.PSI_FULL)
+        code, _, err = self.run_main("grant", "three", "--note", "n")
+        self.assertEqual(code, 2)
+        self.assertIn("not signed: box7 is short of memory now, PSI full 5", err)
+        self.assertIn("box7: host memory peak of this request 60 GiB; signed there and not claimed yet: 90 GiB "
+                      "(one 90 GiB, two not given)", err)
+        with patch.dict(q.os.environ, GPU_REQUEST_ID="one"):
+            q.update(self.path, "one", argparse.Namespace(action="execute", digest="12345678"))
+        code, _, err = self.run_main("grant", "three", "--early", "--note", "n")
+        self.assertEqual(code, 0, err)
+        self.assertIn("not claimed yet: 0 GiB (two not given)", err)
+        out = []
+        q.scan(str(self.path), None, {}, {}, out, time.time())
+        self.assertIn("host memory peak 60 GiB", next(x for x in out if "three" in x))
 
 
 if __name__ == "__main__":

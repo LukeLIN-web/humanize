@@ -23,7 +23,7 @@ git, gh and the board are only read. What it compares with the last round:
   and the commits since last round that look like friction: a revert, someone else's merge of origin;
 - the newest run of each CI workflow on the default branch, when it newly failed;
 - the repo's cards (cwd in the repo, or named `<repo dir>-…`; not the lead's, scan_lead): appeared,
-  gone, asking (a turn ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing
+  gone while an open item is still claimed under its name or session, asking (a turn ending on 【等 user 定】), on a dialog, stalled, a turn ended; a person typing
   into one (one line per card), Stop hook feedback looping one, one stopped on a usage limit or a lost
   login; the lead: the same for each dispatcher card, one that is not on the board or stopped, any card
   hitting the Fable limit;
@@ -56,7 +56,8 @@ git, gh and the board are only read. What it compares with the last round:
   queue; any gpu_wait queued
   an hour on one host while another host has idle cards, once until it stops being so (a launcher
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
-  whose time came; the bytes of each section of the plan, on the first round of a day;
+  whose time came; on the first round of a day, what to clear out of the plan (plan_chores); the command that
+  renews the deferrals that ran out (gpu_queue.py block);
 - todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
   in full, since a diff of it does not replace the body a compaction brings back, and says to pass
   the Skill call an argument: without one the tool may answer "already loaded" with no body); the first
@@ -74,6 +75,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import dispatch
 import gpu_queue
@@ -96,6 +98,9 @@ IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of 
 FABLE_SWITCH = 95  # percent of an account's Fable week at which its Fable cards go to Opus (user 2026-12-22)
 IDEA2TODO = 2 * 3600  # from one card that runs /idea2todo to a repo's next; doubled, up to the cap, by each round that added
 IDEA2TODO_MAX = 8 * 3600  # no item to the ledger, back to the first once one did or the user answered (user 2026-12-25)
+PLAN_CHORES = ("user 裁定", "主机约束", "常驻服务", "接下来", "没排的", "待 user 拍板")  # sections the lead clears once a day
+PLAN_AGES = PLAN_CHORES[3:]  # those whose rows should not get old: the first three hold what stays true
+STALE_ROW = 7 * 86400
 REWRITE = 0.4  # an item under a new title this alike to one the same commit took out is that item, reworded
 RELAY_QUIET = 20 * 60  # relay-watch.sh logs a line after every ten-minute run of its watch: this long with none, it died or hangs
 RELAY_LOG = re.compile(r"(?<![\w.~/$}-])[~/][^\s`'\"，。；、（）()「」【】《》]*/relay\.[\w.-]+\.log")  # an absolute path
@@ -289,7 +294,8 @@ def in_repo(top: str):
 
 
 def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], keep: dict, again: bool) -> dict:
-    """The cards `pick` takes: appeared, gone, or now doing something the dispatcher acts on; with
+    """The cards `pick` takes: appeared, gone with an open item of the ledger still claimed (most of the
+    others the dispatcher closed itself), or now doing something the dispatcher acts on; with
     `again` (the day's first round) also the ones still asking the user what they asked before."""
     prev = last.get("cards", {})
     keep["cards"] = cards = {}
@@ -300,7 +306,8 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
         # the board's page fills {idle} with a running clock; the class keeps it as is, or every round is news
         said = re.sub(r"，空闲 \{idle\}|空闲 \{idle\}。?", "", cls)
         name = w.get("name") or w["key"]
-        cards[w["key"]] = {"name": name, "host": w.get("host"), "class": cls}
+        cards[w["key"]] = {"name": name, "host": w.get("host"), "class": cls,
+                           "platform": w.get("platform"), "session_id": w.get("session_id")}
         if not p:
             if "cards" in last:
                 out.append(f"卡 新出现：{name}（{w.get('host')}）{'' if cls == 'working' else short(said, 90)}")
@@ -311,9 +318,12 @@ def scan_cards(snap: dict, pick, down: set[str], last: dict, out: list[str], kee
                 out.append(f"卡 {name}：{short(said, 110)}（以前列过、还没答，今天重列一次）")
             else:
                 keep["old_asks"] = keep.get("old_asks", 0) + 1
-    for key, p in prev.items():
-        if key not in cards and p.get("host") not in down:
-            out.append(f"卡 不见了：{p['name']}（{p.get('host')}）")
+    gone = [p for key, p in prev.items() if key not in cards and p.get("host") not in down]
+    claims = lambda p: dispatch.open_claims({**p, "cwd": "."})
+    held = {item for p in cards.values() for item in claims(p)} if gone else set()  # by a card open again, or the next hmz run
+    for p in gone:
+        if left := [item for item in claims(p) if item not in held]:
+            out.append(f"卡 不见了，留着认领：{p['name']}（{p.get('host')}）：{'；'.join(left)}")
     return cards
 
 
@@ -718,6 +728,21 @@ def plan_rows(plan: str, title: str) -> list[str]:
     return section[1].splitlines() if section else []
 
 
+def plan_chores(path: str, plan: str, now: float) -> str:
+    """What the day's first round clears out of the plan (its text): the bytes of each section of PLAN_CHORES, and
+    the rows of those in PLAN_AGES that no commit changed for STALE_ROW: the bytes alone cleared nothing on three
+    first rounds in a row (2026-12-27 to 12-29), with the row of an issue closed a month before still there."""
+    said = [f"{t} {sum(len(row.encode()) + 1 for row in rows):,} B" for t in PLAN_CHORES if (rows := plan_rows(plan, t))]
+    if long := sum(len(row.encode()) > 400 for row in plan_rows(plan, "主机约束")):
+        said.append(f"主机约束里超过 400 字节的 {long} 行")
+    blame = run("git", "-C", os.path.dirname(path) or ".", "blame", "--line-porcelain", "--", os.path.basename(path)).stdout
+    at = {text: int(t) for t, text in re.findall(r"^committer-time (\d+)\n(?:[^\t\n][^\n]*\n)*\t(.*)$", blame, re.M)}
+    old = [f"{t}「{short(row.lstrip('- '), 30)}」{(now - at[row]) / 86400:.0f} 天" for t in PLAN_AGES
+           for row in plan_rows(plan, t) if row.startswith("- ") and now - at.get(row, now) > STALE_ROW]
+    return (f"清 plan.md（{'、'.join(said)}）：照 gpu-priority「在 todo-dispatch 的循环里」第 1 步"
+            + (f"。{STALE_ROW // 86400} 天没改过、逐条看过期没有的：{'；'.join(old)}" if old else ""))
+
+
 def scan_asks(plan: str, last: dict, out: list[str], keep: dict, again: bool) -> None:
     """The rows of the plan's 「待 user 拍板」 not listed before (a new or an edited row); with `again`
     (the day's first round) all of them."""
@@ -837,8 +862,11 @@ def main() -> int:
     out: list[str] = []
     notes: list[str] = []
     again = last.get("date") != keep["date"]
+    plan_path = dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull
+    plan = gpu_queue.read_plan(Path(plan_path)) if a.lead else ""
     if again:
-        out.append(f"今天第一轮（{keep['date']}）：续定时" + ("" if a.lead else "，台账所有 open 条目从头分类"))
+        out.append(f"今天第一轮（{keep['date']}）：续定时" + ("，台账所有 open 条目从头分类" if not a.lead else
+                                                    f"，{plan_chores(plan_path, plan, now)}" if plan else ""))
     keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items() if a.lead or k == "todo-dispatch"}
     for k, m in keep["skills"].items():
         if last.get("skills", {}).get(k) not in (None, m):
@@ -868,16 +896,6 @@ def main() -> int:
         repo_of = [in_repo(t) for t in tops]
         scan_timelines(snap, last.get("ts", ""), {}, out, lambda w: any(p(w) for p in repo_of))
         scan_fable(snap, out, notes)
-        try:
-            with open(dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull, encoding="utf-8") as f:
-                plan = f.read()
-        except OSError:
-            plan = ""
-        if again and plan:
-            sizes = {t: "\n".join(plan_rows(plan, re.escape(t))) for t in re.findall(r"^## (.+)$", plan, re.M)}
-            out.append("排程文件各节字节：" + "、".join(f"{t} {len(s.encode()):,}" for t, s in sizes.items())
-                       + f"；主机约束里超过 400 字节的 {sum(len(x.encode()) > 400 for x in sizes.get('主机约束', '').splitlines())} 行："
-                         "照 gpu-priority「在 todo-dispatch 的循环里」第 1 步过一遍")
         scan_asks(plan, last, out, keep, again)
         out.extend(gpu_queue.contention(snap, now))
         summary.append(scan_gpus(snap, plan, last, out, keep, now))

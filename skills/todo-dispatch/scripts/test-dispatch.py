@@ -695,6 +695,17 @@ class DispatchAuto(unittest.TestCase):
         self.assertEqual(out["host"], "c")  # no plan read: its window is taken as read
         self.assertRegex(err, r"账号 c：[^\n]*5 小时窗 0%；")
 
+    def test_the_five_hour_window_of_a_chatgpt_plus_account_is_never_picked_by_auto(self):
+        def codex(login, week, *session):
+            return {"account": {"login": f"ChatGPT {login}", "email": login}, "limits": [
+                {"label": "Weekly limit", "used": week, "resets": resets_in(48)},
+                *({"label": "5h limit", "used": s, "resets": resets_in(4)} for s in session)]}
+        BOARD.codex_usage.update(a=codex("plus", 0, 0), b=codex("prolite", 60), c=codex("pro", 70))
+        rc, out, err = self.auto(None, PROMPT, "--codex")
+        self.assertEqual(out["host"], "b")  # an empty Plus window is a 97% full Max 20x one
+        self.assertIn("跳过：5 小时窗 0%（ChatGPT Plus，约 1/32 个 Max 20x，按 20x 算 97%）", err)
+        self.assertRegex(err, r"账号 c：[^\n]*5 小时窗 0%；")  # no 5-hour row: taken as read
+
     def test_quota_lost_at_a_near_reset_goes_first_fable_or_not(self):
         BOARD.usage.update(a=reading(65, fable=99, resets=resets_in(20)), b=reading(6, fable=6, resets=resets_in(160)),
                            c=reading(46, fable=76, resets=resets_in(124)))
@@ -1081,6 +1092,22 @@ class Cards(unittest.TestCase):
         self.assertEqual((rc, len(json.loads(out)["claims"]), BOARD.closed), (5, 1, []))
         with open(ledger, "w") as f:
             f.write("- [ ] [认领 hmz@h3 12-27 20:00] another host's\n")
+        self.assertEqual((self.cli("close", "h2:5")[0], BOARD.closed), (0, ["h2:5"]))
+
+    def test_close_refuses_a_codex_card_whose_session_still_claims_an_item(self):
+        ledger = os.path.join(PROJ, dispatch.LEDGER)
+        os.makedirs(os.path.dirname(ledger), exist_ok=True)
+        self.addCleanup(lambda: os.path.exists(ledger) and os.remove(ledger))
+        BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡")]]
+        for name in ("检查一条评测的首败步骤", None, "proj-w05"):  # a title Codex gave it, none yet, the --name it was opened with
+            BOARD.windows["h2:5"].update(platform="codex", name=name, cwd=PROJ, session_id="t-1")
+            with open(ledger, "w") as f:
+                f.write("- [ ] [认领 codex:t-1@h2 12-29 05:59] item\n  - [ ] [认领 codex:t-1] sub-item\n"
+                        "- [ ] [认领 codex:t-10@h2 12-29 05:59] another's\n- [x] done\n")
+            rc, out = self.cli("close", "h2:5")
+            self.assertEqual((rc, len(json.loads(out)["claims"]), BOARD.closed), (5, 2, []))
+        with open(ledger, "w") as f:
+            f.write("- [ ] [认领 codex:t-10@h2 12-29 05:59] another's\n")
         self.assertEqual((self.cli("close", "h2:5")[0], BOARD.closed), (0, ["h2:5"]))
 
     def test_close_refuses_without_a_handoff_or_after_input_or_tool_calls(self):

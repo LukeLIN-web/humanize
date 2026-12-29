@@ -29,7 +29,9 @@ the account's plan (plan_scale), so 38% left on Max 5x reads as 90% used (user 2
 weekly use stays as read, as each account's own week is what has to be used up before it resets. An Enterprise seat's window
 is taken as ENTERPRISE_SCALE (a sixth of Max 20x); as even an empty one so scaled is past SESSION_FULL,
 a seat is skipped on its own reading reaching SESSION_FULL instead, and of two seats the emptier goes
-first. A task that runs a
+first. A Codex account on ChatGPT Plus (its login says so) is scaled the same way by CODEX_PLUS_SCALE, which
+leaves even an empty one past SESSION_FULL: `auto` never picks it, name its host to open there (user 2026-12-24
+「plus, 5 小时非常少, 感觉一个会话 都不够.」). The other ChatGPT plans show no 5-hour row and are taken as read. A task that runs a
 skill (`--skill <name>`, else the `/<plugin>:<skill>` or `/<skill>` its prompt starts with) whose
 SKILL_COST row gives a p90 per invocation also skips the accounts whose 5-hour window, so scaled, has
 less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole window or more opens
@@ -94,7 +96,9 @@ both. The readings name each account's CLI.
     python3 dispatch.py <host> <cwd> <prompt-file> --hmz <flow> [<role>=<cli>/<model>:<effort> ...] [budget.<what>=<value> ...]
 
 opens an hmz card instead and gives it the prompt as that flow's task (a flow of your own is
-`@user/<name>` there). hmz names its sessions and keeps the run's record itself, so there is no
+`@user/<name>` there). hmz's own `rlar` and `ralph_loop` do not fit a ledger item: their actor sits in a sandbox
+with no ssh and no GPU, and `ralph_loop` has no review and goes on after the work is done until its budget is
+spent. hmz names its sessions and keeps the run's record itself, so there is no
 rename, no model switch and no run record of ours; `run` is its epic directory, null while hmz
 has not started the flow. The roles and budget, when given, are written into the host's hmz
 settings first (see hmz_setup); without them the flow runs as it was last set up in <cwd> on that
@@ -246,6 +250,8 @@ WINDOW_TOKENS = 168e6 # input-equivalent tokens (extract.py --cost's weights) th
                       # usage readings against what they had spent agree), times PLAN_REF / ENTERPRISE_SCALE.
                       # Re-measure on a window that filled: extract.py --spent <its host's home> <its reset - 5 h>
                       # <the notice's time>, times PLAN_REF / its scale.
+CODEX_PLUS_SCALE = PLAN_REF * 5.2e6 / WINDOW_TOKENS  # a ChatGPT Plus 5-hour window as a Max plan multiple: the one that
+                      # was measured filled at about 5.2M (2026-12-24, 15 sessions in 2 h 47 min)
 # p90 input-equivalent tokens per invocation of each skill: extract.py --cost's table, which each new
 # skill-trace-review round (open_round.py) rewrites; a cache of the transcripts in this checkout's .humanize/
 SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
@@ -497,7 +503,8 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
             continue
         who = (r.get("account") or {}).get("email") or h
         seat = cli == "claude" and "Enterprise" in str((r.get("account") or {}).get("login"))
-        accounts.setdefault((cli, who), {"cli": cli, "who": who, "seat": seat, "hosts": [],
+        plus = cli == "codex" and str((r.get("account") or {}).get("login")).lower() == "chatgpt plus"
+        accounts.setdefault((cli, who), {"cli": cli, "who": who, "seat": seat, "plus": plus, "hosts": [],
                                          "limits": r["limits"]})["hosts"].append(h)
     cards = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows)
     fresh = Counter((w.get("platform") or "claude", str(w.get("host"))) for w in windows
@@ -506,8 +513,8 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
     for a in accounts.values():
         cli = a["cli"]
         week, lim = None if a["seat"] else row(a["limits"], WEEK_ROW[cli]), a["limits"]
-        scale = (ENTERPRISE_SCALE if a["seat"] else next(filter(None, map(plan_scale, a["hosts"])), None)
-                 if cli == "claude" else None)
+        scale = (ENTERPRISE_SCALE if a["seat"] else CODEX_PLUS_SCALE if a["plus"]
+                 else next(filter(None, map(plan_scale, a["hosts"])), None) if cli == "claude" else None)
         used = (row(lim, SESSION_ROW[cli]) or {}).get("used", 0)
         reset = reset_at(week and week.get("resets"), now)
         caps = FLEET.get("dispatch", {}).get("week_caps") or {}
@@ -517,7 +524,8 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
              "session": 100 - (100 - used) * (scale or PLAN_REF) / PLAN_REF,
              "reset": reset, "pace": (caps.get(a["who"], 100) - week.get("used", 0)) / max((reset - now) / 3600, 1) if week else 0.0,
              "cards": sum(cards[cli, h] for h in a["hosts"]), "fresh": sum(fresh[cli, h] for h in a["hosts"])}
-        plan = "Enterprise，约 1/6 个 Max 20x" if a["seat"] else f"Max {scale}x"
+        plan = ("Enterprise，约 1/6 个 Max 20x" if a["seat"] else
+                f"ChatGPT Plus，约 1/{PLAN_REF / CODEX_PLUS_SCALE:.0f} 个 Max 20x" if a["plus"] else f"Max {scale}x")
         r["window"] = (f"5 小时窗 {used}%" + (f"（{plan}，按 {PLAN_REF}x 算 {r['session']:.0f}%）"
                                              if scale and scale != PLAN_REF else ""))
         barred = (FLEET.get("dispatch", {}).get("no_codex_accounts") or {}) if cli == "codex" else {}
@@ -725,16 +733,19 @@ def asked_by(e: dict, mine: str) -> bool:
 
 
 def open_claims(w: dict) -> list[str]:
-    """Open items of the ledger above the card's cwd still claimed under the card's name; an hmz card's
-    is `hmz@<host>`, since its sessions change within the run."""
+    """Open items of the ledger above the card's cwd still claimed under the card's name; a Codex card, whose
+    name on the board is a title, claims as `codex:<session id>`, and an hmz card as `hmz@<host>`, since its
+    sessions change within the run. A goal claimed as `#N` is not seen: its issue says whose it is."""
     name, d = re.escape(w.get("name") or ""), os.path.realpath(w.get("cwd") or "/")
     if w.get("platform") == "hmz":
         name = r"hmz@\S*" + re.escape(str(w.get("host")))
+    elif w.get("platform") == "codex" and w.get("session_id"):
+        name = "(?:" + "|".join(filter(None, [name, re.escape(f"codex:{w['session_id']}")])) + ")"
     while not os.path.isfile(os.path.join(d, LEDGER)) and d != "/":
         d = os.path.dirname(d)
     if not name or not os.path.isfile(os.path.join(d, LEDGER)):
         return []
-    mark = re.compile(r"- \[ \] \[认领 " + name + r"[@\] ]")
+    mark = re.compile(r"\s*- \[ \] \[认领 " + name + r"[@\] ]")
     return [one_line(line, 80) for line in open(os.path.join(d, LEDGER), encoding="utf-8") if mark.match(line)]
 
 

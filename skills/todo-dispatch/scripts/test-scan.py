@@ -252,8 +252,26 @@ class Scan(unittest.TestCase):
         for reason, said in (("空闲 {idle}。写完了", "一轮结束：写完了"), ("已完成，空闲 {idle}。推了", "一轮结束：已完成。推了")):
             card.update(triage="completed", triage_reason=reason)  # {idle} is the board page's running clock
             self.assertIn(f"卡 proj-w01：{said}", self.scan())
-        self.board.windows.remove(card)
-        self.assertIn("卡 不见了：proj-w01", self.scan())
+
+    def test_a_gone_card_is_listed_only_while_it_still_claims_an_item(self):
+        def card(n, name, **more):
+            return {"key": f"h:{n}", "host": "h", "cwd": self.repo, "name": name, "status": "busy", "triage": "working", **more}
+        closed, w01 = card(1, "proj-w01"), card(2, "proj-w02")
+        codex = card(3, "查一条评测", platform="codex", session_id="t-1")
+        hmz = card(4, None, platform="hmz", session_id="run-1")
+        self.write(LEDGER + "- [ ] [认领 proj-w02@h 12-29 01:00] **item E**\n- [ ] [认领 codex:t-1@h 12-29 01:00] **item F**\n"
+                            "- [ ] [认领 hmz@h 12-29 01:00] **item G**\n")
+        self.commit("claims")
+        git(self.repo, "push", "-q", "origin", "main")
+        self.board.windows = [closed, w01, codex, hmz]
+        self.scan()
+        self.board.windows = [w01, codex, hmz]
+        self.assertQuiet(self.scan())  # the dispatcher closed it, its item done
+        self.board.windows = [card(5, None, platform="hmz", session_id="run-2")]
+        out = self.scan()
+        self.assertRegex(out, r"卡 不见了，留着认领：proj-w02（h）：.*item E")
+        self.assertRegex(out, r"卡 不见了，留着认领：查一条评测（h）：.*item F")
+        self.assertNotIn("item G", out)  # the next run on that host claims under the same name
 
     def test_timeline_lines_since_the_last_round(self):
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "working"}
@@ -369,6 +387,24 @@ class Scan(unittest.TestCase):
             scan.scan_name({"windows": [{"key": "h:2", "name": "x"}]}, "proj-dispatcher", out := [])
             self.assertEqual(out, [])
 
+    def test_the_first_round_names_the_plan_rows_no_commit_changed_for_a_week(self):
+        plan = os.path.join(self.root, "board", "plan.md")
+        os.makedirs(os.path.dirname(plan))
+        git(self.root, "init", "-q", "-b", "main", os.path.dirname(plan))
+        rows = {"主机约束": ["- " + "x" * 400], "没排的": ["- #386 等 user", "- 新的一条"], "接下来": ["- 09:00 甲放 → 乙接"]}
+        for days, upto in ((40, 1), (1, 2)):
+            with open(plan, "w") as f:
+                f.write("".join(f"## {t}\n" + "".join(r + "\n" for r in rs[:upto]) for t, rs in rows.items()))
+            git(os.path.dirname(plan), "add", "-A")
+            when = f"{int(time.time()) - days * 86400} +0000"
+            with mock.patch.dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when):
+                git(os.path.dirname(plan), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "plan")
+        with mock.patch.dict(scan.dispatch.FLEET, {"gpu": {"plan": plan}}):
+            out = self.lead()
+            self.assertIn("清 plan.md（主机约束 403 B、接下来 26 B、没排的 31 B、主机约束里超过 400 字节的 1 行）", out)
+            self.assertIn("7 天没改过、逐条看过期没有的：接下来「09:00 甲放 → 乙接」40 天；没排的「#386 等 user」40 天\n", out)
+            self.assertNotIn("清 plan.md", self.lead())
+
     def test_what_waits_on_the_user_is_listed_once_and_again_on_a_new_day(self):
         card = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-w01", "status": "idle",
                 "triage": "asking", "triage_reason": "在问：A 还是 B？"}
@@ -380,7 +416,7 @@ class Scan(unittest.TestCase):
             self.scan()
             out = self.lead()
             self.assertIn("待 user 拍板 新增：给 job 两张", out)
-            self.assertIn("排程文件各节字节：接下来 0、待 user 拍板 16；主机约束里超过 400 字节的 0 行", out)
+            self.assertRegex(out, r"今天第一轮（[\d-]+）：续定时，清 plan.md（待 user 拍板 17 B）：照 gpu-priority.*第 1 步\n")
             self.assertQuiet(self.scan())
             self.assertNotIn("给 job", self.lead())
             with open(plan, "a") as f:
@@ -388,7 +424,7 @@ class Scan(unittest.TestCase):
             out = self.lead()
             self.assertIn("待 user 拍板 新增：给 eval 一台", out)
             self.assertNotIn("给 job 两张", out)
-            self.assertNotIn("各节字节", out)
+            self.assertNotIn("清 plan.md", out)
             self.assertIn("等 user 的旧问题 1 件（今天第一轮列过、还没答）：这一轮的汇报里一个字不写", out)
             self.board.windows.append(dict(card, key="h:2", name="proj-w02", triage_reason="在问：C？"))
             out = self.scan()
