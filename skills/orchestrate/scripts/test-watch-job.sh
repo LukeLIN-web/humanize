@@ -71,6 +71,27 @@ hasnt "check: the allocator's OOM warning does not wake" "$out" "CUDACachingAllo
 hasnt "check: vLLM's start-up note on kv_cache_memory_bytes does not wake" "$out" "kv_cache_memory_bytes"
 has "check: an out-of-memory error still wakes" "$out" "torch.OutOfMemoryError"
 has "check: --match on the allocator's warning lists it" "$($WJ --check --log 'vllm/*.log' --match 'failed with OOM')" "CUDACachingAllocator"
+# vLLM's frontend prints the same line after a planned stop as after a crash: only the crash wakes
+mkdir -p stop
+eng() { echo "(EngineCore pid=$1) INFO 12-29 03:37:43 [core.py:1737] $2"; }
+TERMED='[shutdown] EngineCore: trigger received signal=SIGTERM'
+GONE=$'\e[0;36m(RustFrontend pid=9)\e[0m \e[31mERROR\e[0m \e[90m12-29 03:37:50\e[0m process failed with error: LLM became permanently unhealthy'
+{ eng 11 "init engine"; eng 11 "$TERMED"; echo "10.0.0.1 POST /v1/chat/completions 200"; eng 11 "exiting busy loop"; echo "$GONE"; } >stop/planned.log
+{ eng 12 "init engine"; echo "$GONE"; } >stop/crash.log
+{ eng 13 "$TERMED"; echo "$GONE"; eng 14 "init engine"; echo "${GONE/03:37:50/04:00:00}"; } >stop/again.log   # started again in the same log, then died
+out=$($WJ --check --log 'stop/planned.log')
+hasnt "check: a vLLM engine that got SIGTERM: its frontend's last line does not wake" "$(sed '/^DROPPED/,$d' <<<"$out")" "unhealthy"
+has "check: and is listed as dropped" "$(sed -n '/^DROPPED/,$p' <<<"$out")" "unhealthy"
+has "check: an engine that died: it wakes" "$($WJ --check --log 'stop/crash.log' | sed '/^DROPPED/,$d')" "unhealthy"
+has "check: an earlier engine's SIGTERM does not count for a later one" "$($WJ --check --log 'stop/again.log' | sed '/^DROPPED/,$d')" "04:00:00"
+mkdir -p stop2; eng 21 "init engine" | tee stop2/a.log >stop2/b.log
+$WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json >/dev/null 2>&1
+eng 21 "$TERMED" >>stop2/a.log; eng 21 "step" >>stop2/b.log
+$WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json >/dev/null 2>&1
+echo "$GONE" | tee -a stop2/a.log >>stop2/b.log
+out=$($WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json 2>&1)
+hasnt "watch: SIGTERM read in an earlier round still makes it a planned stop" "$out" "stop2/a.log"
+has "watch: a crash wakes" "$out" "stop2/b.log: "
 # .log files under --alive that no --log reads: a worker's is told, a per-item audit.log is not
 mkdir -p items/a items/b; echo "ValueError: in the item's program" | tee items/a/audit.log >items/b/audit.log
 hasnt "check: per-item audit.log files are not NOT IN --log" "$($WJ --check --log 'vllm/*.log' --alive 'items/**')" "NOT IN --log"

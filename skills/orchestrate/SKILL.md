@@ -70,10 +70,10 @@ description: Run a multi-step engineering/research task as an orchestrator that 
 - **放量跑**：怎么挂、怎么盯见「长 GPU 作业」第 3、4 步；按时间自查真实产物，不等通知。每次读产物时在**全部已有数据**上重算结论依赖的性质（配对两边是不是同一开局、
   局数守恒、各服务日志里有没有报错），不是开头抽查一次。
 - **两道零上下文审**（必做，各派一个审阅 agent，有只读的 `reviewer` 类型就派它，没有就在派单里写明只读：不改文件、不提交、不起 GPU 进程、不删文件；派单里不写本 skill 的名字、不让它读 SKILL.md，不给你的结论，只给下面说的文件和清单）：
-  - **发射前**（长作业放量之前）：派单给要核的文件（runner、发射脚本、等卡器、设计页、条目原文、派单原话）、本 skill 的 `references/pre-launch-review.md` 的绝对路径，写明「照这一页核，只读这一页和它点名的那一页」。你写发射件之前先一次 `cat` 这一页和 `references/launch-kit.md`（派生、冻结、先量、发射记录这些你自己做的）；训练的、用官方程序或容器判分的、题出自公开仓库的、另攒输入的，再读 `references/pre-launch-review-more.md` 对得上的那一节。写空跑脚本之前读 `references/dry-run.md`。
+  - **发射前**（长作业放量之前）：派单给要核的文件（runner、发射脚本、等卡器、设计页、条目原文、派单原话）、本 skill 的 `references/pre-launch-review.md` 的绝对路径，写明「照这一页核，只读这一页和它点名的那一页」。你写发射件之前先 `cat` 这一页和 `references/launch-kit.md`（派生、冻结、先量、发射记录这些你自己做的），一条命令只读这两页、不拼别的输出：再多就被截（Claude 的 Bash 一次 30,000 字节，Codex 一次 10,000 token，`max_output_tokens` 也别给得更小）；训练的、用官方程序或容器判分的、题出自公开仓库的、另攒输入的，再读 `references/pre-launch-review-more.md` 对得上的那一节。写空跑脚本之前读 `references/dry-run.md`，写 `watch.sh` 之前读 `references/watch.md`，这两页可以一次读。
   - **收尾**（合并之前）审结果页对产物，把这几条原样抄进派单：每个数能不能从产物现算出来；配对、对照是不是同开局、同代码；
     判据和冻结的口径一致；措辞不比数据强。
-  - 审的结论记在哪、最多审几轮、合并闸，照仓库的 `CONTRIBUTING.md` 和 memory。
+  - 最多审 2 轮，第 2 轮修完就收尾（memory `review-rounds-max-2`）；审的结论记在哪、合并闸照仓库的 `CONTRIBUTING.md`。
 
 ## 长 GPU 作业（发射 → 盯 → 读）
 
@@ -81,18 +81,17 @@ goal 的主体是几小时的训练 / 评测 / 采集时，按这个形状跑（
 
 1. **搭**：runner、分析脚本、结果页骨架并行派（文件不相交）。子 agent 不发 GPU 作业、不连远端机器。
 2. **发射前审**（见门禁），然后真入口冒烟，每个分支至少一局；再照目标仓库 `CLAUDE.md` 起长任务前「先量一局、先提速」那条量一局、提速，才放量。
-   把整场队列挂上去、拿它的头几分钟当「量一局」不算：能续跑、怕空卡被占都不是先发射后审的理由，要占卡就先 `gpu_wait --hold` 领住，审完、量完再放队列。领住期间照审阅意见改发射件时，已经在跑的启动脚本（领卡、起服务的那几个）不原地改，哪怕只改注释：写新文件、在跑它的那台机器上 `mv` 覆盖（原因见 memory `running-arms-poisoned-by-live-code-edits`）。
+   把整场队列挂上去、拿它的头几分钟当「量一局」不算：能续跑、怕空卡被占都不是先发射后审的理由，要占卡就先 `gpu_wait --hold` 领住，审完、量完再放队列；要签票的主机，票怎么登、怎么查见 todo-dispatch 的 `references/gpu-requests.md`。领住期间照审阅意见改发射件时，已经在跑的启动脚本（领卡、起服务的那几个）不原地改，哪怕只改注释：写新文件、在跑它的那台机器上 `mv` 覆盖（原因见 memory `running-arms-poisoned-by-live-code-edits`）。
 3. **发射归你**：`setsid nohup` 挂在盒子上、验 `ppid=1`（见 `background-tasks-freeze-with-session`）；远端 shell 和本机的 Bash 工具里都写成 `cd X; setsid nohup … &`（`&` 前那条命令单独一句），写 `cd X && … && setsid nohup … &` 时整串进了后台子 shell，父进程是它、不是 init；每次发射一份代码快照、一个新输出目录；记下进程组号，停作业用它，
    不按命令行匹配进程。
 4. **盯**：一个 Monitor 跑本 skill 目录的 `scripts/watch-job.py`（`watch-job.py --log '<日志 glob>' … --match '<要你动手的行>'
-   --ignore '<健康也打的行>' --alive '<产物 glob>' --pid <作业进程号> --done '<判完成的 shell 命令>' --state <文件>`，另有 `--every <秒>`（默认 60）、`--stall <秒>`（默认 1800）、`--for <秒>`（默认 1740，到点 EXPIRED 再挂）、`--check`（在已有日志上空跑一遍就退出）；退出码 DONE 0、EXPIRED 1、EXITED 和 NO_PID 2；要查参数只跑 `watch-job.py --help`，不读源码；
+   --ignore '<健康也打的行>' --alive '<产物 glob>' --pid <作业进程号> --done '<判完成的 shell 命令>' --state <文件>`，另有 `--every <秒>`（默认 60）、`--stall <秒>`（默认 1800）、`--for <秒>`（默认 1740，到点 EXPIRED 再挂）、`--check`（在已有日志上空跑一遍就退出）；退出码 DONE 0、EXPIRED 1、EXITED 和 NO_PID 2；别的看 `--help`；
    目标仓库有自己的就用它的），不自己写轮询；整条命令写成发射目录里的 `watch.sh`（一行 `exec python3 "${WATCH_JOB:-…/watch-job.py}" … "$@"`：接力换到别的机器时由 `relay-watch.sh` 给 `WATCH_JOB`；末尾透传参数，`bash watch.sh --check` 才是空跑而不是真挂一次），Monitor 只跑 `bash <发射目录>/watch.sh`，到期和压缩后重挂都是这一行；`timeout_ms` 给满 1800000。到期它吐一行 EXPIRED：那一轮只带同一个 `--state` 原样重挂，
-   不读产物、不写进度；产物约每小时读一回。从连着第二次到期起那行指向第 5 步，照第 5 步办。写 `watch.sh`、挂之前先读本 skill 的 `references/watch.md`（哪些日志进 `--log`、冒烟上跑 `--check`、`--match` 和 `--ignore` 怎么写、计划停服务、STALL 与排队和心跳、几台机合跑、按率报警）。
+   不读产物、不写进度；产物约每小时读一回。从连着第二次到期起那行指向第 5 步，照第 5 步办。写 `watch.sh`、挂之前先读 `references/watch.md`。
    它吐的每一行都带整段上下文叫醒你，所以只吐要你动手的事：失败、停更、要你读数或起下一段的那一段跑完（`--match`、`--done`）；
    领到卡、服务起来、中间批次的 rc=0、局数进度都不吐，每小时读产物时看。
 5. **等的时候不空等**：派不在关键路径上的活（分析脚本、结果页骨架、下一阶段的准备）。
-   关键路径上只剩等别人排期（等派单员或别的会话放行、等别人的作业让卡），自己能做的都做完了，预计还要等一小时以上：不挂空等的 Monitor、不靠 sleep 把会话留着
-   （goal 的 Stop 钩子每次收手都顶回来，空转几小时，每次都是一整次调用）。把现状和接手步骤写进 issue，条目里写一句「等 <谁的什么信号> 再派」，放掉认领，告诉放行的那一方信号改发给派单员，最后在自己的回复里单独写一句「交接已写完，可以关卡」（派单员见到这句关卡；`dispatch.py close` 只认卡自己写出的话，只写进发给派单员的消息里的不算）；
+   关键路径上只剩等别人排期（等派单员或别的会话放行、等别人的作业让卡），自己能做的都做完了，预计还要等一小时以上：不挂空等的 Monitor、不靠 sleep 把会话留着。把现状和接手步骤写进 issue，条目里写一句「等 <谁的什么信号> 再派」，放掉认领，告诉放行的那一方信号改发给派单员，写一行复盘落在哪（没有就「复盘：无新增」），最后在自己的回复里单独写一句「交接已写完，可以关卡」（派单员见到这句关卡；`dispatch.py close` 只认卡自己写出的话，只写进发给派单员的消息里的不算）；
    放行时由派单员重派，新会话照 issue 的交接接着做（user 2026-12-08，12-22 定一小时）。
    等的是自己发射、会自己续跑的长作业时也照这样关，这时信号来源是作业本身：先撤会话里的 Monitor（接力用同一个 `--state`），在派单员那台 `cd <发射目录>; setsid nohup bash <本 skill>/scripts/relay-watch.sh watch.sh <派单员会话名> '<一句标题：哪个条目、交接在哪>' [watch.sh 的参数] < /dev/null > /dev/null 2>&1 &`。条目里那句写成「等 <作业> 跑完再派（接力日志 `<发射目录的绝对路径>/relay.<主机>.log`）」：派单员的扫描从台账里认这个路径、每轮核它，接力停了照日志里 RELAY_START 那行的命令重起；停法 `kill -TERM -- -$(cat relay.pgid)` 写进 issue 的交接。
    「预计还要等」算到下一件要你动手的事（先量收尾要读数、某一份跑完要判分），不算到整场结束；按放行那一方以往隔多久才放行来估，不按它说的最早时刻。估不准不要紧：同一个 `--state` 连着第二次到期（中间什么都没吐），EXPIRED 那行会指到这一步，手上没有别的活就当场照上面交接，不再重挂。仓库没有派单循环，或 user 正在这个会话里跟你来回，照旧重挂。
@@ -101,7 +100,7 @@ goal 的主体是几小时的训练 / 评测 / 采集时，按这个形状跑（
 ## 本工作区的附加裁定（覆盖默认）
 
 - **等待不占前台**：超过约一分钟的等待只用 Monitor 跑 `watch-job.py`（等服务起来就给 `--done` 一条探活命令、调短 `--every`；
-  见「长 GPU 作业」第 4 步），这样 user 和旁观者的消息不会被压住。几分钟就跑完的空跑、测试脚本也这样等（`--log` 它的日志、`--done` 认它的结束行）：手写的 `tail -F … | grep | while … exit` 匹配到结束行后不退（tail 还开着），Monitor 一直留着，goal 的完成判断跟着被推迟。等别人回帖这类没有日志的，不另挂 Monitor，作业监视到期重挂时顺手查一次。不写 `sleep N; echo` 当定时器；等 subagent 交回不挂任何东西，它交回时会叫醒你；
+  见「长 GPU 作业」第 4 步）。几分钟就跑完的空跑、测试脚本也这样等（`--log` 它的日志、`--done` 认它的结束行），不手写 `tail -F … | grep`：匹配到结束行后它不退。等别人回帖这类没有日志的，不另挂 Monitor，作业监视到期重挂时顺手查一次。不写 `sleep N; echo` 当定时器；等 subagent 交回不挂任何东西，它交回时会叫醒你；
   until / sleep 循环不放进 `run_in_background` 的 Bash（随会话冻住、睡死），
   作业链上要等的写进 `setsid` 挂在盒子上的作业脚本（「长 GPU 作业」第 3 步）。
 - **提问框的答复先核来源**：goal 带监视会话时，AskUserQuestion 挂过它的 `--decision-timeout`（默认 1 小时）会被监视会话代选建议项，返回给你的答复和 user 本人选的看不出差别。答复是挂了很久才回来的，写「user 定」之前先 grep `/tmp/claude-goal-monitor/<会话 id>.findings.log` 那一时刻有没有 `decision-timeout recovery` 的 VERDICT；有就写成「问了 user，超时后由监视会话代选建议项」，收尾时把这几处列给 user 确认。

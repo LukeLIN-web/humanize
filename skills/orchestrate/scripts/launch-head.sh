@@ -5,6 +5,8 @@
 # Copy it into the launch directory (it is part of the pinned snapshot), then in run.sh, before any cd:
 #   MODE=${1:?smoke|measure|full}              # leave MODE unset when the launch has one mode
 #   on_exit() { touch "$EV/SERVERS_STOP"; }    # optional: what the script does on its way out
+#   LAUNCH_ONCE=1                              # optional: a start after one that ended with rc=0 exits 3 and
+#                                              # leaves MARK and LOG as they are; after any other end it runs
 #   source "$(dirname "$0")/launch-head.sh"
 #
 # It sets
@@ -47,6 +49,9 @@ _p=$(sed -n 's/^START .* pid=\([0-9]*\) .*/\1/p' "$LOG" 2>/dev/null | tail -n 1 
 if [ -n "$_p" ] && [ "$_p" != $$ ] && [ ! -s "$MARK" ] &&
   [[ $(tr '\0' ' ' 2>/dev/null <"/proc/$_p/cmdline") == *"$(basename "${BASH_SOURCE[1]}")"* ]]; then
   echo "launch-head: pid $_p of this script still runs, see $LOG" >&2; exit 3
+fi
+if [ -n "${LAUNCH_ONCE:-}" ] && grep -q '^EXITED rc=0 ' "$MARK" 2>/dev/null; then
+  echo "launch-head: this script already ended with rc=0, see $LOG" >&2; exit 3
 fi
 : >"$MARK" || exit 2
 exec >>"$LOG" 2>&1 || exit 2

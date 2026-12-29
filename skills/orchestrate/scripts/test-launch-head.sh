@@ -94,6 +94,16 @@ script again.sh 'if [ -z "${AGAIN:-}" ]; then AGAIN=1 exec bash "$HERE/again.sh"
 bash "$L/again.sh"; eq "a script that execs itself after sourcing: runs" "$?" 0
 eq "a script that execs itself after sourcing: two STARTs" "$(grep -c '^START ' "$L/logs/again.$H.log")" 2
 
+# ---------------------------------------------------------------- LAUNCH_ONCE
+script once.sh '[ -e "$HERE/ok" ]; echo worked' 'LAUNCH_ONCE=1'
+bash "$L/once.sh"; eq "once: the first start runs" "$?" 1
+touch "$L/ok"; bash "$L/once.sh"; eq "once: after an end that was not rc=0 it runs again" "$?" 0
+cp "$L/logs/once.$H.EXITED" "$T/mark.before"; cp "$L/logs/once.$H.log" "$T/log.before"
+out=$(bash "$L/once.sh" 2>&1); eq "once: after rc=0 refused" "$?" 3
+has "once: says why" "$out" "already ended with rc=0"
+cmp -s "$T/mark.before" "$L/logs/once.$H.EXITED"; eq "once: the mark is as it was" "$?" 0
+cmp -s "$T/log.before" "$L/logs/once.$H.log"; eq "once: the log is as it was" "$?" 0
+
 # ---------------------------------------------------------------- ended <log>: is the launch over?
 over() { printf "$1" >"$T/x.log"; bash "$HERE/launch-head.sh" ended "$T/x.log"; eq "ended: $2" "$?" "$3"; }
 over 'LAUNCH_START a t\nLAUNCH_END rc=0 t\n' "LAUNCH_END" 0

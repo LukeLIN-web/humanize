@@ -9,7 +9,8 @@ something to act on, so the session wakes only then.
 
 Prints (stdout; each line wakes the agent, lines of one round arrive as one notification):
 - a new log line matching --match or a failure signature (ALERT), unless --ignore matches it; the same line of the same file only once; at most PER_FILE per file and
-  ROUND_MAX per round;
+  ROUND_MAX per round. Dropped like --ignore's: vLLM's "LLM became permanently unhealthy" when the log
+  shows that its engine got SIGTERM, i.e. a stop somebody asked for; an engine that dies still wakes;
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
   stops it at once with NO_PID (exit 2), the usual cause being a job on another host (give
@@ -73,6 +74,10 @@ ALERT = (r"^(?!.*CUDACachingAllocator\.cpp.*memory (?:allocation|mapping) failed
          r"(?!.*kv_cache_memory_bytes.*If OOM'ed, check the difference of initial free memory).*"
          r"(?:Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
          r"|ECC error|Xid|\brc=[1-9])")
+# What vLLM's frontend prints whenever its engine is gone, and how the engine names itself and says it was told to go.
+UNHEALTHY = "LLM became permanently unhealthy"
+ENGINE_PID = re.compile(r"\(EngineCore\w* pid=(\d+)\)(.*received signal=SIGTERM)?")
+LOOK_BACK = 4 << 20      # bytes before that line searched for it: requests still being answered are logged in between
 # Per-item logs named so hold what an audit found in that item: a result, not a failure of the job.
 ITEM_LOG = "audit.log"
 PER_FILE = 5
@@ -156,15 +161,27 @@ def tree_cpu(pids):
     return sum(procs[pid][2] for pid in tree) / TICK
 
 
-def ignored(ignore, path, ln):
+def planned_stop(path, ln, end):
+    """ln says that a vLLM engine is gone, and the last engine to write before it had received SIGTERM."""
+    if UNHEALTHY not in ln:
+        return False
+    with open(path, "rb") as f:
+        f.seek(max(0, end - LOOK_BACK))
+        before = f.read(end - f.tell()).decode(errors="replace").partition(ln)[0]
+    lines = ENGINE_PID.findall(before)
+    return bool(lines) and any(told for pid, told in lines if pid == lines[-1][0])
+
+
+def ignored(ignore, path, ln, end):
     """--ignore matches the line itself (stripped, so ^ anchors at its first character) or
-    `<path>: <line>` (so a pattern can name the log it applies to)."""
-    return bool(ignore) and bool(ignore.search(ln) or ignore.search(f"{path}: {ln}"))
+    `<path>: <line>` (so a pattern can name the log it applies to), or it is a planned stop;
+    end: an offset in path at or after the end of the line."""
+    return bool(ignore) and bool(ignore.search(ln) or ignore.search(f"{path}: {ln}")) or planned_stop(path, ln, end)
 
 
 def survey(a, pattern, ignore):
     """Read every --log file from its start: the kinds of line that would wake, the kinds of
-    failure line --ignore drops, the globs without files, how many files and lines."""
+    failure line dropped, the globs without files, how many files and lines."""
     wake, dropped, globs_empty, files, n_lines = {}, {}, [], set(), 0
     for g in a.log:
         paths = files_of(g)
@@ -180,7 +197,7 @@ def survey(a, pattern, ignore):
                     ln = raw.decode(errors="replace").strip()
                     if not pattern.search(ln):
                         continue
-                    kinds = dropped if ignored(ignore, path, ln) else wake
+                    kinds = dropped if ignored(ignore, path, ln, f.tell()) else wake
                     k = kinds.setdefault(re.sub(r"\w*\d[\w,.:-]*", "N", ln)[:KIND_CHARS], [0, set(), path, ln])
                     k[0] += 1
                     k[1].add(path)
@@ -210,7 +227,7 @@ def check(a, pattern, ignore):
     print(f"CHECK: {n_files} files, {n_lines} lines, {len(wake)} kinds of line would wake you")
     print("\n".join(kind_lines(wake, 40)))
     if dropped:
-        print(f"DROPPED by --ignore: {len(dropped)} kinds of failure line (narrow --ignore if one is a real failure)")
+        print(f"DROPPED by --ignore or as a planned stop: {len(dropped)} kinds of failure line (narrow --ignore if one is a real failure)")
         print("\n".join(kind_lines(dropped, 20)))
     for g in globs_empty:
         print(f"NO FILES: {g}")
@@ -257,7 +274,7 @@ def main():
     ignore = re.compile(anyof(a.ignore)) if a.ignore else None
 
     def wanted(path, ln):
-        return bool(pattern.search(ln)) and not ignored(ignore, path, ln)
+        return bool(pattern.search(ln)) and not ignored(ignore, path, ln, offsets[path])
 
     if a.check:
         check(a, pattern, ignore)
