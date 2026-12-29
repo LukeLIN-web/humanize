@@ -74,7 +74,7 @@ user 也会在两轮之间直接点卡，例如「某台你释放两个卡给同
 - `FREE` 行和 claude-board 的 `gpu_busy.py cards` 都把每张卡上都有的 MPS 守护进程算作没人。自己写判空、把它算成有人的等卡器，在开着 MPS 的盒上永远不开轮，却一直以「在等」登记着，挡住那台后登记的发射。`FREE` 里有某台的卡、那台却有发射一直在等，先查是不是这个，转告挂等卡器的会话改用 `gpu_busy.py cards`。
 - `STALE`：那台的 board 没在应答，或它的 nvidia-smi 卡住了。有 GPU 的机器不在表里，就是那台没跑 board：照 claude-board README 起一个（没有会话也能起）、聚合机加一条隧道，不另开 ssh 去拍。
 
-新发射走 todo-dispatch 的 GPU requests（它的 `references/gpu-requests.md`）：扫描列出还没答的申请，放行跑 `gpu_queue.py grant JOB --note <谁的、几点前完、先让谁> --why <理由>`，推迟跑 `gpu_queue.py block JOB… --minutes M --reason <等什么>`（原因没变只续时不写 `--reason`），收尾跑 `gpu_queue.py prune`，都不手改那几行。机器核得了的 `grant` 自己核，核不过不签；在跑的作业和这一件还会涨多少主机内存由你估，用 `--reserve <GiB>` 给它（已签没领的几件申报的峰值它会印；底线写在 plan.md 的 `- GPU-MEM-FLOOR <主机> <GiB>` 行，不算进 `--reserve`）。卡还没空、`missing` 没齐、PSI 还高就要先签的加 `--early`。扫描报的占用重叠、范围对不上、可能互相等的环，对着现行 `CLAIM`、放行的候选和重起代价解开。
+新发射走 todo-dispatch 的 GPU requests（它的 `references/gpu-requests.md`）：扫描列出还没答的申请，放行跑 `gpu_decide.py grant JOB --note <谁的、几点前完、先让谁> --why <理由>`，推迟跑 `gpu_decide.py block JOB… --minutes M --reason <等什么>`（原因没变只续时不写 `--reason`），收尾跑 `gpu_queue.py prune`，都不手改那几行。机器核得了的 `grant` 自己核，核不过不签；在跑的作业和这一件还会涨多少主机内存由你估，用 `--reserve <GiB>` 给它（已签没领的几件申报的峰值它会印；底线写在 plan.md 的 `- GPU-MEM-FLOOR <主机> <GiB>` 行，不算进 `--reserve`）。卡还没空、`missing` 没齐、PSI 还高就要先签的加 `--early`。扫描报的占用重叠、范围对不上、可能互相等的环，对着现行 `CLAIM`、放行的候选和重起代价解开。
 
 小活不用逐件放：在「现在」单占一行写 `- GPU-LANE <主机> <CUDA,CUDA>`，开一条快道，条件见 `gpu-requests.md`。快道的卡平时照样放给大活；不想让大活排在快道活后面，就从大活的候选里去掉快道的卡。
 

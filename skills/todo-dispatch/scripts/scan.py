@@ -57,7 +57,7 @@ git, gh and the board are only read. What it compares with the last round:
   an hour on one host while another host has idle cards, once until it stops being so (a launcher
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
   whose time came; on the first round of a day, what to clear out of the plan (plan_chores); the command that
-  renews the deferrals that ran out (gpu_queue.py block);
+  renews the deferrals that ran out (gpu_decide.py block);
 - todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
   in full, since a diff of it does not replace the body a compaction brings back, and says to pass
   the Skill call an argument: without one the tool may answer "already loaded" with no body); the first
@@ -78,6 +78,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import dispatch
+import gpu_decide
 import gpu_queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -891,6 +892,7 @@ def main() -> int:
     if not a.state:
         scan_name(snap, lead_name() if a.lead else os.path.basename(tops[0]) + "-dispatcher", out)
     if a.lead:
+        out.extend(gpu_decide.renewal(keep.get("requests", {})))
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
         repo_of = [in_repo(t) for t in tops]

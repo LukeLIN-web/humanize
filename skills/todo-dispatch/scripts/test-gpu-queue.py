@@ -2,6 +2,7 @@
 """Offline tests for the fleet GPU request protocol and live wait graph."""
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -13,7 +14,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import gpu_decide as d
 import gpu_queue as q
+
+
+class Sealed(unittest.TestCase):
+    def test_the_files_sealed_packages_check_have_not_changed(self):
+        """A sealed launch package checks these bytes before it launches, and a mismatch stops it. Put a change to the
+        lead's side in gpu_decide.py. When one of these must change, first ask the lead which packages still wait to
+        launch, then update the digest here."""
+        for name, digest in (("gpu_queue.py", "92906d7e653c"), ("fleet.py", "a81ad0a65aeb")):
+            self.assertEqual(hashlib.sha256(Path(q.__file__).with_name(name).read_bytes()).hexdigest()[:12], digest, name)
 
 
 class Requests(unittest.TestCase):
@@ -22,7 +33,7 @@ class Requests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "plan.md"
         self.args = argparse.Namespace(job="task", action="request", repo="project", digest="12345678",
-                                       need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit", mem_gb=None)
+                                       need=[q.scope("a:1:0,1")], minutes=5, missing="build", note="unit")
 
     def request(self, now, job="task", **changes):
         args = argparse.Namespace(**{**vars(self.args), "job": job, **changes})
@@ -278,9 +289,10 @@ class Signing(unittest.TestCase):
     def run_main(self, *argv):
         """(exit code, stdout, stderr) of one command line."""
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(q.sys, "argv", ["gpu_queue.py", *argv]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        module = d if argv[0] in ("grant", "block") else q
+        with patch.object(q.sys, "argv", [module.__name__ + ".py", *argv]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                code = q.main()
+                code = module.main()
             except SystemExit as e:
                 code = e.code
         return code, out.getvalue(), err.getvalue()
@@ -352,10 +364,9 @@ class Signing(unittest.TestCase):
         keep, out = {}, []
         with patch.object(q.time, "time", return_value=later):
             q.scan(str(self.path), None, {}, keep, out, later)
-            q.scan(str(self.path), "r", {}, {}, mine := [], later)
-        renew = next(x for x in out if x.startswith("GPU defer"))
-        self.assertRegex(renew, r"`python3 /\S+/gpu_queue\.py block one two --minutes M`")
-        self.assertFalse([x for x in mine if x.startswith("GPU defer")])  # the plan is the lead's
+        renew = next(d.renewal(keep["requests"]))
+        self.assertEqual(list(d.renewal({"one": ["blocked", "x", "", ""]})), [])
+        self.assertRegex(renew, r"`python3 /\S+/gpu_decide\.py block one two --minutes M`")
         code, out, err = self.run_main("block", "one", "two", "--minutes", "600")
         self.assertEqual(code, 0, err)
         self.assertEqual([line.split(None, 7)[2::5] for line in out.splitlines()], [["one", "等 甲 退卡"], ["two", "after one"]])
@@ -377,13 +388,12 @@ class Signing(unittest.TestCase):
         self.assertIn("job is claimed", self.run_main("block", "job", "--minutes", "9", "--reason", "x")[2])
 
     def test_grant_prints_the_memory_peaks_still_to_come_and_refuses_under_pressure(self):
-        self.request("one", "--mem-gb", "90")
+        self.request("one", "--note", "mem-gb=90, measured")
         self.request("two")
-        self.request("three", "--mem-gb", "60", "--missing", "x")
-        self.request("three")  # repeated once ready: the figure stays
+        self.request("three", "--note", "w3, mem-gb=60")
         for job in ("one", "two"):
             self.assertEqual(self.run_main("grant", job, "--note", job)[0], 0)
-        self.memory(300, psi=q.PSI_FULL)
+        self.memory(300, psi=d.PSI_FULL)
         code, _, err = self.run_main("grant", "three", "--note", "n")
         self.assertEqual(code, 2)
         self.assertIn("not signed: box7 is short of memory now, PSI full 5", err)
@@ -394,9 +404,6 @@ class Signing(unittest.TestCase):
         code, _, err = self.run_main("grant", "three", "--early", "--note", "n")
         self.assertEqual(code, 0, err)
         self.assertIn("not claimed yet: 0 GiB (two not given)", err)
-        out = []
-        q.scan(str(self.path), None, {}, {}, out, time.time())
-        self.assertIn("host memory peak 60 GiB", next(x for x in out if "three" in x))
 
 
 if __name__ == "__main__":
