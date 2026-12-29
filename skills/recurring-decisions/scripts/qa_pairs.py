@@ -123,9 +123,15 @@ def sid_of(path: str) -> str:
 
 def typed_text(entry: dict) -> str | None:
     """What the user typed in this entry, or None when it is a tool result, meta or harness text."""
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+    if entry.get("isMeta") or entry.get("isSidechain"):
         return None
-    content = entry.get("message", {}).get("content")
+    a = entry.get("attachment") or {}
+    if entry.get("type") == "user":
+        content = entry.get("message", {}).get("content")
+    elif a.get("type") == "queued_command" and (a.get("origin") or {}).get("kind") == "human":
+        content = a.get("prompt")  # typed while the model was working
+    else:
+        return None
     if isinstance(content, list):
         if any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
             return None

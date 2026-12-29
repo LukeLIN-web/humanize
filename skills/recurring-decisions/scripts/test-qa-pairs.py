@@ -116,6 +116,14 @@ class Relayed(unittest.TestCase):
 
 
 class Rounds(Case):
+    def test_what_the_user_typed_while_the_model_worked_counts(self):
+        def queued(kind):
+            return qa.typed_text({"type": "attachment", "attachment": {
+                "type": "queued_command", "prompt": "take b", "origin": {"kind": kind}}})
+        self.assertEqual(queued("human"), "take b")
+        self.assertIsNone(queued("peer"))
+        self.assertIsNone(queued("task-notification"))
+
     def test_the_last_round_of_any_host_sets_the_cutoff(self):
         write(f"{self.other}/tmp/recurring-decisions/2026-12-12/pairs.jsonl", [{"ts": "2026-12-12T15:45"}])
         open(f"{self.other}/tmp/recurring-decisions/2026-12-12/report.md", "w").close()

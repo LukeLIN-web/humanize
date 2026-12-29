@@ -163,6 +163,15 @@ class Calls(unittest.TestCase):
         self.assertEqual(self.printed(path, "--user").splitlines(),
                          [f"## {path}", "[model] …" + "x" * 392 + " a or b?", f"[user] {at(4)}", "a", ""])
 
+    def test_what_the_user_typed_while_the_model_worked_counts(self):
+        def queued(text, **more):
+            return {"type": "attachment", "timestamp": at(2), "attachment": {
+                "type": "queued_command", "commandMode": "prompt", "prompt": text, "origin": {"kind": "human"}, **more}}
+        path = self.write("q.jsonl", [
+            queued("stop there"), queued("from a peer", origin={"kind": "peer"}),
+            queued("<task-notification>", commandMode="task-notification", origin={"kind": "task-notification"})])
+        self.assertEqual(self.printed(path, "--user").splitlines(), [f"## {path}", f"[user] {at(2)}", "stop there", ""])
+
     def test_a_session_that_never_had_the_skill_is_left_out(self):
         self.assertEqual(self.printed(self.codex, "--after", "y", "--count"), "files with a match: 0 of 0; calls matched: 0\n")
 

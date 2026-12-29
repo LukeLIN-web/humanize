@@ -380,11 +380,18 @@ def render(e):
 
 
 def events(raw):
+    """The rows of a transcript. What the user typed while the model was working is stored as an attachment;
+    it comes out as the user message it is."""
     for line in raw.splitlines():
         try:
-            yield json.loads(line)
+            e = json.loads(line)
         except ValueError:
-            pass
+            continue
+        a = e.get("attachment") if isinstance(e, dict) else None
+        if isinstance(a, dict) and a.get("type") == "queued_command" and a.get("commandMode") == "prompt" \
+                and (a.get("origin") or {}).get("kind", "human") == "human" and not a.get("isMeta"):
+            e = {**e, "type": "user", "message": {"role": "user", "content": a.get("prompt")}}
+        yield e
 
 
 def opt(args, name, default):
@@ -728,6 +735,8 @@ def main():
     keep = opt(args, "--keep", 60)
     if not args or (not listing and len(args) < 2):
         sys.exit(__doc__)
+    if args[0].startswith("-"):  # a misspelt option once became a directory of that name
+        sys.exit(f"{args[0]}: not an output directory (--calls comes first)")
     os.makedirs(args[0], exist_ok=True)
     announce()
     if listing:
