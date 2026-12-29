@@ -180,13 +180,12 @@ async def goal_reviewed(
         text, answer = review.notes, ""
         if review.for_user:
             text += f"\n\n## For the user\n\n{numbered(review.for_user)}\n"
+            # The questions are in the prompt: hmz's TUI draws `context` only under a question
+            # asked as a form, and the daemon's `pending` carries none of it.
             answer = await user.run(
-                ASK,
+                f"{ASK}\n\n{numbered(review.for_user)}",
                 session=asking,
-                context=(
-                    Markdown(title="Questions", text=numbered(review.for_user)),
-                    Markdown(title="The review", text=review.notes),
-                ),
+                context=(Markdown(title="The review", text=review.notes),),
             )
             if answer:
                 text += f"\n## The user's answer\n\n{answer}\n"

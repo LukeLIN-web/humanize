@@ -72,8 +72,7 @@ def test_the_users_choice_is_asked_and_goes_into_the_actors_next_goal():
 
     assert out.startswith("applied as answered")
     assert len(user.asked) == 1
-    asked = user.asks[0]
-    assert "1. Keep X or drop it?" in str(asked)
+    assert "1. Keep X or drop it?" in user.asked[0]  # the prompt: the TUI draws no context
     assert "carry out that answer" in actor.prompts[1]
     review = reviews(env, "review-1.md")["review-1.md"]
     assert "## For the user" in review and "## The user's answer\n\n1. drop it" in review
