@@ -19,7 +19,8 @@ git, gh and the board are only read. What it compares with the last round:
   ledger's open items name: SEND_FAILED (with the lines it did not send) and RELAY_END logged since
   the last round; a log with no line for RELAY_QUIET and no RELAY_END, once until it moves again,
   with the command its RELAY_START line gives to start it again;
-- the default branch against origin (ls-remote), listed again only once HEAD or origin moved,
+- the default branch against origin (ls-remote), once its oldest unpushed commit is PUSH_AFTER old, an open
+  PR waits or only origin moved, and listed again only once HEAD or origin moved;
   and the commits since last round that look like friction: a revert, someone else's merge of origin;
 - the newest run of each CI workflow on the default branch, when it newly failed;
 - the repo's cards (cwd in the repo, or named `<repo dir>-…`; not the lead's, scan_lead): appeared,
@@ -89,6 +90,7 @@ SKILLS = {"todo-dispatch": os.path.join(HERE, "..", "SKILL.md"),
           "gpu-priority": os.path.join(HERE, "..", "..", "gpu-priority", "SKILL.md")}
 ITEM = re.compile(r"^(\s*)- \[([ xX])\] (?:\[认领 ([^\]\n]*)\] )?(.*)$")
 FRICTION = re.compile(r"^(退回|revert)|误带|冲突取|并入 origin", re.I)  # 退回 and revert only as the subject's verb (git's own reverts start "Revert"): elsewhere they are words of the project
+PUSH_AFTER = 3600  # how long a commit may wait for the ones after it to go in the same push (user 2026-12-29)
 CI_FAILED = {"failure", "timed_out", "startup_failure"}
 NEED = re.compile(r"--(?:need-gb|num-gpus) \S+")
 # a time in a row of the plan's 「接下来」; one whose clause says 已 (已放、已提醒) is a past fact
@@ -207,6 +209,26 @@ def scan_todo(path: str, last: dict, out: list[str], keep: dict) -> str:
     return f"未认领 {len(keep['open'])} 条" + (f"（有人在改、没提交，跳过：{'；'.join(editing)}）" if editing else "")
 
 
+def github_repo() -> str | None:
+    """owner/name of origin, or None when it is not on GitHub."""
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", git("remote", "get-url", "origin").strip())
+    return m[1] if m else None
+
+
+def push_wait(branch: str, base: str) -> int:
+    """Minutes the unpushed commits still wait for company, 0 when the push is due. A push that failed stays due:
+    its commits only get older."""
+    times = git("log", "--format=%ct", f"{base}..HEAD").split()
+    left = PUSH_AFTER - (time.time() - min(map(int, times))) if times else 0
+    if left <= 0:
+        return 0
+    repo = github_repo()
+    if repo and run("gh", "pr", "list", "-R", repo, "-B", branch, "--search", "draft:false", "--json", "number",
+                    "-q", ".[].number").stdout.strip():
+        return 0  # its merge waits for what is here
+    return -int(-left // 60)
+
+
 def scan_git(branch: str, last: dict, out: list[str], keep: dict, notes: list[str]) -> str:
     keep["head"] = head = git("rev-parse", "HEAD").strip()
     r = run("git", "ls-remote", "origin", f"refs/heads/{branch}")
@@ -216,11 +238,14 @@ def scan_git(branch: str, last: dict, out: list[str], keep: dict, notes: list[st
     if subprocess.run(["git", "cat-file", "-e", f"{origin}^{{commit}}"], capture_output=True).returncode == 0:
         ahead = int(git("rev-list", "--count", f"{origin}..HEAD"))
         behind = int(git("rev-list", "--count", f"HEAD..{origin}"))
-        sync = f"比 origin 多 {ahead}、少 {behind}" if ahead or behind else ""
+        sync, base = f"比 origin 多 {ahead}、少 {behind}" if ahead or behind else "", origin
     else:
-        sync = "origin 有本地还没有的提交"
-    keep["sync"] = [head, origin]
-    if sync and last.get("sync") != keep["sync"]:
+        sync, base = "origin 有本地还没有的提交", f"origin/{branch}"
+    wait = push_wait(branch, base) if sync else 0
+    keep["sync"] = None if wait else [head, origin]
+    if wait:
+        notes.append(f"{branch} {sync}，{wait} 分钟后再推")
+    elif sync and last.get("sync") != keep["sync"]:
         out.append(f"推送：{branch} {sync}，跑第 5 步")
     elif sync:
         notes.append(f"{branch} {sync}，同上一轮：上一轮推送没成，照它的退出码办")
@@ -238,12 +263,11 @@ def scan_git(branch: str, last: dict, out: list[str], keep: dict, notes: list[st
 
 
 def scan_ci(branch: str, last: dict, out: list[str], keep: dict, notes: list[str]) -> None:
-    url = git("remote", "get-url", "origin").strip()
-    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    repo = github_repo()
     keep["ci_reported"] = reported = last.get("ci_reported", [])
-    if not m:
+    if not repo:
         return
-    r = run("gh", "run", "list", "-R", m[1], "-b", branch, "-L", "20", "--json",
+    r = run("gh", "run", "list", "-R", repo, "-b", branch, "-L", "20", "--json",
             "databaseId,name,status,conclusion,headSha,createdAt")
     if r.returncode:
         notes.append(f"CI 没读到（{short(r.stderr, 60)}）")

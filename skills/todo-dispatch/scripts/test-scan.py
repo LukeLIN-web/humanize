@@ -203,16 +203,42 @@ class Scan(unittest.TestCase):
         out = self.scan()
         self.assertIn("open item A（改过）", out)
 
-    def test_a_local_commit_asks_for_one_push(self):
+    def test_a_local_commit_asks_for_one_push_an_hour_later(self):
         self.scan()
         self.write("x", "f.txt")
-        self.commit("work")
-        self.assertIn("推送：main 比 origin 多 1、少 0", self.scan())
-        out = self.scan()  # the push failed and nothing moved: no new action, a note
+        with mock.patch.dict(os.environ, GIT_COMMITTER_DATE=f"@{int(time.time()) - scan.PUSH_AFTER + 90} +0000"):
+            self.commit("work")
+        out = self.scan()
+        self.assertQuiet(out)
+        self.assertIn("main 比 origin 多 1、少 0，2 分钟后再推", out)
+        with mock.patch.object(scan, "PUSH_AFTER", scan.PUSH_AFTER - 90):  # the same HEAD, now old enough
+            self.assertIn("推送：main 比 origin 多 1、少 0", self.scan())
+        self.write("y", "f.txt")
+        self.commit("newer")  # the oldest one counts
+        with mock.patch.object(scan, "PUSH_AFTER", scan.PUSH_AFTER - 90):
+            self.assertIn("推送：main 比 origin 多 2、少 0", self.scan())
+            out = self.scan()  # the push failed and nothing moved: no new action, a note
         self.assertQuiet(out)
         self.assertIn("同上一轮", out)
         git(self.repo, "push", "-q", "origin", "main")
-        self.assertNotIn("多 1", self.scan())
+        self.assertNotIn("多 2", self.scan())
+
+    def test_a_fresh_commit_is_pushed_at_once_for_an_open_pr_and_origin_alone_never_waits(self):
+        self.scan()
+        self.write("x", "f.txt")
+        self.commit("work")
+        run_, asked = scan.run, []
+        def fake(*cmd):
+            if cmd[:2] == ("gh", "pr"):
+                asked.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "7\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "[]", "") if cmd[0] == "gh" else run_(*cmd)
+        with mock.patch.object(scan, "run", fake), mock.patch.object(scan, "github_repo", lambda: "o/r"):
+            self.assertIn("推送：main 比 origin 多 1、少 0", self.scan())
+        self.assertEqual(asked[0][4:7], ("o/r", "-B", "main"))
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        self.assertIn("推送：main 比 origin 多 0、少 1", self.scan())
 
     def test_friction_commits_are_reported(self):
         self.scan()
