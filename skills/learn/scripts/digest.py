@@ -132,7 +132,11 @@ TOKEN_FIELDS = (
     ("output", "output_tokens"),
 )
 REVIEW_REF = re.compile(r"\.hmz/reviews/([^/\s`'\"\\)\]]+)/([^\s`'\"\\)\]]+)")
-FAILED_OUTPUT = re.compile(r"^\s*(Exit code [1-9]\d*|Process exited with code [1-9]\d*)")
+FAILED_OUTPUT = re.compile(r"^\s*(Exit code [1-9]\d*|Process exited with code [1-9]\d*|Script failed)")
+# Codex in code mode: a "Script completed" or "Script running" line, then what the program printed, where each
+# command's result is JSON with its own exit code (one inside a command's output has its quotes escaped).
+CODE_MODE = re.compile(r"^\s*Script (?:completed|failed|running)\b")
+CODE_MODE_EXIT = re.compile(r'(?<!\\)"(exit_code":\s*-?[1-9]\d*)')
 # What a failed call's output says went wrong, most specific first; the first one found names it.
 ERROR_KINDS = tuple(
     (kind, re.compile(pattern, re.I))
@@ -767,13 +771,20 @@ def role_of(trace_session: Any, info: dict[str, Any], keyed: dict[str, Any]) -> 
     return "?"
 
 
+def failed_mark(output: Any) -> str:
+    """The words of a call's output that say it failed; "" when it does not say so."""
+    if not isinstance(output, str):
+        return ""
+    found = FAILED_OUTPUT.match(output) or (CODE_MODE_EXIT.search(output) if CODE_MODE.match(output) else None)
+    return found.group(1).replace('"', "") if found else ""
+
+
 def is_failed(action: Any) -> bool:
     if action.args.get("error") is True:
         return True
     if action.args.get("success") is False:
         return True
-    output = action.args.get("output")
-    return isinstance(output, str) and bool(FAILED_OUTPUT.match(output))
+    return bool(failed_mark(action.args.get("output")))
 
 
 def command_of(action: Any) -> str:
@@ -799,14 +810,17 @@ def normalized(command: str) -> str:
 
 def failure(action: Any) -> tuple[str, str]:
     """What a failed call's output says went wrong: (kind, the line saying it)."""
-    lines = [x.strip() for x in str(action.args.get("output") or "").splitlines() if x.strip()]
+    output = str(action.args.get("output") or "")
+    said = failed_mark(output)
+    if CODE_MODE.match(output):
+        output = output.replace("\\n", "\n")
+    lines = [x.strip() for x in output.splitlines() if re.search(r"\w", x)]
     for kind, pattern in ERROR_KINDS:
         for line in lines:
             if pattern.search(line):
                 return kind, line
-    exit_code = FAILED_OUTPUT.match(lines[0]) if lines else None
-    last = lines[-1] if len(lines) > 1 or not exit_code else ""
-    return "no error text", (f"{exit_code.group(1)}; last line: {last}" if exit_code else last)
+    last = lines[-1] if len(lines) > 1 or not said else ""
+    return "no error text", (f"{said}; last line: {last}" if said else last)
 
 
 def woke_by(prompt: str) -> str:
@@ -950,6 +964,8 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
             raw[s["id"]] = claude_raw(logs[0])
 
     trace, why = (gather_trace(info) if use_trace else (None, "--no-trace given"))
+    if trace == [] and info["sessions"]:
+        trace, why = None, "hmz reads only the logs under this host's own home and has none of this session: run it on the session's host"
     keyed = {t.key: t for t in trace} if trace else {}
 
     w("## Sessions\n")

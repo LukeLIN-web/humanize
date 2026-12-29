@@ -11,8 +11,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 DIGEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "digest.py")
+_spec = importlib.util.spec_from_file_location("digest", DIGEST)
+digest = importlib.util.module_from_spec(_spec)
+sys.modules["digest"] = digest
+_spec.loader.exec_module(digest)
 NEEDS_NO_HMZ = unittest.skipIf(importlib.util.find_spec("hmz"), "this Python has hmz")
 CLAUDE = "11111111-2222-4333-8444-555555555555"
 CODEX = "01a20000-0000-7000-8000-000000000001"
@@ -121,6 +126,17 @@ class Digest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("task (14 chars): fix the parser", done.stdout)
         self.assertIn("tokens: input 7, cache read 0, cache write 0, output 3", done.stdout)
+
+    def test_a_failed_codex_call_is_seen(self):
+        def ran(output):
+            return SimpleNamespace(args={"output": output})
+        head = "Script completed\nWall time 0.3 seconds\nOutput:\n\n"
+        failed = ran(head + '["a",{"chunk_id":"6","exit_code":1,"output":"one\\nAssertionError: no\\n"}]')
+        self.assertTrue(digest.is_failed(failed))
+        self.assertEqual(digest.failure(failed), ("exception", "AssertionError: no"))
+        self.assertTrue(digest.is_failed(ran("Script failed\nWall time 0.1 seconds\nOutput:\n\nx is not defined")))
+        for fine in (head + '{"exit_code":0,"output":"a log says \\"exit_code\\":1"}', 'a file with "exit_code":1', None):
+            self.assertFalse(digest.is_failed(ran(fine)), fine)
 
     @NEEDS_NO_HMZ
     def test_starts_again_with_the_python_hmz_names(self):
