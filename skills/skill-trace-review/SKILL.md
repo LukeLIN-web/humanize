@@ -89,7 +89,7 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 - 别的会话正在调用的 shell 脚本，先写同目录的临时文件再 `mv` 过去，不原地覆盖（bash 边读边执行，原地改会让正在跑的那次调用出错）；Python 脚本可以直接改，claude-board 的除外：它的 `.py` 一变，各机的看板都会重启，先在拷贝里改完测完，再一次落下。
 - 有镜像副本的一起改，比如给 Codex 用的 `skills-codex/`、fork 的 fork-local 清单。
 - 按仓库分别提交，只带自己改的路径，提交信息里每条写上证据。
-- 推送不问（user 2026-12-29）：全部改完以后，有派单员推的仓库留给派单员，skill 仓库在仓库里跑 `<本 skill>/../todo-dispatch/scripts/push-shared-main.sh --gate '<CI 跑的那几条检查>'`，再看 CI；没推成的写进报告。
+- 推送不问（user 2026-12-29）：全部改完以后，有派单员推的仓库留给派单员，skill 仓库在仓库里跑 `<本 skill>/../todo-dispatch/scripts/push-shared-main.sh --gate '<CI 跑的那几条检查>'`（humanize 的是 `bash tests/push-gate.sh`），再看 CI；没推成的写进报告。
 
 ## 6. 报告
 

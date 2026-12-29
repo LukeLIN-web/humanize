@@ -321,6 +321,10 @@ setup_test_dir
 create_real_humanize_bitlesson "$TEST_DIR"
 mkdir -p "$TEST_DIR/.humanize"
 printf '{"bitlesson_model": "gpt-4o"}' > "$TEST_DIR/.humanize/config.json"
+# jq may live in a user-local directory as well: link it alone into the safe path.
+mkdir -p "$TEST_DIR/jq-bin"
+ln -s "$(command -v jq)" "$TEST_DIR/jq-bin/jq"
+SAFE_BASE_PATH="$TEST_DIR/jq-bin:$SAFE_BASE_PATH"
 # Use a bin dir that contains a stub claude but NOT codex.
 NO_CODEX_BIN="$TEST_DIR/no-codex-bin"
 mkdir -p "$NO_CODEX_BIN"
