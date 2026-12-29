@@ -6,6 +6,7 @@
 inject.py runs against a mock Claude Code composer (this file with --mock) in a tmux
 server on a private socket under a temp dir; no other tmux server is touched.
 """
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -20,6 +21,8 @@ import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import pane  # noqa: E402
+
 FAILS = []
 
 
@@ -211,20 +214,24 @@ def test_transcript_delta(tmp):
     check("delta --raw: mid-record offset says so", "not the start of a complete record" in run("--raw", str(off + 3)).stdout)
     check("delta: no MORE when the delta fits a page", "MORE offset=" not in out, out)
 
-    # paging: a delta longer than --max-chars stops at a record boundary, and END points where MORE does
+    only = run("--kinds", "say,error").stdout
+    check("delta --kinds: prints only these, and counts the others",
+          {l.split()[2] for l in only.splitlines() if l[:2].isdigit()} == {"SAY", "ERROR"} and "TOOL" in only.splitlines()[-1], only)
+
+    # paging: a delta longer than --max-bytes stops at a record boundary, and END points where MORE does
     long = os.path.join(tmp, "long.jsonl")
     with open(long, "w") as f:
         for i in range(30):
             f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:%02dZ" % i,
-                                "message": {"content": [{"type": "text", "text": f"step {i} " + "x" * 80}]}}) + "\n")
+                                "message": {"content": [{"type": "text", "text": f"step {i} " + "字" * 27}]}}, ensure_ascii=False) + "\n")
     page = lambda off: subprocess.run([sys.executable, os.path.join(HERE, "transcript-delta.py"), long, str(off),
-                                       "--max-chars", "500"], capture_output=True, text=True).stdout
+                                       "--max-bytes", "500"], capture_output=True, text=True).stdout
     seen, off, pages, end_is_more, under_cap = [], 0, 0, True, True
     while pages < 20:
         text = page(off)
         pages += 1
         seen += [l.split(" SAY step ")[1].split()[0] for l in text.splitlines() if " SAY step " in l]
-        under_cap &= sum(len(l) + 1 for l in text.splitlines() if " SAY " in l) <= 500
+        under_cap &= sum(len(l.encode()) + 1 for l in text.splitlines() if " SAY " in l) <= 500
         more = [l for l in text.splitlines() if l.startswith("MORE offset=")]
         end = int(text.splitlines()[-1].split("END offset=")[1].split()[0])
         if not more:
@@ -232,13 +239,12 @@ def test_transcript_delta(tmp):
         off = int(more[0].split("=")[1].split(":")[0])
         end_is_more &= end == off
     check("delta paging: END offset is the MORE offset on every full page", end_is_more)
-    check("delta paging: each page stays under --max-chars", under_cap)
+    check("delta paging: each page stays under --max-bytes", under_cap)
     check("delta paging: every record exactly once, in order", seen == [str(i) for i in range(30)], seen)
     check("delta paging: last page ends at the file end", end == os.path.getsize(long) and pages > 1, (end, pages))
 
 
 def test_pane():
-    import pane
     rule = "─" * 60
     shot = lambda *rows: "\n".join(["● text", ""] + list(rows)) + "\n\n"
     st = pane.parse(shot("✦ Heads up · a note", "  1: Learn more   0: Dismiss", "", rule + " title ─", "❯ ", rule, "  ⏵⏵ on · esc to interrupt"))
@@ -293,10 +299,9 @@ def test_checkpoint(tmp):
 
 
 def test_inject(tmp):
-    sock = os.path.join(tmp, "tmux.sock")
+    """The cases wait on a drawn screen far more than they compute, so they run side by side, each in its own tmux server."""
     env = dict(os.environ)
     env.pop("TMUX", None)
-    tm = lambda *a: subprocess.run(["tmux", "-S", sock, *a], capture_output=True, text=True, env=env)
     steer_cjk = "巡检：生成已经跑完，按计划接着做渲染和判分，" * 6
     cases = [
         # name, mock config, text, expected rc, expected submit, extra check
@@ -323,19 +328,21 @@ def test_inject(tmp):
         ("pasted text beside a character we did not type", {"stray": "x"}, "check shard 7 " * 70 + "now", 5, None, "erasing"),
         ("queued messages, the composer shows their placeholder", {"queued": True, "busy": True}, "read the log", 0, "read the log", None),
     ]
-    for name, cfg, text, want_rc, want_submit, note in cases:
-        log = os.path.join(tmp, "mock.log")
+
+    def one(case):
+        name, cfg, text, want_rc, want_submit, note = case
+        own = tempfile.mkdtemp(dir=tmp)
+        sock = os.path.join(own, "tmux.sock")
+        tm = lambda *a: subprocess.run(["tmux", "-S", sock, *a], capture_output=True, text=True, env=env)
+        log = os.path.join(own, "mock.log")
         open(log, "w").close()
         cfg = dict(cfg, log=log)
-        cfgp = os.path.join(tmp, "cfg.json")
-        json.dump(cfg, open(cfgp, "w"))
-        tm("kill-server")
-        for _ in range(20):  # a killed server takes a moment to go; then the mock needs a moment to draw
-            if tm("new-session", "-d", "-s", "t", "-x", "100", "-y", "30",
-                  f"{sys.executable} {os.path.abspath(__file__)} --mock {cfgp} 2>>{log}.err").returncode == 0:
-                break
-            time.sleep(0.2)
-        time.sleep(0.8)
+        cfgp = os.path.join(own, "cfg.json")
+        with open(cfgp, "w") as f:
+            json.dump(cfg, f)
+        tm("new-session", "-d", "-s", "t", "-x", "100", "-y", "30",
+           f"{sys.executable} {os.path.abspath(__file__)} --mock {cfgp} 2>>{log}.err")
+        time.sleep(1.2)  # the mock needs a moment to draw
         r = subprocess.run([sys.executable, os.path.join(HERE, "inject.py"), "-S", sock, "t:0.0"],
                            input=text, capture_output=True, text=True, env=env)
         time.sleep(0.3)
@@ -351,19 +358,20 @@ def test_inject(tmp):
             ok = ok and 'KEY "\\u007f"' not in events[:events.index('KEY "0"') + 2]
             ok = ok and (cfg.get("instant") or sum(e.startswith("TAKEN") for e in events) == (2 if cfg["popup"] == "headsup" else 1))
         if name in ("popup over a human draft",):
-            import pane
             ok = ok and pane.parse(tm("capture-pane", "-p", "-J", "-t", "t:0.0").stdout)["composer"] == cfg["draft"]
         if name == "human typing blocks":
             ok = ok and not events
         if name in ("human draft blocks", "dismiss key lands after the popup left"):
-            import pane
             left = pane.parse(tm("capture-pane", "-p", "-J", "-t", "t:0.0").stdout)["composer"]
             ok = ok and left == cfg["draft"]
         if name == "text does not land":
-            import pane
             ok = ok and pane.parse(tm("capture-pane", "-p", "-J", "-t", "t:0.0").stdout)["composer"] == ""
-        check(f"inject: {name} -> rc {want_rc}", ok, f"rc={r.returncode} submits={submits} out={r.stdout.strip()} events={events[:12]}")
-    tm("kill-server")
+        tm("kill-server")
+        return f"inject: {name} -> rc {want_rc}", ok, f"rc={r.returncode} submits={submits} out={r.stdout.strip()} events={events[:12]}"
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for result in pool.map(one, cases):
+            check(*result)
 
 
 def test_codex(tmp):
@@ -414,7 +422,37 @@ def test_codex(tmp):
     check("codex tick-state: goal, open turn, cwd and rollout",
           s["goal"]["status"] == "active" and s["goal"]["objective"] == "ship it" and s["turn"]["open"]
           and s["cwd"] == tmp and state["transcript"]["path"] == path and state["screen"] is None, state)
+    goal = {"objective": "o" * 300}
+    load("tick-state").shorten(goal)
+    check("codex tick-state: a long objective is cut to its head and sha256",
+          goal["objective"] == "o" * 120 + "…" and len(goal["objective_sha256"]) == 64, goal)
     check("codex rollout: found by thread id", run("codex_thread.py", "rollout", thread).stdout.strip() == path)
+
+
+def test_headless(tmp):
+    """A `claude --print` session: a live process that names the id, a transcript in an hmz run's directory."""
+    sid = "7e57feed-0000-4000-8000-000000000001"
+    home = os.path.join(tmp, "headless-home")
+    projects = os.path.join(home, ".hmz/epics/-repo/20260101T000000.000Z-abcdef/sessions/claude/projects/-repo")
+    os.makedirs(projects)
+    path = os.path.join(projects, sid + ".jsonl")
+    with open(path, "w") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": []}}) + "\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "CLAUDE_CONFIG_DIR")} | {"HOME": home}
+    state = lambda: json.loads(subprocess.run([sys.executable, os.path.join(HERE, "tick-state.py"), sid],
+                                              capture_output=True, text=True, env=env).stdout)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--print", "--session-id", sid], cwd=tmp)
+    try:
+        time.sleep(0.3)
+        s = state()
+        check("tick-state: a headless session is found by its process and its run's transcript",
+              s["session"]["headless"] and s["session"]["pid"] == child.pid and s["transcript"]["path"] == path, s)
+    finally:
+        child.kill()
+        child.wait()
+    s = state()
+    check("tick-state: once the process is gone the transcript stays, with no pid",
+          s["transcript"]["path"] == path and not s["session"].get("pid"), s)
 
 
 def main():
@@ -426,6 +464,7 @@ def main():
         test_pane()
         test_checkpoint(tmp)
         test_codex(tmp)
+        test_headless(tmp)
         if shutil.which("tmux"):
             test_inject(tmp)
         else:

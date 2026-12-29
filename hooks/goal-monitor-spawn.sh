@@ -389,6 +389,7 @@ spawn() {
   local target="" skill_args="$SKILL_ARGS"
   [ -n "${TMUX_PANE:-}" ] && target="$("${TM[@]}" display-message -p -t "$TMUX_PANE" \
     '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null)"
+  [ "$target" != ":." ] || target=""   # what tmux prints, with rc 0, for a pane that is gone
   [ -n "$target" ] || [[ "$skill_args" == *--notify-only* ]] || skill_args="$skill_args --notify-only"
 
   # Host lists: goal_monitor.KEY of the fleet config, unless the env var is set — `-`
@@ -491,11 +492,26 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   # from, and so what the teardown has to stop.
   local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick tell card
   # The dispatcher is named after the main checkout, also for a goal in a worktree of it.
-  tell="${GOAL_MONITOR_TELL-$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}"
+  tell="${GOAL_MONITOR_TELL-${skill_file:+$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}}"
   top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
   card="$(basename "${top:-$cwd}")-dispatcher"
+  # Where the fleet config opens no Claude card, the login is not ours to spend: no overseer,
+  # and the dispatcher card hears once that nobody watches this goal.
+  local shut=""
+  [ "$OVERSEER" != claude ] || shut="$(python3 -c 'import sys, yaml
+d = yaml.safe_load(open(sys.argv[1])) or {}
+print(*[h for h in (d.get("dispatch") or {}).get("no_card_hosts") or {} if sys.argv[2].endswith(str(h))])' "$fleet" "$host" 2>/dev/null)"
+  if [ -n "$shut" ]; then
+    grep -qsF "$sid"$'\tunwatched' "$state_dir/spawn.log" && return 0
+    echo "[goal-monitor] no overseer for $sid: dispatch.no_card_hosts of the fleet config has $host, so this goal runs unwatched."
+    [ "${GOAL_MONITOR_DRYRUN:-0}" = "1" ] && return 0
+    printf '%s\t%s\t%s\tunwatched\n' "$(date -Is 2>/dev/null)" "$mon" "$sid" >> "$state_dir/spawn.log"
+    [ -z "$tell" ] || env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 "$tell" say "$card" \
+      "旁观者：会话 $sid（$host，$cwd）的 goal 没人看：这台不开 Claude（fleet 配置 no_card_hosts）。不用处理；下次给 user 的汇报里带一句。"
+    return 0
+  fi
   # What every tick after the first is told, typed by the tick driver or by a cron.
-  tick="Run exactly one tick of $skill_file per §4, as monitor-claude-goal $sid $target --cadence $CADENCE $skill_args --no-schedule, with the goal from your first prompt. Re-read that file only if its sha256 differs from the one in the last checkpoint or its text is no longer in your context (e.g. after a compaction). Start from the last checkpoint in the findings log (§2.1.1), append this tick there with the file's sha256, and state the findings in your output."
+  tick="Run exactly one tick of $skill_file per §4, as monitor-claude-goal $sid $target --cadence $CADENCE $skill_args --no-schedule, with the goal from your first prompt. Re-read that file only if its sha256 differs from the one in the last checkpoint or its text is no longer in your context (e.g. after a compaction). Start from the last checkpoint in the findings log (§2.1.1), append this tick there with the file's sha256, and answer with the findings; on a clean tick, with the verdict line only."
   if [ "$OVERSEER" = codex ]; then
     invoke="Read $skill_file — the monitor-claude-goal skill — and follow it exactly, as if the human had run:
 
@@ -512,6 +528,13 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     recur="Run one tick now, then self-schedule the recurring cron per §6."
     unsched="(2) CronDelete your cron, "
   fi
+  local readonly_ report
+  readonly_="You are an auditor: never edit files, never build, never commit, never kill a process. You do not work in that project: skip the rules of its CLAUDE.md or AGENTS.md about what to read at session start (its README, its MEMORY.md)"
+  report="$readonly_. Never send a key to the target. The findings log is your only outward action."
+  [ -n "$tell" ] && report="${report%.}, with one line per problem to the card that hands out the work of this repo (codex-target.md, Report only):
+
+    env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 '$tell' say '$card' '旁观者：…'
+"
   if [ "$watched" = "Codex CLI" ]; then
     invoke="Read $skill_file — the monitor-claude-goal skill — and its references/codex-target.md, and follow them exactly, as if the human had run:
 
@@ -523,16 +546,14 @@ $tick
 
 "
     where="${target:+ Target tmux pane: $target, on this same tmux server.}"
-    rules="You are an auditor: never edit files, never build, never commit, never kill a process, never send a key to the target. The findings log is your only outward action."
-    [ -n "$tell" ] && rules="${rules%.}, with one line per problem to the card that hands out the work of this repo (codex-target.md, Report only):
-
-    env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 '$tell' say '$card' '旁观者：…'
-"
+    rules="$report"
     end="Never close this tmux session yourself, not even when the work looks finished: log that verdict. $(basename "${BASH_SOURCE[0]}") --codex-goals closes it once the goal is no longer active or its Codex process is gone."
   else
     where="${target:+ Target tmux pane: $target, on this same tmux server — verify it is a live Claude Code TUI before any injection.}"
     early="; stop it early with: goal cancel"
-    rules="You are an auditor: never edit files, never build, never commit, never kill a process — gated keystroke injection into the target's pane is your only outward action."
+    rules="$readonly_ — gated keystroke injection into the target's pane is your only outward action."
+    # No pane to type into (a headless session, or one outside tmux): what it finds has no other way out.
+    [ -n "$target" ] || rules="$report"
     end="SELF-TEARDOWN (§6.1 true terminal, required): when — and only when — you reach a true terminal, i.e. the target's \`goal\` work is **genuinely complete** (idle-and-done) or the target session is **gone**, wind yourself down in this order: (1) write the terminal verdict to the findings log and state it in your tick output, $unsched$last as your final action run
 
     $TM_STR kill-session -t '=$mon'

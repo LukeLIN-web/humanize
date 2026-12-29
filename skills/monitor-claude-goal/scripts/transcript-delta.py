@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print what a Claude Code transcript or a Codex rollout gained after a byte offset, one item per record.
 
-usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N] [--max-chars N]
+usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N] [--max-bytes N] [--kinds SAY,USER]
        transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N]
 
 --raw prints the records at those offsets in full: assistant text, each tool call's whole
@@ -26,7 +26,8 @@ that exited non-zero with the end of its output, NOTE what a subagent did, GOAL 
 status, SYS a turn's start and end, a compaction or an error.
 The last line is END with the offset to pass next tick, the file size and mtime.
 A trailing line still being written is left for the next tick.
-Output stops at a record boundary once --max-chars is reached (a page fits one tool
+--kinds prints only these items and counts the others in END's not_shown.
+Output stops at a record boundary once --max-bytes is reached (a page fits one tool
 output): a MORE offset=<N> line then comes before END, END's offset is <N>, and running
 again from <N> prints the next page.
 """
@@ -231,7 +232,8 @@ def main():
     ap.add_argument("--width", type=int, default=300, help="cap for one-line items (tool calls, notes)")
     ap.add_argument("--raw", nargs="+", type=int, metavar="OFFSET", help="print these records in full instead of the delta")
     ap.add_argument("--cap", type=int, default=6000, help="cap per text, input field or result under --raw")
-    ap.add_argument("--max-chars", type=int, default=24000, help="page size of the delta; the rest is left for a run from MORE")
+    ap.add_argument("--max-bytes", type=int, default=28000, help="page size of the delta; the rest is left for a run from MORE")
+    ap.add_argument("--kinds", type=lambda s: set(s.upper().split(",")), help="print only these items, e.g. SAY,USER,NOTE")
     a = ap.parse_args()
     if a.raw:
         return show_raw(a.transcript, a.raw, a.cap)
@@ -241,7 +243,7 @@ def main():
         sys.exit(f"offset {offset} is past the end ({st.st_size} bytes): the transcript was replaced; pass 0")
     skipped = collections.Counter()
     shown = 0
-    chars = 0
+    printed = 0
     more = None
     last_ts = ""
     with open(path, "rb") as f:
@@ -263,17 +265,20 @@ def main():
                 skipped["unparsable"] += 1
                 continue
             ts = d.get("timestamp") or ""
-            lines = [f"{ts[11:19] or '--:--:--'}Z @{start} {tag} {text}" for tag, text in items(d, width)]
-            size = sum(len(line) + 1 for line in lines)
-            if shown and chars + size > a.max_chars:
+            got = list(items(d, width))
+            kept = [(tag, text) for tag, text in got if not a.kinds or tag in a.kinds]
+            lines = [f"{ts[11:19] or '--:--:--'}Z @{start} {tag} {text}" for tag, text in kept]
+            size = sum(len(line.encode()) + 1 for line in lines)
+            if shown and printed + size > a.max_bytes:
                 more = pos = start  # this record opens the next page
                 break
             last_ts = ts or last_ts
             for line in lines:
                 print(line)
             shown += len(lines)
-            chars += size
-            if not lines:
+            printed += size
+            skipped.update(tag for tag, _ in got if a.kinds and tag not in a.kinds)
+            if not got:
                 kind = d.get("type")
                 if kind == "user" and isinstance((d.get("message") or {}).get("content"), list):
                     kind = "tool_result"

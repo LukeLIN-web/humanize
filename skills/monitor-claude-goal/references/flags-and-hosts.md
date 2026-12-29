@@ -27,5 +27,5 @@ Identify the overseer host before the first tick. The target does not matter her
 
 After the first tick (§6), unless `--no-schedule` is set:
 
-- **Claude Code:** create a recurring cron with `CronCreate` (default hourly, on an off-the-hour minute), and report the cron id. At a true terminal (§6.1), in this order: send the verdict through the notification channel (so the human learns *why* the watcher stopped), `CronDelete` the cron, then as the final action kill your own tmux session: `tmux -S <socket> kill-session -t '=<monitor-session>'`.
+- **Claude Code:** create a recurring cron with `CronCreate` (default hourly; take the minute that has just passed, so that the next tick is one cadence away, not a few minutes), and report the cron id. At a true terminal (§6.1), in this order: send the verdict through the notification channel (so the human learns *why* the watcher stopped), `CronDelete` the cron, then as the final action kill your own tmux session: `tmux -S <socket> kill-session -t '=<monitor-session>'`.
 - **Any other host:** run one tick and state plainly that **no recurrence was created**. Never leave a detached `sleep` loop and call it a monitor.

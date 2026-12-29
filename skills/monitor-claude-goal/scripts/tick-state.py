@@ -6,16 +6,17 @@ usage: tick-state.py [-S <tmux-socket>] <claude-session-id | codex-thread-id> [<
   now           UTC time of this read
   skill_sha256  sha256 of this skill's SKILL.md; skill_changed compares it with the checkpoint
   checkpoint    the last CHECKPOINT line of the findings log, raw and as key=value fields
-  session       registry entry ~/.claude/sessions/<pid>.json: pid, cwd, status, since when
+  session       registry entry ~/.claude/sessions/<pid>.json: pid, cwd, status, since when; "headless" is
+                true for a `claude --print` session, such as one an hmz run starts: it has no TUI
   process       whether that pid is alive, its state, elapsed time and CPU
   transcript    path, size, mtime; transcript-delta.py reads it from the checkpoint offset
   git_head      HEAD of the target's cwd
   pane          the pane the pid's tty sits in; given_pane_matches when one was passed
   screen        the parsed bottom of that pane (pane.py): composer text, popup, busy,
                 decision menu, permission prompt, usage-limit reset
-For a Codex thread `session` carries its goal (status, whole objective, tokens and seconds
-used) and its last turn, `transcript` is its rollout, and `screen` is null: pane.py reads
-only Claude Code's screen.
+For a Codex thread `session` carries its goal (status, objective, tokens and seconds used) and its
+last turn, `transcript` is its rollout, and `screen` is null: pane.py reads only Claude Code's screen.
+The objective is whole until the findings log has a checkpoint, then its first 120 characters and sha256.
 Missing pieces are null with an "error" note; the exit code is 0 unless the usage is wrong.
 """
 import datetime
@@ -77,6 +78,27 @@ def find_session(sid):
         return None, None
 
 
+def find_headless(sid):
+    """A `claude --print` session is in no registry: its live process names the id, and one that an hmz
+    run started keeps its transcript in the run's own directory."""
+    pid = None
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            args = open(p, "rb").read().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if any(a in ("--session-id", "--resume", "-r") and b == sid for a, b in zip(args, args[1:])):
+            pid = int(p.split("/")[2])
+    paths = glob.glob(os.path.expanduser(f"~/.hmz/epics/*/*/sessions/claude/projects/*/{sid}.jsonl"))
+    if not pid and not paths:
+        return None, None
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd") if pid else None
+    except OSError:
+        cwd = None
+    return {"sessionId": sid, "pid": pid, "cwd": cwd, "transcript": paths[0] if paths else None}, "headless"
+
+
 def find_codex(thread):
     path = codex_thread.rollout(thread)
     if not path:
@@ -86,6 +108,12 @@ def find_codex(thread):
         goal["created"], goal["updated"] = iso(goal.pop("created_at_ms")), iso(goal.pop("updated_at_ms"))
     return {"sessionId": thread, "pid": codex_thread.processes().get(thread), "cwd": codex_thread.cwd(path),
             "transcript": path, "goal": goal, "turn": codex_thread.turn(path)}, "codex"
+
+
+def shorten(goal):
+    text = goal["objective"] or ""
+    if len(text) > 120:
+        goal["objective"], goal["objective_sha256"] = text[:120] + "…", hashlib.sha256(text.encode()).hexdigest()
 
 
 def main():
@@ -107,15 +135,21 @@ def main():
     reg, source = find_session(sid)
     if not reg:
         reg, source = find_codex(sid)
+    if not reg or (source == "session-map" and not (reg["transcript"] and os.path.exists(reg["transcript"]))):
+        found = find_headless(sid)
+        reg, source = found if found[0] else (reg, source)
+    if cp["line"] and (reg or {}).get("goal"):
+        shorten(reg["goal"])
     if not reg:
-        out["session"] = {"error": f"no live registry entry, session-map hint or Codex rollout for {sid}"}
+        out["session"] = {"error": f"no live registry entry, process, session-map hint or Codex rollout for {sid}"}
     elif source == "codex":
         out["session"] = {"source": source, "session_id": sid, "pid": reg["pid"], "cwd": reg["cwd"],
                           "goal": reg["goal"], "turn": reg["turn"]}
     else:
         out["session"] = {"source": source, "session_id": reg.get("sessionId"), "pid": reg.get("pid"),
                           "cwd": reg.get("cwd"), "status": reg.get("status"),
-                          "status_since": iso(reg.get("statusUpdatedAt")), "waiting_for": reg.get("waitingFor")}
+                          "status_since": iso(reg.get("statusUpdatedAt")), "waiting_for": reg.get("waitingFor"),
+                          "headless": source == "headless"}
     full_sid = (reg or {}).get("sessionId") or sid
     pid = (reg or {}).get("pid")
 

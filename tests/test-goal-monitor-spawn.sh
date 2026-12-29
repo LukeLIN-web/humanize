@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 source "$SCRIPT_DIR/test-helpers.sh"
 
-HOOK="$PROJECT_ROOT/hooks/goal-monitor-spawn.sh"
+HOOK="${GOAL_MONITOR_HOOK:-$PROJECT_ROOT/hooks/goal-monitor-spawn.sh}"
 
 setup_test_dir
 
@@ -235,6 +235,11 @@ expect "the driver is handed the dispatcher card to tell" \
   "$(hook UserPromptSubmit --arg prompt 'goal x')" \
   "GOAL_MONITOR_TELL='[^']*/todo-dispatch/scripts/dispatch.py' GOAL_MONITOR_TELL_CARD='$(basename "$TEST_DIR")-dispatcher'"
 
+out="$(hook UserPromptSubmit --arg prompt 'goal x')"
+expect "a target with no pane is only reported on" "$out" "Never send a key to the target"
+expect "  to the repo's dispatcher card" "$out" "dispatch.py' say '$(basename "$TEST_DIR")-dispatcher' '旁观者：…'$"
+expect "  and the overseer skips the project's session-start reading" "$out" "skip the rules of its CLAUDE.md or AGENTS.md"
+
 echo "== lifecycle edges"
 expect "SessionEnd tears down" "$(hook SessionEnd --arg reason clear)" "would kill .*target session ended: clear"
 transcript "$SET"
@@ -268,7 +273,7 @@ PY
 codex_goals() {
   env -u CLAUDE_GOAL_MONITOR -u CLAUDE_PROJECT_DIR CODEX_HOME="$CXHOME" \
     TMPDIR="$TEST_DIR" TMUX_TMPDIR="$TEST_DIR/tmux" GOAL_MONITOR_DRYRUN="${DRY-1}" \
-    GOAL_MONITOR_CODEX_REVIEW_HOSTS="$HOST" HUMANIZE_FLEET_CONFIG="$TEST_DIR/no-fleet.yaml" \
+    GOAL_MONITOR_CODEX_REVIEW_HOSTS="$HOST" HUMANIZE_FLEET_CONFIG="${FLEET-$TEST_DIR/no-fleet.yaml}" \
     GOAL_MONITOR_CLAUDE_BIN="${CLAUDE_FAKE-/bin/true}" "$HOOK" --codex-goals "${1:-$TEST_DIR/work}" 2>&1
 }
 cp "$BASH" "$TEST_DIR/codex"; mkfifo "$TEST_DIR/idle"   # not sleep: the Rust coreutils refuse to run under another name
@@ -292,6 +297,11 @@ if printf '%s' "$out" | grep -Eq 'SELF-TEARDOWN|injection'; then
 else
   pass "  and hears nothing of keys or self-teardown"
 fi
+printf 'dispatch:\n  no_card_hosts: {"%s": "why"}\n' "$(hostname -s | tail -c 3)" > "$TEST_DIR/shut.yaml"
+expect "no Claude overseer where the fleet config opens no Claude card" "$(FLEET="$TEST_DIR/shut.yaml" codex_goals)" \
+  "^\[goal-monitor\] no overseer for $CX: dispatch.no_card_hosts .* runs unwatched.$"
+printf 'dispatch:\n  no_card_hosts: {"no-such-host": "why"}\n' > "$TEST_DIR/shut.yaml"
+expect "  another host on that list changes nothing" "$(FLEET="$TEST_DIR/shut.yaml" codex_goals)" "session=$CXMON kind=/goal overseer=claude"
 expect "a goal outside the given directories is someone else's" "$(codex_goals "$TEST_DIR/work/pro")" ""
 goal usage_limited
 expect "a goal that is not active: nothing" "$(codex_goals)" ""
