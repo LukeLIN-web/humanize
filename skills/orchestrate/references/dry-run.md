@@ -22,6 +22,7 @@
   - 被 TERM：worker 和它起的评测进程组都退了（心跳子壳按 `kill -0 $$` 绑在 worker 上的，trap 里先停心跳再 `wait`）。收尾只发 TERM、不发 KILL 的机器，起服务的每个 shell 函数都要 `exec` 到服务进程，空跑也在只发 TERM 的设定下走。许发 KILL 的（压力自停这类看门狗），桩里放一个不理 TERM 的假仿真（卡住的 Isaac 就这样），核到时补的 KILL 停得掉整组，看门狗自己先忽略 TERM。
   - 持共用锁（冷启动锁、卡型锁）、服务还没就绪时停，每条停法（SIGSTOP、TERM、KILL、停止文件）下锁都放得掉：持锁那段不冻，交给停止文件由循环自己放；循环拿锁之后、起服务之前再看一次停止文件；锁里起的子进程用 `9>&-` 不继承锁，跟着作业活到底的看门狗、心跳子壳还要关掉发射脚本手上别的锁（如挑端口的），不然同机下一份一直等到超时；为此 `setsid` 出去的占位进程按它写下的 pid 另停，停法里写明。
     还在等锁（`flock 9` 卡着）时停也走一遍：先 `pkill -TERM -x flock -P <脚本 pid>` 再停脚本，不然 `flock` 子进程活下来，卡要到别人放锁才还。「没有别人在跑」这类检查放在拿到锁之后：等锁时别人可能正拿着锁起服务，等锁前数到 0 不算。
+  - For a memory guard that pauses submissions, trigger the pause both between stages and with a live worker. Check that the controller keeps sending heartbeats and enforcing its own stop limits. Send TERM while the worker is stopped and verify it can exit promptly (a stopped process needs SIGCONT to handle TERM). Test the pause deadline and reset it after recovery.
   - 服务就绪、请求在途时因主机内存压力自停：不等在途请求做完，直接退服务、还卡；没收到回复的留在途标记，续跑只补这些、已有回复的不重发，两边条数对得上。
   - 机器之间用文件报平安的，读文件的修改时间，不读内容（`date > 文件` 先清空再写，会读到空）。
   - 停止文件留着续跑：在排队、跑到一半、等人时各停一次，续跑没被它当场停掉、没重做做完的步骤、人写的判词没带到新产物上。编排（等先量、读数、放整场）和执行分成几个脚本的，把真的那几个一起起：编排只认这次启动以后的结束行，执行遇到已收好的那一轮就跳过。续跑一直走到最后一个读记录的脚本（判分、打包），续过的记录里会有空行。按次不收费的 API 没有假服务的，这条可以放进先量那一局：只停驱动一次、再续跑到底，有效性只该在「从外面停过」那一项不过，续跑后的记录照链的规则重走全对。停过又重封的，另拿真的半截产物（副本）配新封件走到驱动起步：运行身份文件（`inputs.json` 这类）里记着旧封件摘要的，不移走要到领了卡才报。
