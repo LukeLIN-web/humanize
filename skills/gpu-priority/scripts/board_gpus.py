@@ -8,10 +8,13 @@ core/gpus.py), the same data the board's GPUs panel draws.
 A host argument keeps the hosts whose name contains it or is contained in it
 (the board may shorten a host's name); one that matches no board host is an
 error, naming the hosts the board has. --brief leaves out the per-card rows:
-only the host headers and the CLAIM, WAIT and FREE lines.
+only the host headers and the MEM, CLAIM, WAIT and FREE lines. MEM is the
+host's memory now, in GiB, from the log gpu_decide.py signs by (gpu_queue.py's
+MEMORY_LOG); "not read" when it has no row from the last three minutes.
 """
 import argparse
 import functools
+import json
 import os
 import re
 import socket
@@ -58,6 +61,22 @@ def label(p: dict, names: dict[str, str], age: bool = True) -> str:
     return f'{who:<18} {what[-64:]:<64} {when if age else ""}{via}'
 
 
+def memory(host: str) -> str:
+    """The host's last row in the log gpu_queue.room reads: free and available memory, PSI, each node's free."""
+    home = dispatch.FLEET.get("dispatch", {}).get("homes", "").replace("<NN>", host)
+    try:
+        with open(os.path.join(home, time.strftime(gpu_queue.MEMORY_LOG, time.gmtime())), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+            row = json.loads(f.read().splitlines()[-1])
+        if time.time() - row["t"] > gpu_queue.MEMORY_LOG_S:
+            return "not read"
+    except (OSError, ValueError, IndexError):
+        return "not read"
+    gib = lambda kb: f"{kb / 2**20:.0f}"
+    return (f'free {gib(row["mem"]["MemFree"])}, available {gib(row["mem"]["MemAvailable"])}, PSI full {row["psi"]["full_avg10"]}, '
+            f'free by node {" ".join(k + ":" + gib(n["free_kB"]) for k, n in row["nodes"].items())}')
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("hosts", nargs="*", help="only the hosts whose name contains one of these")
@@ -73,7 +92,7 @@ def main() -> None:
     for h in snap.get("gpus", []):
         if args.hosts and not any(a in h["host"] or h["host"] in a for a in args.hosts):
             continue
-        print(f'== {h["host"]}{"  STALE" if h["stale"] else ""}')
+        print(f'== {h["host"]}{"  STALE" if h["stale"] else ""}\n  MEM {memory(h["host"])}')
         for c in [] if args.brief else h["cards"]:
             used = f'{c["used_mb"] / 1024:5.1f}/{c["total_mb"] / 1024:.0f}G' if c["total_mb"] else "  N/A"
             util = c["util"] if c["util"] is not None else "-"
