@@ -2,11 +2,18 @@
 """Print what a Claude Code transcript or a Codex rollout gained after a byte offset, one item per record.
 
 usage: transcript-delta.py <transcript.jsonl> [<byte-offset>] [--width N] [--max-bytes N] [--kinds SAY,USER]
-       transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N]
+       transcript-delta.py <transcript.jsonl> [<byte-offset>] --grep REGEX [--kinds TOOL,RESULT]
+       transcript-delta.py <transcript.jsonl> --raw <offset> [<offset> ...] [--cap N] [--max-bytes N]
 
 --raw prints the records at those offsets in full: assistant text, each tool call's whole
 input, and the tool result that follows it (or, for a tool-result record, that result),
-each capped at --cap characters.
+each capped at --cap characters. When --max-bytes is reached, a MORE raw line lists the
+offsets that are left.
+
+--grep searches the whole text of every record from the offset on, not the heads the items
+below show, and prints each place it matches with 200 characters on either side, under the
+same @<offset>: TOOL a call's input, RESULT its output, SAY, USER. --kinds TOOL searches
+only what was run. Meta turns (injected reminders, a loaded skill) and thinking are left out.
 
 Items (each prefixed with the record time and @<byte offset of the record>, the number
 --raw takes):
@@ -15,7 +22,8 @@ Items (each prefixed with the record time and @<byte offset of the record>, the 
   USER     any other non-meta string turn (no origin recorded)
   COMMAND  a slash command and its arguments (/goal <condition>, ...)
   SAY      assistant text
-  TOOL     assistant tool call: name and the first line of what it runs or touches
+  TOOL     assistant tool call: name and the first line of what it runs or touches, after any
+           NAME=value; a command opens with
   ERROR    a tool result flagged is_error, first lines
   NOTE     a task notification (background job or Monitor event), its summary
   GOAL     a goal_status record: met and the condition's head
@@ -59,12 +67,20 @@ def tag_between(s, tag):
     return m.group(1).strip() if m else ""
 
 
+# The assignments a command opens with (NAME=value; one after another): a session can put the same long row of
+# them before every command. One whose value runs something, $(...) or `...`, stays.
+ASSIGNED = re.compile(r"""(?:[A-Za-z_]\w*=(?:"(?:[^"\\$`]|\\.|\$(?!\())*"|'[^']*'|\$(?!\()|[^\s;"'$`])*[ \t]*(?:;|&&|\n)\s*)+""")
+
+
 def tool_summary(name, inp, width):
     if not isinstance(inp, dict):
         return one_line(inp, width)
     for key in ("command", "file_path", "path", "pattern", "skill", "url", "query", "prompt"):
         if inp.get(key):
-            head = str(inp[key]).strip().splitlines()[0] if str(inp[key]).strip() else ""
+            text = str(inp[key]).strip()
+            if key == "command":
+                text = ASSIGNED.sub("", text, count=1) or text
+            head = text.splitlines()[0] if text else ""
             desc = inp.get("description")
             return one_line(f"{head}" + (f"  # {desc}" if desc else ""), width)
     return one_line(json.dumps(inp, ensure_ascii=False), width)
@@ -167,62 +183,128 @@ def codex_items(p, width):
         yield "SYS", "compaction"
 
 
+def whole(d):
+    """Yield (tag, text) for what one record says, runs or returns, uncut: what --grep searches."""
+    p = d.get("payload")
+    if isinstance(p, dict):
+        it = p.get("item") or {}
+        if d.get("type") != "event_msg" or not it:
+            return  # the response_item records repeat the items
+        kind, cmd = it.get("type"), it.get("command")
+        if kind in ("AgentMessage", "UserMessage"):
+            yield "SAY" if kind == "AgentMessage" else "USER", codex_text(it.get("content"))
+        elif kind == "CommandExecution":
+            yield "TOOL", str(cmd[-1] if isinstance(cmd, list) and cmd else cmd or "")
+            yield "RESULT", str(it.get("aggregated_output") or "")
+        elif kind != "Reasoning":
+            yield "TOOL", json.dumps(it, ensure_ascii=False)
+        return
+    if d.get("isMeta") or d.get("type") not in ("user", "assistant"):
+        return
+    c = (d.get("message") or {}).get("content")
+    if isinstance(c, str):
+        yield "USER", c
+    for b in c if isinstance(c, list) else []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text":
+            yield "SAY" if d.get("type") == "assistant" else "USER", b.get("text") or ""
+        elif b.get("type") == "tool_use":
+            inp = b.get("input")
+            for v in inp.values() if isinstance(inp, dict) else [inp]:
+                yield "TOOL", v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        elif b.get("type") == "tool_result":
+            yield "RESULT", result_text(b.get("content"))
+
+
+AROUND = 200  # characters --grep prints on either side of a match
+HITS = 5  # places it prints of one text
+
+
+def matches(d, regex):
+    """Yield (tag, text) for each place `regex` matches in one record."""
+    for tag, text in whole(d):
+        places, upto = [], -1
+        for m in regex.finditer(text):
+            if m.start() >= upto:  # else it stands in the piece before
+                upto = min(m.end(), m.start() + AROUND) + AROUND
+                places.append((max(0, m.start() - AROUND), upto))
+        for a, b in places[:HITS]:
+            yield tag, ("… " if a else "") + " ".join(text[a:b].split()) + (" …" if b < len(text) else "")
+        if len(places) > HITS:
+            yield tag, f"[+{len(places) - HITS} more places in this text]"
+
+
 RESULT_SCAN = 2000  # records read past a tool call when looking for its result
 
 
-def show_raw(path, offsets, cap):
-    """Print the records at `offsets` in full, with the results of their tool calls."""
+def show_raw(path, offsets, cap, max_bytes):
+    """Print the records at `offsets` in full, with the results of their tool calls, up to one page."""
+    printed = 0
+    for n, off in enumerate(offsets):
+        text = record_in_full(path, off, cap)
+        printed += len(text.encode()) + 1
+        if n and printed > max_bytes:
+            print(f"MORE raw {' '.join(map(str, offsets[n:]))}: the page is full; run --raw again with these offsets")
+            return
+        print(text)
+
+
+def record_in_full(path, off, cap):
+    lines = []
+    out = lines.append
     with open(path, "rb") as f:
-        for off in offsets:
-            f.seek(off)
-            try:
-                d = json.loads(f.readline())
-            except ValueError:
-                print(f"@{off} not the start of a complete record; take offsets from the delta's @ column")
+        f.seek(off)
+        try:
+            d = json.loads(f.readline())
+        except ValueError:
+            return f"@{off} not the start of a complete record; take offsets from the delta's @ column"
+        c = (d.get("message") or {}).get("content")
+        out(f"@{off} {d.get('type')} {d.get('timestamp') or ''}")
+        if isinstance(d.get("payload"), dict):  # Codex: one record holds the call and its result
+            for k, v in (d["payload"].get("item") or d["payload"]).items():
+                if k == "parsed_cmd":
+                    continue  # the command once more
+                v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                out(f"  {k}: " + block(v, cap))
+            return "\n".join(lines)
+        waiting = {}
+        if isinstance(c, str):
+            out("    " + block(c, cap))
+        for b in c if isinstance(c, list) else []:
+            if not isinstance(b, dict):
                 continue
-            c = (d.get("message") or {}).get("content")
-            print(f"@{off} {d.get('type')} {d.get('timestamp') or ''}")
-            if isinstance(d.get("payload"), dict):  # Codex: one record holds the call and its result
-                for k, v in (d["payload"].get("item") or d["payload"]).items():
+            if b.get("type") == "text":
+                out("  SAY\n    " + block(b.get("text", ""), cap))
+            elif b.get("type") == "tool_use":
+                waiting[b.get("id")] = b.get("name")
+                out(f"  TOOL {b.get('name')}")
+                inp = b.get("input")
+                for k, v in (inp.items() if isinstance(inp, dict) else [("input", inp)]):
                     v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-                    print(f"  {k}: " + block(v, cap))
+                    out(f"    {k}: " + block(v, cap).replace("\n    ", "\n      "))
+            elif b.get("type") == "tool_result":
+                out(f"  RESULT{' (error)' if b.get('is_error') else ''}\n    " + block(result_text(b.get("content")), cap))
+        pos = f.tell()
+        for _ in range(RESULT_SCAN if waiting else 0):
+            line = f.readline()
+            if not line.endswith(b"\n") or not waiting:
+                break
+            start, pos = pos, pos + len(line)
+            if b'"tool_result"' not in line:
                 continue
-            waiting = {}
-            if isinstance(c, str):
-                print("    " + block(c, cap))
-            for b in c if isinstance(c, list) else []:
-                if not isinstance(b, dict):
-                    continue
-                if b.get("type") == "text":
-                    print("  SAY\n    " + block(b.get("text", ""), cap))
-                elif b.get("type") == "tool_use":
-                    waiting[b.get("id")] = b.get("name")
-                    print(f"  TOOL {b.get('name')}")
-                    inp = b.get("input")
-                    for k, v in (inp.items() if isinstance(inp, dict) else [("input", inp)]):
-                        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-                        print(f"    {k}: " + block(v, cap).replace("\n    ", "\n      "))
-                elif b.get("type") == "tool_result":
-                    print(f"  RESULT{' (error)' if b.get('is_error') else ''}\n    " + block(result_text(b.get("content")), cap))
-            pos = f.tell()
-            for _ in range(RESULT_SCAN if waiting else 0):
-                line = f.readline()
-                if not line.endswith(b"\n") or not waiting:
-                    break
-                start, pos = pos, pos + len(line)
-                if b'"tool_result"' not in line:
-                    continue
-                try:
-                    c2 = (json.loads(line).get("message") or {}).get("content")
-                except ValueError:
-                    continue
-                for b in c2 if isinstance(c2, list) else []:
-                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in waiting:
-                        name = waiting.pop(b["tool_use_id"])
-                        print(f"  RESULT of {name} @{start}{' (error)' if b.get('is_error') else ''}\n    "
-                              + block(result_text(b.get("content")), cap))
-            for name in waiting.values():
-                print(f"  RESULT of {name}: not in the transcript yet")
+            try:
+                c2 = (json.loads(line).get("message") or {}).get("content")
+            except ValueError:
+                continue
+            for b in c2 if isinstance(c2, list) else []:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in waiting:
+                    name = waiting.pop(b["tool_use_id"])
+                    out(f"  RESULT of {name} @{start}{' (error)' if b.get('is_error') else ''}\n    "
+                          + block(result_text(b.get("content")), cap))
+        for name in waiting.values():
+            out(f"  RESULT of {name}: not in the transcript yet")
+    return "\n".join(lines)
 
 
 def main():
@@ -232,11 +314,12 @@ def main():
     ap.add_argument("--width", type=int, default=300, help="cap for one-line items (tool calls, notes)")
     ap.add_argument("--raw", nargs="+", type=int, metavar="OFFSET", help="print these records in full instead of the delta")
     ap.add_argument("--cap", type=int, default=6000, help="cap per text, input field or result under --raw")
-    ap.add_argument("--max-bytes", type=int, default=28000, help="page size of the delta; the rest is left for a run from MORE")
+    ap.add_argument("--max-bytes", type=int, default=28000, help="page size; the rest is left for a run from MORE")
     ap.add_argument("--kinds", type=lambda s: set(s.upper().split(",")), help="print only these items, e.g. SAY,USER,NOTE")
+    ap.add_argument("--grep", type=re.compile, metavar="REGEX", help="print the places this matches, whole records searched")
     a = ap.parse_args()
     if a.raw:
-        return show_raw(a.transcript, a.raw, a.cap)
+        return show_raw(a.transcript, a.raw, a.cap, a.max_bytes)
     path, offset, width = a.transcript, a.offset, a.width
     st = os.stat(path)
     if offset > st.st_size:
@@ -265,7 +348,7 @@ def main():
                 skipped["unparsable"] += 1
                 continue
             ts = d.get("timestamp") or ""
-            got = list(items(d, width))
+            got = list(matches(d, a.grep) if a.grep else items(d, width))
             kept = [(tag, text) for tag, text in got if not a.kinds or tag in a.kinds]
             lines = [f"{ts[11:19] or '--:--:--'}Z @{start} {tag} {text}" for tag, text in kept]
             size = sum(len(line.encode()) + 1 for line in lines)
@@ -278,7 +361,7 @@ def main():
             shown += len(lines)
             printed += size
             skipped.update(tag for tag, _ in got if a.kinds and tag not in a.kinds)
-            if not got:
+            if not got and not a.grep:
                 kind = d.get("type")
                 if kind == "user" and isinstance((d.get("message") or {}).get("content"), list):
                     kind = "tool_result"

@@ -63,7 +63,9 @@
 #      act (§6.1 true terminal), which takes a Codex overseer's tick driver with it;
 #   5. the overseer's own claude or codex exiting cleanly (rc=0, i.e. the human
 #      quit it) — its cron or tick driver goes with it, so the session has nothing
-#      left to do. A nonzero rc still keeps the pane so the failure stays inspectable.
+#      left to do. A nonzero rc still keeps the pane so the failure stays inspectable;
+#   6. the Claude overseer of a Codex goal still standing at its own usage limit ten
+#      minutes after the reset: the next --codex-goals run starts a new one.
 #
 # The overseer is created on the SAME tmux server as the target (socket taken from
 # the target's own $TMUX), which is what lets it inject steering into the target's
@@ -108,8 +110,8 @@
 #                             target's cwd at the same path. Default goal_monitor.codex_hosts
 #                             of the fleet config; none = it stays and waits for the reset)
 #   GOAL_MONITOR_TELL         (the todo-dispatch dispatch.py that tells the repo's dispatcher
-#                             card, `<repo dir>-dispatcher`, once when no host is left and the
-#                             goal runs unwatched, and each problem found in a Codex goal;
+#                             card, `<repo dir>-dispatcher`, once when no quota is left and
+#                             the goal runs unwatched, and each problem found in a Codex goal;
 #                             default the one beside the skill, empty = off)
 #   GOAL_MONITOR_DRYRUN       (1 = print what would be spawned/killed, act on nothing)
 #
@@ -376,6 +378,57 @@ teardown() {
   echo "[goal-monitor] overseer '$mon' stopped ($1)."
 }
 
+# The SKILL.md an overseer's prompt names, where it cannot load the skill by its name.
+skill_file=""
+find_skill() {
+  for skill_file in "${GOAL_MONITOR_SKILL_FILE:-}" "$HERE/../skills/monitor-claude-goal/SKILL.md" \
+      "$HOME/.claude/skills/monitor-claude-goal/SKILL.md" \
+      "$HOME/.codex/skills/monitor-claude-goal/SKILL.md" \
+      "$HOME/.agents/skills/monitor-claude-goal/SKILL.md"; do
+    [ -n "$skill_file" ] && [ -r "$skill_file" ] && break
+    skill_file=""
+  done
+  [ -n "$skill_file" ] || die "monitor-claude-goal SKILL.md not found; set GOAL_MONITOR_SKILL_FILE"
+  skill_file="$(readlink -f "$skill_file")"
+}
+
+# The repo's dispatcher card, $card, and the dispatch.py that reaches it, $tell (empty = off).
+find_card() {
+  local top
+  tell="${GOAL_MONITOR_TELL-${skill_file:+$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}}"
+  # Named after the main checkout, also for a goal in a worktree of it.
+  top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
+  card="$(basename "${top:-$cwd}")-dispatcher"
+}
+tell_card() {
+  [ -z "$tell" ] || env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 "$tell" say "$card" "$1"
+}
+
+# out_of_quota — true when this Codex goal's Claude overseer stands at its own usage limit: it
+# is there by name, and nobody watches the goal. Said once per reset, in spawn.log and to the
+# dispatcher card. Claude Code goes on by itself at the reset; an overseer that has not ten
+# minutes later is closed.
+quota_back="its usage limit reset and it did not go on; the next run starts a new one"
+out_of_quota() {
+  local pid reset when
+  pid="$("${TM[@]}" list-panes -s -t "=$mon" -F '#{pane_pid}' 2>/dev/null | head -n 1)"
+  [ -n "$pid" ] || return 1
+  pid="$(ps -o tpgid= -p "$pid" | tr -d ' ')"   # the wrapper runs the overseer under `set -m`
+  reset="$(python3 "$HERE/../skills/monitor-claude-goal/scripts/claude_limit.py" "$pid")" || return 1
+  if [ "$reset" -gt 0 ] && [ "$(date +%s)" -ge $(( reset + 600 )) ]; then
+    teardown "$quota_back"
+    return 0
+  fi
+  when="$([ "$reset" -gt 0 ] && date -d "@$reset" '+%F %H:%M %Z' || echo 'an unknown time')"
+  grep -qsF "$sid"$'\tunwatched: '"Claude usage limit until $when" "$state_dir/spawn.log" && return 0
+  echo "[goal-monitor] overseer '$mon' is at its own usage limit until $when, so this goal runs unwatched."
+  [ "${GOAL_MONITOR_DRYRUN:-0}" = "1" ] && return 0
+  printf '%s\t%s\t%s\tunwatched: Claude usage limit until %s\n' "$(date -Is 2>/dev/null)" "$mon" "$sid" "$when" >> "$state_dir/spawn.log"
+  find_skill; find_card
+  tell_card "旁观者：会话 $sid（$(hostname -s)，$cwd）的 goal 现在没人看：旁观者撞了 Claude 限额，${when/an unknown time/时刻不明}恢复。到时旁观者自己接着看，不用处理；下次给 user 的汇报里带一句。"
+  return 0
+}
+
 # spawn KIND TEXT — start the overseer unless one is already up. KIND is `goal`
 # (TEXT is the prompt) or `/goal` (TEXT is the condition; the overseer is then
 # marked as the /goal's, to go when it does).
@@ -413,7 +466,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
     esac
   fi
 
-  local claude_bin codex_bin skill_file="" model effort secs path_pre p l top trust
+  local claude_bin codex_bin model effort secs path_pre p l top trust
   [[ "$CADENCE" =~ ^[1-9][0-9]*[hms]?$ ]] || die "GOAL_MONITOR_CADENCE=$CADENCE: the hook wants Ns, Nm or Nh"
   case "$CADENCE" in
     *h) secs=$(( ${CADENCE%h} * 3600 )) ;;
@@ -423,15 +476,7 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
   # Codex has no Skill tool, and a Codex goal's overseer needs the copy beside this
   # script, which knows Codex targets: their prompts name the SKILL.md to read.
   if [ "$OVERSEER" = codex ] || [ "$watched" = "Codex CLI" ]; then
-    for skill_file in "${GOAL_MONITOR_SKILL_FILE:-}" "$HERE/../skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.claude/skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.codex/skills/monitor-claude-goal/SKILL.md" \
-        "$HOME/.agents/skills/monitor-claude-goal/SKILL.md"; do
-      [ -n "$skill_file" ] && [ -r "$skill_file" ] && break
-      skill_file=""
-    done
-    [ -n "$skill_file" ] || die "monitor-claude-goal SKILL.md not found; set GOAL_MONITOR_SKILL_FILE"
-    skill_file="$(readlink -f "$skill_file")"
+    find_skill
   fi
   if [ "$OVERSEER" = codex ]; then
     codex_bin="${GOAL_MONITOR_CODEX_BIN:-$(command -v codex 2>/dev/null)}"
@@ -490,11 +535,8 @@ print(" ".join(map(str, (d.get("goal_monitor") or {}).get(sys.argv[2]) or [])))'
 
   # What differs by overseer: how the skill is reached, where the recurrence comes
   # from, and so what the teardown has to stop.
-  local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick tell card
-  # The dispatcher is named after the main checkout, also for a goal in a worktree of it.
-  tell="${GOAL_MONITOR_TELL-${skill_file:+$(dirname "$skill_file")/../todo-dispatch/scripts/dispatch.py}}"
-  top="$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && top="$(dirname "$top")"
-  card="$(basename "${top:-$cwd}")-dispatcher"
+  local invoke recur unsched="" last="(3)" closes="this pane" where rules end early="" tick
+  find_card
   # Where the fleet config opens no Claude card, the login is not ours to spend: no overseer,
   # and the dispatcher card hears once that nobody watches this goal.
   local shut=""
@@ -506,8 +548,7 @@ print(*[h for h in (d.get("dispatch") or {}).get("no_card_hosts") or {} if sys.a
     echo "[goal-monitor] no overseer for $sid: dispatch.no_card_hosts of the fleet config has $host, so this goal runs unwatched."
     [ "${GOAL_MONITOR_DRYRUN:-0}" = "1" ] && return 0
     printf '%s\t%s\t%s\tunwatched\n' "$(date -Is 2>/dev/null)" "$mon" "$sid" >> "$state_dir/spawn.log"
-    [ -z "$tell" ] || env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID timeout 120 python3 "$tell" say "$card" \
-      "旁观者：会话 $sid（$host，$cwd）的 goal 没人看：这台不开 Claude（fleet 配置 no_card_hosts）。不用处理；下次给 user 的汇报里带一句。"
+    tell_card "旁观者：会话 $sid（$host，$cwd）的 goal 没人看：这台不开 Claude（fleet 配置 no_card_hosts）。不用处理；下次给 user 的汇报里带一句。"
     return 0
   fi
   # What every tick after the first is told, typed by the tick driver or by a cron.
@@ -540,7 +581,7 @@ print(*[h for h in (d.get("dispatch") or {}).get("no_card_hosts") or {} if sys.a
 
 /monitor-claude-goal $sid $target --cadence $CADENCE $skill_args"
     # Not a slash command: that would load the installed copy of the skill, not this one.
-    recur="Run one tick now, then create one recurring cron (CronCreate, every $CADENCE) with exactly this prompt:
+    recur="Run one tick now (clean: answer with the verdict line only, and ask nothing here, nobody reads this pane), then create one recurring cron (CronCreate, every $CADENCE) with exactly this prompt:
 
 $tick
 
@@ -608,13 +649,16 @@ EOF
     read -ra opts <<< "$CLAUDE_ARGS"
     who="Claude Code"
   fi
+  # In place of an overseer that ran out of quota: the goal has been unwatched long enough.
+  local delay="$secs" first="in $CADENCE"
+  if [[ "$(grep -sF "$sid" "$state_dir/spawn.log" | tail -n 1)" == *"teardown: $quota_back" ]]; then delay=0 first="now"; fi
   sq() { local s out=""; for s in "$@"; do out+="'${s//\'/\'\\\'\'}' "; done; printf '%s' "${out% }"; }
   {
     printf 'overseer=%s sid=%s cwd=%s origin=%s mon=%s\n' \
       "$(sq "$OVERSEER")" "$(sq "$sid")" "$(sq "$cwd")" "$(sq "$host")" "$(sq "$mon")"
     printf 'pfile=%s tfile=%s native=%s move=%s\n' "$(sq "$pfile")" "$(sq "$tfile")" "$(sq "$native")" "$(sq "$mfile")"
     printf 'delay=%s tm=(%s)\nbin=%s\npath_pre=%s\nopts=(%s)\n' \
-      "$secs" "$(sq "${TM[@]}")" "$(sq "$bin")" "$(sq "$path_pre")" "$(sq "${opts[@]}")"
+      "$delay" "$(sq "${TM[@]}")" "$(sq "$bin")" "$(sq "$path_pre")" "$(sq "${opts[@]}")"
     cat <<'RUN'
 set -m
 # An overseer is a helper, not a session the user drives: no board shows a card for
@@ -710,7 +754,7 @@ RUN
     >> "$state_dir/spawn.log" 2>/dev/null
 
   # UserPromptSubmit and SessionStart stdout is added to the session as context.
-  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, first check in $CADENCE, then every $CADENCE). It closes itself when the goal is done$early"
+  echo "[goal-monitor] read-only overseer ($who) started in tmux session '$mon' (watching session ${sid:0:8}${target:+ at pane $target}, first check $first, then every $CADENCE). It closes itself when the goal is done$early"
 }
 
 # The last goal_status entry the CLI wrote into the transcript, as one compact JSON
@@ -734,6 +778,7 @@ case "$event" in
   Notification)
     [ "$(get '.notification_type')" = "idle_prompt" ] || exit 0 ;;
   CodexGoal)
+    out_of_quota && exit 0
     spawn /goal "$(get '.objective')"
     exit 0 ;;
   CodexGoalEnd)

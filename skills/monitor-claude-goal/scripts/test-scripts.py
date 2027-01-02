@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for transcript-delta.py, pane.py, tick-state.py, codex_thread.py and inject.py.
+"""Tests for transcript-delta.py, pane.py, tick-state.py, codex_thread.py, claude_limit.py and inject.py.
 
     python3 scripts/test-scripts.py          # exit 0 = all pass
 
@@ -7,6 +7,7 @@ inject.py runs against a mock Claude Code composer (this file with --mock) in a 
 server on a private socket under a temp dir; no other tmux server is touched.
 """
 import concurrent.futures
+import datetime
 import importlib.util
 import json
 import os
@@ -21,6 +22,7 @@ import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import claude_limit  # noqa: E402
 import pane  # noqa: E402
 
 FAILS = []
@@ -218,14 +220,40 @@ def test_transcript_delta(tmp):
     check("delta --kinds: prints only these, and counts the others",
           {l.split()[2] for l in only.splitlines() if l[:2].isdigit()} == {"SAY", "ERROR"} and "TOOL" in only.splitlines()[-1], only)
 
+    hits = run("--grep", "echo done|boom|logs")
+    got = [line.split(" ", 3)[2:] for line in hits.stdout.splitlines() if " @" in line]
+    check("delta --grep: whole inputs, results and turns are searched", got == [
+        ["TOOL", "python3 run.py --all echo done"], ["RESULT", "Exit code 1 Traceback: boom"],
+        ["USER", "also check the logs"]], hits.stdout + hits.stderr)
+    only = run("--grep", "echo done|boom", "--kinds", "TOOL").stdout
+    check("delta --grep: --kinds TOOL is what was run", " TOOL " in only and " RESULT " not in only, only)
+    check("delta --grep: from an offset", " TOOL " not in run(at("ERROR"), "--grep", "echo done").stdout)
+
+    wide = os.path.join(tmp, "wide.jsonl")
+    with open(wide, "w") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": [
+            {"type": "tool_use", "id": "t", "name": "Bash", "input": {
+                "command": "x" * 500 + " FIND " + "y" * 500 + (" FIND " + "z" * 500) * 6}}]}}) + "\n")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "transcript-delta.py"), wide, "--grep", "FIND"],
+                         capture_output=True, text=True).stdout.splitlines()
+    check("delta --grep: the text around a place, five places of one text, and how many more",
+          len(out) == 7 and "… " + "x" * 199 + " FIND " + "y" * 199 + " …" in out[0]
+          and out[5].endswith("TOOL [+2 more places in this text]"), out)
+
+    summary = lambda command: load("transcript-delta").tool_summary("Bash", {"command": command}, 300)
+    check("delta: a TOOL line starts after the assignments a command opens with",
+          [summary(c) for c in ("S=~/x; P='a b;c'; W=\"$S/y\";\ngit push", "A=1 && make", "A=1 make", "A=$(git push); echo", "A=1")]
+          == ["git push", "make", "A=1 make", "A=$(git push); echo", "A=1"])
+
     # paging: a delta longer than --max-bytes stops at a record boundary, and END points where MORE does
     long = os.path.join(tmp, "long.jsonl")
     with open(long, "w") as f:
         for i in range(30):
             f.write(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:%02dZ" % i,
                                 "message": {"content": [{"type": "text", "text": f"step {i} " + "字" * 27}]}}, ensure_ascii=False) + "\n")
-    page = lambda off: subprocess.run([sys.executable, os.path.join(HERE, "transcript-delta.py"), long, str(off),
-                                       "--max-bytes", "500"], capture_output=True, text=True).stdout
+    run_long = lambda *a: subprocess.run([sys.executable, os.path.join(HERE, "transcript-delta.py"), long, *a],
+                                         capture_output=True, text=True).stdout
+    page = lambda off: run_long(str(off), "--max-bytes", "500")
     seen, off, pages, end_is_more, under_cap = [], 0, 0, True, True
     while pages < 20:
         text = page(off)
@@ -241,6 +269,15 @@ def test_transcript_delta(tmp):
     check("delta paging: END offset is the MORE offset on every full page", end_is_more)
     check("delta paging: each page stays under --max-bytes", under_cap)
     check("delta paging: every record exactly once, in order", seen == [str(i) for i in range(30)], seen)
+    offsets = [line.split("@")[1].split()[0] for line in run_long().splitlines() if " @" in line]
+    left, shown, pages = offsets, [], 0
+    while left and pages < 20:
+        text = run_long("--raw", *left, "--max-bytes", "500")
+        pages += 1
+        shown += [line[1:].split()[0] for line in text.splitlines() if line.startswith("@")]
+        last = text.splitlines()[-1]
+        left = last.split(":")[0].split()[2:] if last.startswith("MORE raw ") else []
+    check("delta --raw paging: every record exactly once, in order", shown == offsets and 1 < pages < 20, (pages, shown))
     check("delta paging: last page ends at the file end", end == os.path.getsize(long) and pages > 1, (end, pages))
 
 
@@ -269,6 +306,53 @@ def test_pane():
     check("pane: the queued-messages placeholder is an empty composer", st["composer"] == "" and st["busy"], st)
     st = pane.parse("$ ls\nfile\n")
     check("pane: a shell is not a TUI", not st["tui"] and st["composer"] is None, st)
+
+
+def test_claude_limit(tmp):
+    """Which last turn is a session's own usage limit, and when that resets."""
+    utc = lambda *a: int(datetime.datetime(*a, tzinfo=datetime.timezone.utc).timestamp())
+    said = datetime.datetime(2026, 12, 30, 5, 35, tzinfo=datetime.timezone.utc)  # 21:35 on the 29th in Los Angeles
+    got = [claude_limit.resets(text, said) for text in (
+        "9pm (America/Los_Angeles)", "2:20pm (UTC)", "12am (UTC)", "Dec 30, 9:30pm (America/Los_Angeles)", "Jan 2, 9am (UTC)",
+        "Jan 2", "soon", "9pm (Nowhere/Town)", "Feb 31, 9am (UTC)")]
+    check("claude_limit: the reset after the error", got == [
+        utc(2026, 12, 31, 5), utc(2026, 12, 30, 14, 20), utc(2026, 12, 31), utc(2026, 12, 31, 5, 30), utc(2027, 1, 2, 9),
+        int(datetime.datetime(2027, 1, 2).astimezone().timestamp()), 0, 0, 0], got)
+
+    line = "You've hit your weekly limit · resets 9pm (America/Los_Angeles)"
+    error = {"type": "assistant", "timestamp": "2026-12-30T05:35:02.952Z", "isApiErrorMessage": True, "error": "rate_limit",
+             "message": {"content": [{"type": "text", "text": line}]}}
+    note = {"type": "system", "subtype": "informational", "content": "Usage limit reached · set to continue automatically at 9pm"}
+    quote = {"type": "assistant", "timestamp": "2026-12-30T05:36:00Z", "message": {"content": [{"type": "text", "text": "The target says: " + line}]}}
+    busy = {**error, "message": {"content": [{"type": "text", "text": "API Error: Server is temporarily limiting requests"}]}}
+    path = os.path.join(tmp, "limit.jsonl")
+
+    def read(*records):
+        with open(path, "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in records)
+            f.write('{"type": "assist')  # still being written
+        return claude_limit.limit(claude_limit.last_turn(path))
+    check("claude_limit: the CLI's own error, notes after it or not", read(error, note) == utc(2026, 12, 31, 5))
+    check("claude_limit: a session that went on, quotes the line or is throttled is not stopped",
+          [read(error, quote), read(quote), read(busy), read()] == [None] * 4)
+
+    home, sid = os.path.join(tmp, "claude-home"), "7e57feed-0000-4000-8000-000000000002"
+    os.makedirs(os.path.join(home, "sessions"))
+    os.makedirs(os.path.join(home, "projects", "-repo"))
+    read(error, note)
+    shutil.copy(path, os.path.join(home, "projects", "-repo", sid + ".jsonl"))
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True,
+                             env={**os.environ, "CLAUDE_CONFIG_DIR": home})
+    try:
+        time.sleep(0.3)
+        ask = lambda: subprocess.run([sys.executable, os.path.join(HERE, "claude_limit.py"), str(child.pid)], capture_output=True, text=True)
+        check("claude_limit: a process with no session: exit 1", (ask().returncode, ask().stdout) == (1, ""))
+        with open(os.path.join(home, "sessions", f"{child.pid}.json"), "w") as f:
+            json.dump({"pid": child.pid, "sessionId": sid}, f)
+        check("claude_limit: the session of a process group", ask().stdout == f"{utc(2026, 12, 31, 5)}\n", ask())
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_checkpoint(tmp):
@@ -393,7 +477,8 @@ def test_codex(tmp):
         {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"text": "twice"}]}},
         item(type="UserMessage", content=[{"type": "text", "text": "only seed 0"}]),
         item(type="AgentMessage", content=[{"type": "Text", "text": "on it"}]),
-        item(type="CommandExecution", command=["/bin/bash", "-lc", "make eval\necho"], exit_code=0, aggregated_output="fine"),
+        item(type="CommandExecution", command=["/bin/bash", "-lc", "make eval\necho"], exit_code=0, aggregated_output="fine",
+             parsed_cmd=[{"cmd": "make eval"}]),
         item(type="CommandExecution", command=["/bin/bash", "-lc", "make x"], exit_code=2, aggregated_output="No rule"),
         item(type="FileChange", status="completed", changes={"/a.py": {}, "/b.py": {}}),
         item(type="SubAgentActivity", kind="started", agent_path="/root/train", agent_thread_id="T2"),
@@ -410,7 +495,11 @@ def test_codex(tmp):
         "NOTE subagent /root/train started, thread T2"], out)
     at = next(line for line in out.splitlines() if "make eval" in line).split("@")[1].split()[0]
     raw = run("transcript-delta.py", path, "--raw", at).stdout
-    check("codex delta: --raw prints the whole command and its output", "echo" in raw and "aggregated_output: fine" in raw, raw)
+    check("codex delta: --raw prints the whole command and its output, once",
+          "echo" in raw and "aggregated_output: fine" in raw and "parsed_cmd" not in raw, raw)
+    hits = run("transcript-delta.py", path, "--grep", "echo|No rule|twice|a.py").stdout
+    check("codex delta: --grep searches commands, outputs and changes, each once",
+          [line.split(" ", 3)[2] for line in hits.splitlines() if " @" in line] == ["TOOL", "RESULT", "TOOL"], hits)
 
     con = sqlite3.connect(os.path.join(home, "goals_1.sqlite"))
     con.execute("CREATE TABLE thread_goals (thread_id, objective, status, tokens_used, time_used_seconds, created_at_ms, updated_at_ms)")
@@ -462,6 +551,7 @@ def main():
     try:
         test_transcript_delta(tmp)
         test_pane()
+        test_claude_limit(tmp)
         test_checkpoint(tmp)
         test_codex(tmp)
         test_headless(tmp)

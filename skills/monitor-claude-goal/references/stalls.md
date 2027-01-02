@@ -37,7 +37,8 @@ When all hold, pick it (at most one per tick, §5):
 2. Navigate **deterministically**: if the recommended option is already the highlighted default → send nothing. Otherwise send the exact number of `Down`/`Up` keys to land on it, **`capture-pane` after each key** to confirm the highlight moved (never blind-press; if the highlight doesn't track, stop and notify).
 3. send `Enter` to select.
 4. `tmux capture-pane` — **confirm the menu closed and the agent accepted the choice** (it began acting on that option). If the menu is still open, do **not** hammer keys — notify and stop. A form with several question tabs (`Ask  A  B  Submit`) moves to the next tab after `Enter`: repeat steps 1–3 for each question that has a safe recommended option, then `Enter` on `Submit answers`. If one has none, stop there and notify.
-5. notify (§5 step 3): auto-picked `<N: label>` after `<timeout>` without a human response; the human can still redirect.
+5. In the same tick, tell the target who answered, through `inject.py` (§5 step 2; the one text that may go beside a pick, here or under §5.3): what the menu returned to it looks exactly like the human's own choice. E.g. *"刚才的提问框是监视会话代选的：user <timeout> 没答，选了建议项「<label>」。记录和提交里写「问了 user，超时后由监视会话代选建议项」，不写「user 定」；收尾时把这几处列给 user 确认。"* On a non-zero exit, log it and send it next tick.
+6. notify (§5 step 3): auto-picked `<N: label>` after `<timeout>` without a human response; the human can still redirect.
 
 ### 5.3 Resource-blocked target → poll-and-resume nudge
 

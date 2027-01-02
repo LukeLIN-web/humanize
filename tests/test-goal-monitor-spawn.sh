@@ -11,7 +11,8 @@
 #                        met / impossible / cleared / never set -> tear down the
 #                        overseer spawned for it, and only that one
 #   a Codex goal         --codex-goals: an active goal gets a Claude overseer, any other
-#                        state or a gone process closes it, others' goals are left alone
+#                        state or a gone process closes it, others' goals are left alone;
+#                        one at its own usage limit is reported, and replaced after the reset
 #   the overseer         Codex CLI by default, with its tick driver; Claude Code on
 #                        request, with the Codex review leg only it takes
 #   the tick driver      moves a Codex overseer to another host on a usage limit, and
@@ -269,9 +270,19 @@ if status:
 con.commit()
 PY
 }
+FAKE="$TEST_DIR/fake"
+mkdir -p "$FAKE"
+# dispatch.py: keeps what it is asked to say, and the session id it was given.
+cat > "$FAKE/dispatch.py" <<'EOF'
+import os, sys
+with open(os.environ["FAKE_DIR"] + "/told", "a") as f:
+    print(*sys.argv[1:], os.environ.get("CLAUDE_CODE_SESSION_ID", "no-session"), sep="|", file=f)
+print("sent to h:1")
+EOF
 # codex_goals [DIR] — one run over the goals under DIR.
 codex_goals() {
   env -u CLAUDE_GOAL_MONITOR -u CLAUDE_PROJECT_DIR CODEX_HOME="$CXHOME" \
+    GOAL_MONITOR_TELL="$FAKE/dispatch.py" FAKE_DIR="$TEST_DIR" \
     TMPDIR="$TEST_DIR" TMUX_TMPDIR="$TEST_DIR/tmux" GOAL_MONITOR_DRYRUN="${DRY-1}" \
     GOAL_MONITOR_CODEX_REVIEW_HOSTS="$HOST" HUMANIZE_FLEET_CONFIG="${FLEET-$TEST_DIR/no-fleet.yaml}" \
     GOAL_MONITOR_CLAUDE_BIN="${CLAUDE_FAKE-/bin/true}" "$HOOK" --codex-goals "${1:-$TEST_DIR/work}" 2>&1
@@ -290,6 +301,7 @@ expect "  pointed at the skill and its Codex page" "$out" "^Read /.*/monitor-cla
 expect "  report only, and no Codex review leg" "$out" "^/monitor-claude-goal $CX  --cadence 1h --notify-only$"
 expect "  given the objective" "$out" '^ship "it"$'
 expect "  and one line per problem to the repo's dispatcher card" "$out" "dispatch.py' say '$(basename "$CXPROJ")-dispatcher' '旁观者：…'$"
+expect "  asked for one line on a clean first check, and no question" "$out" "^Run one tick now \(clean: answer with the verdict line only, and ask nothing here"
 expect "  with a cron prompt that names the skill file, not a slash command" "$out" "^Run exactly one tick of /.*/monitor-claude-goal/SKILL.md .* --notify-only --no-schedule, "
 expect "  that never closes itself" "$out" "^Never close this tmux session yourself"
 if printf '%s' "$out" | grep -Eq 'SELF-TEARDOWN|injection'; then
@@ -327,6 +339,53 @@ expect "a second run changes nothing" "$(DRY=0 CLAUDE_FAKE="$TEST_DIR/claude-fak
 goal complete
 expect "a complete goal closes it" "$(DRY=0 codex_goals)" "overseer '$CXMON' stopped"
 if cxtm has-session -t "=$CXMON"; then fail "  its tmux session is gone"; else pass "  its tmux session is gone"; fi
+
+# An overseer that stands at its own usage limit. This claude registers as the CLI does; its
+# transcript is $OVER.
+CLHOME="$TEST_DIR/claude-home"
+OVER="$CLHOME/projects/-work/over.jsonl"
+mkdir -p "$CLHOME/sessions" "$CLHOME/projects/-work"
+cat > "$TEST_DIR/claude-quota" <<EOF
+#!/bin/sh
+echo "{\"pid\": \$\$, \"sessionId\": \"over\"}" > "$CLHOME/sessions/\$\$.json"
+exec env CLAUDE_CONFIG_DIR="$CLHOME" sleep 300
+EOF
+chmod +x "$TEST_DIR/claude-quota"
+LIMIT="You've hit your weekly limit · resets 9pm (America/Los_Angeles)"
+# said DATE TEXT [FIELDS] — the overseer's last turn: TEXT at DATE, with these further fields.
+said() {
+  jq -nc --arg at "$(date -u -d "$1" +%FT%T.000Z)" --arg text "$2" --argjson more "${3:-{\}}" \
+    '{type: "assistant", timestamp: $at, message: {content: [{type: "text", text: $text}]}} + $more' >> "$OVER"
+  echo '{"type":"system","subtype":"informational","content":"Usage limit reached · set to continue automatically at 9pm"}' >> "$OVER"
+}
+quota_goals() { TZ=America/Los_Angeles DRY=0 GOAL_MONITOR_CADENCE="${1:-1s}" CLAUDE_FAKE="$TEST_DIR/claude-quota" codex_goals; }
+up() { for _ in $(seq 30); do ls "$CLHOME/sessions" | grep -q . && break; sleep 0.5; done; sleep 0.5; }
+ERROR='{"isApiErrorMessage": true, "error": "rate_limit"}'
+goal active
+quota_goals > /dev/null; up
+said now "The target stopped: $LIMIT"
+expect "an overseer that quotes a usage limit is left alone" "$(quota_goals)" ""
+said now "$LIMIT" "$ERROR"
+expect "one that stands at its own is reported" "$(quota_goals)" "overseer '$CXMON' is at its own usage limit until 20.* 21:00 .*unwatched"
+expect "  to the repo's dispatcher card" "$(cat "$TEST_DIR/told" 2>/dev/null)" \
+  "^say\|$(basename "$CXPROJ")-dispatcher\|旁观者：会话 $CX（$HOST，$CXPROJ）的 goal 现在没人看：旁观者撞了 Claude 限额，20.* 21:00 .*恢复.*\|no-session$"
+expect "  and in spawn.log" "$(tail -n 1 "$STATE_DIR/spawn.log")" "$CX"$'\t'"unwatched: Claude usage limit until 20"
+expect "  once" "$(quota_goals; wc -l < "$TEST_DIR/told")" "^1$"
+if cxtm has-session -t "=$CXMON"; then pass "  and stays for the reset"; else fail "  and stays for the reset"; fi
+said now "back at work"
+expect "one that went on at the reset is left alone" "$(quota_goals)" ""
+said "2 days ago" "$LIMIT" "$ERROR"
+expect "one still at its limit after the reset is closed" "$(quota_goals)" "overseer '$CXMON' stopped \(its usage limit reset"
+if cxtm has-session -t "=$CXMON"; then fail "  its tmux session is gone"; else pass "  its tmux session is gone"; fi
+rm -f "$CLHOME/sessions/"*; : > "$OVER"
+expect "  the next run starts one that checks at once" "$(quota_goals 1h)" "started in tmux session '$CXMON' .*first check now, then every 1h"
+up
+expect "  without the wait" "$(ls "$CLHOME/sessions" | wc -l)" "^1$"
+goal complete; quota_goals > /dev/null
+goal active
+expect "  a later goal of the thread waits as usual" "$(quota_goals 1h)" "first check in 1h, then every 1h"
+goal complete; quota_goals > /dev/null
+rm -f "$TEST_DIR/told"
 goal active; DRY=0 CLAUDE_FAKE="$TEST_DIR/claude-fake" codex_goals > /dev/null
 kill "$CXPID"; wait "$CXPID" 2>/dev/null || true
 expect "a Codex that exits closes it too" "$(DRY=0 codex_goals)" "overseer '$CXMON' stopped"
@@ -338,8 +397,6 @@ echo "== a usage limit moves the overseer (a real tmux server; codex and ssh are
 # sign-in screen on the hosts in $FAKE_NOLOGIN. With
 # $FAKE_DIR/turns present it runs a 1 s turn on every line typed into it, and that
 # file names the hosts out of quota.
-FAKE="$TEST_DIR/fake"
-mkdir -p "$FAKE"
 cat > "$FAKE/ssh" <<'EOF'
 #!/usr/bin/env bash
 while [ "${1#-}" != "$1" ]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
@@ -365,13 +422,6 @@ for line in sys.stdin:
     print("working (esc to interrupt)", flush=True); time.sleep(1); print("\033[H\033[2J", end="", flush=True)'
 EOF
 chmod +x "$FAKE/ssh" "$FAKE/codex"
-# dispatch.py: keeps what it is asked to say, and the session id it was given.
-cat > "$FAKE/dispatch.py" <<'EOF'
-import os, sys
-with open(os.environ["FAKE_DIR"] + "/told", "a") as f:
-    print(*sys.argv[1:], os.environ.get("CLAUDE_CODE_SESSION_ID", "no-session"), sep="|", file=f)
-print("sent to h:1")
-EOF
 SOCK="$TEST_DIR/tmux/live.sock"
 TMX=(tmux -S "$SOCK" -f /dev/null)
 # live SID HOSTS — spawn a real overseer for SID on the test server (2 s cadence) and
