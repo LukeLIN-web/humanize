@@ -80,6 +80,11 @@ class Codex(Case):
         self.assertIn("Which arm?", rows[0]["q"])
         self.assertEqual(rows[0]["wait_min"], 1)
 
+    def test_a_correction_sent_before_the_model_speaks_stays_in_the_answer(self):
+        path = claude(self.home, "s1", [("assistant", ASK), ("user", "b"), ("user", "a"), ("assistant", "a it is."),
+                                        ("user", "thanks")])
+        self.assertEqual([p["u"] for p in qa.pairs(path, 0)], ["b\na"])
+
     def test_headless_runs_and_subagents_are_skipped(self):
         for uid, source in (("01a-exec", "exec"), ("01a-sub", {"subagent": {"thread_spawn": {}}})):
             rollout(self.home, uid, [("assistant", ASK), ("user", "a")], source=source)

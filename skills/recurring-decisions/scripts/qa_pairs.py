@@ -13,7 +13,8 @@ chunks it writes nothing and says so: the next round then starts from the same c
 
 A pair is a message the user typed and the model's text since the user's previous message, kept when the model
 asked something (a line starting with the ask mark, or a last line ending in a question mark) or when the user's
-reply says the question should not have come to them ("记住", "说过", "不用问", ...).
+reply says the question should not have come to them ("记住", "说过", "不用问", ...). What the user sends next, before
+the model says anything, is added to `u` on its own line: a later line corrects an earlier one ("b", then "a").
 `q` is what follows the last ask mark with 300 characters before it; the 1,000 characters before the mark when
 nothing but the hand-over line follows it (the question was written above); without a mark, the last 500 characters.
 `wait_min` is the minutes from the message with that mark (without one, the model's last message) to the reply.
@@ -244,14 +245,20 @@ def ends_in_question(q: str) -> bool:
 
 def pairs(path: str, since: float):
     proj, sid = project_of(path), sid_of(path)
-    said = []
+    said, kept = [], None  # kept: the last pair, held until the model speaks, since the user may still correct it
     for e in entries(path):
         t = model_text(e)
         if t.strip():
+            if kept:
+                yield kept
+                kept = None
             said.append((e.get("timestamp", ""), t))
             continue
         u = typed_text(e)
         if u is None:
+            continue
+        if kept and len(u) <= MAX_USER_CHARS:
+            kept["u"] += "\n" + u
             continue
         q = "\n".join(t for _, t in said)
         at = next((ts for ts, t in reversed(said) if ASK_MARK in t), said[-1][0] if said else "")
@@ -260,8 +267,10 @@ def pairs(path: str, since: float):
         if not q or len(u) > MAX_USER_CHARS or u.startswith("<pasted_content") or not ts or iso_epoch(ts) < since:
             continue
         if ASK_MARK in q or ends_in_question(q) or ANSWER_SIGNAL.search(u):
-            yield {"ts": ts[:16], "proj": proj, "sid": sid, "wait_min": round((iso_epoch(ts) - iso_epoch(at)) / 60),
-                   "q": excerpt(q), "u": u}
+            kept = {"ts": ts[:16], "proj": proj, "sid": sid, "wait_min": round((iso_epoch(ts) - iso_epoch(at)) / 60),
+                    "q": excerpt(q), "u": u}
+    if kept:
+        yield kept
 
 
 def iso_epoch(ts: str) -> float:

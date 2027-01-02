@@ -26,7 +26,7 @@ python3 <本 skill>/scripts/qa_pairs.py --pending --hours 72
 python3 <本 skill>/scripts/qa_pairs.py <run> [--since <UTC 时刻> | --days <天>] [--project <正则>] [--archive <目录>] [--min-chunks <块>]
 ```
 
-默认只抽上一轮之后的问答对（截止时刻取上一轮 `pairs.jsonl` 里最大的 `ts`，见 `pairs after` 那一行）；没有上一轮就抽 30 天，正好是 Claude Code 留会话记录的天数。别的会话转来的话和循环提示按开头和票名、会话号这类记号滤掉，漏网的由归类那步跳过。要重看更早的给 `--since` 或 `--days`，比 30 天更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。
+默认只抽上一轮之后的问答对（截止时刻取上一轮 `pairs.jsonl` 里最大的 `ts`，见 `pairs after` 那一行）；没有上一轮就抽 30 天，正好是 Claude Code 留会话记录的天数。别的会话转来的话和循环提示按开头和票名、会话号这类记号滤掉，漏网的由归类那步跳过。几个人共用一个账号的机器上会混进别人的会话，用 `--project` 只留自己仓库所在的目录。要重看更早的给 `--since` 或 `--days`，比 30 天更早的要 `--archive`（或 `$TRANSCRIPT_ARCHIVE`）指向归档。产出 `pairs.jsonl` 和按大小切好的 `chunk-<k>.jsonl`。
 
 **user 只抱怨某一类问题时**：不用归类。`qa_pairs.py <run> --days 10 --project <正则>` 抽出来，grep 那一类，数几次、怎么答、等了多久（`wait_min`，分钟），按第 4 节「记过，记下以后还被问」那一行办。
 
