@@ -61,6 +61,7 @@ class Case(unittest.TestCase):
         for n in "1234":
             shutil.rmtree(os.path.join(TMP, "h" + n), True)
         login(self.home, "me")
+        os.chmod(write(os.path.join(TMP, "bin/hostname"), '#!/bin/sh\necho "${BOX:-box1}"\n'), 0o755)
         self.env = {**os.environ, "HOME": self.home, "HUMANIZE_FLEET_CONFIG": os.path.join(TMP, "fleet.yaml"),
                     "TMUX_TMPDIR": TMP, "PATH": os.path.join(TMP, "bin") + ":" + os.environ["PATH"]}
         self.env.pop("CLAUDE_CONFIG_DIR", None)
@@ -110,7 +111,7 @@ class Plan(Case):
         item, = self.items()
         self.assertEqual([(list(files(b)), b["remove"]) for b in item["batches"]],
                          [([page, ("m/keep.txt", "keep"), ("m/old.txt", "old")], [])])
-        self.assertEqual(self.run_script("publish.py", "--mark", "docs/html/a.html").returncode, 0)
+        self.assertRegex(self.run_script("publish.py", "--mark", "docs/html/a.html").stdout, "^还没发的页：无")
         self.assertEqual(self.items(), [])
         os.remove(os.path.join(REPO, "docs/html/m/old.txt"))
         write(os.path.join(REPO, "docs/html/m/new.txt"), "new")
@@ -178,13 +179,14 @@ class Elsewhere(Case):
         login(os.path.join(TMP, "h3"), "other", [REPO])
         err = self.refused()
         self.assertIn("docs/html/a.html（them）", err)
-        self.assertIn(f"主机 2（账号 them）：cd {TMP}/h2link && git log -1 --format=%h && "
-                      f"PUBLISH_HTML_MODEL=haiku bash {HERE}/publish.sh\n", err)
+        self.assertIn("主机 2（账号 them）：\n", err)
+        self.assertIn(f"\"$K\" \"$S\" box2 1900 'cd {TMP}/h2link && git log -1 --format=%h && "
+                      f"PUBLISH_HTML_MODEL=haiku bash {HERE}/publish.sh';", err)
         self.assertNotIn("主机 3", err)
         self.assertNotIn("n.html", err)
         err = self.refused("--new", "docs/html/n.html")
         self.assertIn("docs/html/n.html（them）", err)
-        self.assertIn("publish.sh --new docs/html/n.html\n", err)
+        self.assertIn("publish.sh --new docs/html/n.html';", err)
         self.assertIn("先登记再 --new", self.refused("--new", "docs/html/b.html"))
 
     def test_no_host_has_the_account(self):
@@ -266,6 +268,20 @@ class Shell(Case):
         self.assertIn("docs/html/a.html U 版本 没记，HEAD", live)  # the stand-in claude publishes nothing
         self.assertIn("还没发的页：docs/html/a.html\n", live)
         self.assertEqual(self.sessions(), "")
+
+    def test_the_command_for_another_host_publishes_there(self):
+        self.manifest(allow_accounts=["them"], pages={"docs/html/a.html": {"url": "U"}})
+        login(os.path.join(TMP, "h2"), "them", [REPO])
+        os.chmod(write(os.path.join(TMP, "bin/ssh"), f'#!/bin/sh\nHOME={TMP}/h2 BOX=$1 exec bash --norc --noprofile\n'), 0o755)
+        line, = [x for x in self.run_script("publish.py").stderr.splitlines() if x.startswith("K=")]
+        env = {**self.env, "MODE": "ok", "PUBLISH_HTML_TIMEOUT": "10"}
+        self.assertNotEqual(subprocess.run(["bash", "-c", line], env=env, capture_output=True).returncode, 0)
+        self.addCleanup(subprocess.run, ["tmux", "-L", "k", "kill-server"], env=self.env, capture_output=True)
+        p = subprocess.run(["bash", "-c", line.replace("<私有 socket>", "k")], env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=90)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout, r"^\w+\nprompt was: /publish-html\n----\ndocs/html/a.html U 版本 没记")
+        self.assertEqual(subprocess.run(["tmux", "-L", "k", "ls"], env=env, capture_output=True).stdout, b"")
 
     def test_says_what_is_live(self):
         self.run_script("publish.py", "--mark", "docs/html/a.html", "--version", "V7")

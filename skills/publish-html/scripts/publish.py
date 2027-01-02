@@ -11,8 +11,9 @@ publish unchanged pages again. Run from the repo root.
 
     python3 publish.py              # JSON list, one item per page to publish
     python3 publish.py --new PAGE   # the same, plus PAGE although it has no URL yet (only when the user names it)
-    python3 publish.py --mark PAGE --commit C --version V   # after publishing: record what is now live. An item's
-                                    # "mark" is this line up to V, the version id the publish returned
+    python3 publish.py --mark PAGE --commit C --version V   # after publishing: record what is now live, and print the
+                                    # pages still to publish. An item's "mark" is this line up to V, the version id the
+                                    # publish returned
     python3 publish.py --live [PAGE...]  # what is live now: each PAGE's URL and version, then the pages still to publish
 
 A page whose URL is null was never published on that account. It is left out of the list: a page is first published
@@ -27,8 +28,8 @@ another account reads as "artifact not found", and the account name says whose p
 accounts are keyed by that name, since what a host can publish to follows its login, which can change. A host whose
 account is not in allow_accounts publishes nothing: the listing works out what the allowed accounts still have to
 publish (the cache is per checkout, shared by every host that mounts it), prints [] when that is nothing, and
-otherwise exits naming those pages and, from the fleet config, the command to run on each host that is logged in to an
-allowed account and trusts this repo.
+otherwise exits naming those pages and, from the fleet config, one command per host that is logged in to an allowed
+account and trusts this repo: run here, it logs in there through the remote-tmux skill and runs publish.sh.
 
 publish.json:
     {"title_prefix": "Proj_",                  # every page's <title> starts with it
@@ -64,7 +65,7 @@ STATE = os.path.join("docs", "html", ".published.json")
 TEXT = (".html", ".js", ".css", ".json", ".svg")
 VERSIONS = "@versions"  # the cache key that holds page -> version id of our last publish
 BATCH_BYTES = 60e6  # one publish carries at most 64 MB and 256 files
-ELSEWHERE = os.path.join(os.path.dirname(HERE), "references", "publish-from-another-host.md")
+REMOTE = os.path.normpath(os.path.join(HERE, "..", "..", "remote-tmux", "scripts"))
 
 
 def read(path):
@@ -163,14 +164,19 @@ def elsewhere(allow, args):
     """how to publish as one of the accounts in `allow`: a command per host logged in to one, else who each host is"""
     fleet = extract.fleet().get("dispatch", {})
     before, _, after = fleet.get("homes", "").partition("<NN>")
+    publish = f"PUBLISH_HTML_MODEL=haiku bash {shlex.join([os.path.join(HERE, 'publish.sh'), *args])}"
     if not before:
-        return f"换台登录这些账号的机器发，做法见 {ELSEWHERE}"
+        return f"换台登录这些账号的机器发：经 remote-tmux 登过去，在仓库根跑 {publish}"
+    homes = {home.removeprefix(before).removesuffix(after): home for home in extract.homes()
+             if home.startswith(before)}  # without this host's own ~, which has its path under `homes` too
+    # a symlink or an NFS mount is another path to the same inode
+    repo, me = (os.stat(os.path.expanduser(p)).st_ino for p in (".", "~"))
+    # hosts are named alike: this one's name with its label in `homes` swapped for the other's
+    here = next((host for host, home in homes.items() if os.stat(home).st_ino == me), None)
+    name = subprocess.run(["hostname", "-s"], check=True, capture_output=True, text=True).stdout.strip()
+    front, named, back = name.rpartition(here) if here else ("", "", "")
     commands, others = [], []
-    repo = os.stat(".").st_ino  # a symlink or an NFS mount of this repo is another path to the same inode
-    for home in extract.homes():
-        if not home.startswith(before):  # this host's own ~, which has its path under `homes` too
-            continue
-        host = home.removeprefix(before).removesuffix(after)
+    for host, home in homes.items():
         who, trusted = login(home)
         paths = [p for p in trusted if os.path.isdir(p) and os.stat(p).st_ino == repo]
         if host in fleet.get("no_card_hosts", {}):
@@ -180,11 +186,18 @@ def elsewhere(allow, args):
         elif not paths:
             others.append(f"{host} {who}（没信任过本仓库：先在那台的仓库根手动开一次 claude，接受提示）")
         else:
-            commands.append(f"主机 {host}（账号 {who}）：cd {shlex.quote(paths[0])} && git log -1 --format=%h && "
-                            f"PUBLISH_HTML_MODEL=haiku bash {shlex.join([os.path.join(HERE, 'publish.sh'), *args])}")
+            to = front + host + back if named else host
+            there = f"cd {shlex.quote(paths[0])} && git log -1 --format=%h && {publish}"
+            commands.append(f"主机 {host}（账号 {who}）：\n"
+                            f"K=<私有 socket>; S=publish-$$; R={shlex.quote(REMOTE)}; "
+                            f'"$R/ropen.sh" "$K" "$S" {to} && "$R/rrun.sh" "$K" "$S" {to} 1900 {shlex.quote(there)}; '
+                            f'e=$?; tmux -L "$K" kill-session -t "=$S"; (exit $e)')
     if commands:
-        return "\n".join([f"在登着名单里账号的机器上跑下面的命令，做法见 {ELSEWHERE}", *commands])
-    return "没有机器登着名单里的账号，这次不发。各机登的账号：" + "、".join(others)
+        return "\n".join(["照下面的命令发，不等 user 说；几台任选一台，<私有 socket> 换成你用 remote-tmux 的那个，"
+                          "整条用 run_in_background 发（都是 user 2026-12-08）：", *commands,
+                          "约 20 秒，退出时打出那边的回复、线上各页的版本和还没发的页：转给 user，不另跑 publish.py 复核，"
+                          "也不另写日志和等待循环。ssh 断了就再跑一遍，它只发还没发的。"])
+    return "没有机器登着名单里的账号，这次不发，报给 user。各机登的账号：" + "、".join(others)
 
 
 def target(cfg, who):
@@ -259,7 +272,7 @@ if __name__ == "__main__":
         pages, key = target(cfg, who)
         for page in args[1:]:
             mark(pages, key, page, live["--commit"], live["--version"])
-        sys.exit()
+        args = ["--live"]
     items = [item for a in accounts for item in plan(cfg, *target(cfg, a), a, new)]
     if allowed and args[:1] == ["--live"]:
         print(live_report(*target(cfg, who), args[1:], [item["page"] for item in items]))
