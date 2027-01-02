@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # rrun.sh <socket> <target> <host> <timeout_s> <command...>
+# rrun.sh <socket> <target> <host> <timeout_s> <<'E'     the command comes from stdin (or < script.sh)
+# rrun.sh <socket> <target>                              prints the last 20 non-blank lines of the pane
 # Runs one command in the remote shell that tmux pane <target> (on socket <socket>) holds, and
 # prints its output; exits with its status, 2 if the session does not exist, 3 if the pane is not on
 # <host>, 124 on timeout (the command keeps running in the pane).
@@ -10,12 +12,20 @@
 # - Output of more than about 2,000 lines (tmux's scrollback), or taller than the pane under a tmux
 #   on the remote, is lost (rrun says so): redirect it to a file and read that.
 set -u
-[ $# -ge 5 ] || { sed -n 2,11p "$0" >&2; exit 2; }
-sock=$1 tgt=$2 host=$3 to=$4; shift 4
+usage() { sed -n 2,13p "$0" >&2; exit 2; }
+[ $# -eq 2 ] || [ $# -ge 4 ] || usage
+sock=$1 tgt=$2
 case $tgt in [=%@$]*|*:*) ;; *) tgt="=$tgt:" ;; esac # a bare name also matches a longer one it begins
 T="tmux -L $sock"; u=$(date +%s%N | tail -c 9)
-b64=$(printf '%s' "$*" | base64 -w0)
 $T has-session -t "$tgt" 2>/dev/null || { echo "rrun: no tmux session $tgt on socket $sock" >&2; exit 2; }
+if [ $# -eq 2 ]; then $T capture-pane -p -t "$tgt" | grep -v '^[[:space:]]*$' | tail -20; exit; fi
+host=$3 to=$4; shift 4
+if [ $# -gt 0 ]; then cmd=$*
+else # no command and nobody writing one (a terminal, /dev/null, a pipe left open) must not hang the caller
+  [[ $to =~ ^[0-9]+$ ]] && [ ! -t 0 ] && cmd=$(timeout 5 cat) && [ -n "$cmd" ] ||
+    { echo "rrun: no command: give it as the fifth argument, or on stdin, which has to end within 5 s" >&2; usage; }
+fi
+b64=$(printf '%s' "$cmd" | base64 -w0)
 $T send-keys -t "$tgt" -X cancel 2>/dev/null # leave copy mode, or the keys are swallowed
 $T send-keys -t "$tgt" -l "[ \"\$(hostname -s)\" = $host ] && { echo B_${u}_\$(echo X); ( alias clear=:; eval \"\$(echo $b64 | base64 -d)\" ); echo M_${u}_RC=\$?_E; } || echo W_${u}_\$(echo WRONG_HOST)"
 sleep 0.3
