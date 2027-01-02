@@ -442,7 +442,7 @@ class Scan(unittest.TestCase):
             self.scan()
             out = self.lead()
             self.assertIn("待 user 拍板 新增：给 job 两张", out)
-            self.assertRegex(out, r"今天第一轮（[\d-]+）：续定时，清 plan.md（待 user 拍板 17 B）：照 gpu-priority.*第 1 步\n")
+            self.assertRegex(out, r"今天第一轮（[\d-]+）：清 plan.md（待 user 拍板 17 B）：照 gpu-priority.*第 1 步\n")
             self.assertQuiet(self.scan())
             self.assertNotIn("给 job", self.lead())
             with open(plan, "a") as f:
@@ -741,6 +741,31 @@ class Scan(unittest.TestCase):
         card["current_task"] = "side 那张停在「Not logged in · Please run /login」，已经换账号重开"
         self.assertQuiet(self.lead())
 
+    def test_a_card_whose_account_is_on_hold_goes_to_the_person_and_is_not_reopened(self):
+        side = {"key": "h:2", "host": "h", "cwd": self.repo, "name": "proj-w01", "triage": "working", "current_task": "在读"}
+        boss = {"key": "h:1", "host": "h", "cwd": self.repo, "name": "proj-dispatcher", "triage": "working", "current_task": "派了"}
+        lead = {"key": "g:7", "host": "g", "cwd": self.repo, "name": "proj-lead", "current_task": "转了一句"}
+        self.board.windows = [side, boss, lead]
+        with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"repos": [self.repo]}}):
+            self.scan()
+            self.lead()
+            said = "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted"
+            for w in (side, boss, lead):
+                w["current_task"] = said
+                self.board.events[w["key"]] = [at(time.time() + 5, "assistant_text", said)]
+            out = self.scan()
+            for name in ("proj-w01（h）", "proj-lead（g）"):
+                self.assertIn(f"账号被停用：{name}「Your account is on hold", out)
+            self.assertIn("答复前不重开", out)
+            self.assertNotRegex(out, "撞限|停了|dispatch.py auto")
+            self.assertQuiet(self.scan())  # once, though each wake makes the card write it again
+            out = self.lead()
+            self.assertIn("账号被停用：proj-dispatcher（h）", out)
+            self.assertNotRegex(out, "派单员停了|proj-w01")
+            self.assertQuiet(self.lead())
+            self.edit_state(date="2000-01-01")
+            self.assertIn("账号被停用：proj-w01", self.scan())  # unanswered: again on the day's first round
+
     def test_a_dispatcher_lists_a_lead_that_is_gone_or_stopped(self):
         lead = {"key": "g:7", "host": "g", "cwd": self.repo, "name": "proj-lead", "current_task": "转了一句"}
         self.board.windows = [lead]
@@ -787,12 +812,50 @@ class Scan(unittest.TestCase):
 
     def test_an_edited_skill_is_reread(self):
         self.scan()
-        os.utime(self.skill, (1, 1))
+        path, kept = os.path.realpath(self.skill), "照旧的一行，足够长。" * 9 + "\n"
+
+        def write(line: str):
+            with open(self.skill, "w") as f:
+                f.write(kept * 9 + line + "\n")
+
+        def later():
+            with open(self.state) as f:
+                due = json.load(f)["reload"]
+            due["todo-dispatch"]["at"] -= scan.RELOAD_AFTER
+            self.edit_state(reload=due)
+        write("做完的卡当轮关。")
+        self.assertIn(f"SKILL.md 改过，用 Read 整篇读 {path}，这一轮照它做", self.scan())  # all of it is new
+        write("做完的卡下一轮再关。")
         out = self.scan()
-        self.assertIn("重读 skill：todo-dispatch 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 todo-dispatch", out)
-        self.assertIn("、带一个参数（例如「循环里重读正文」）", out)
-        self.assertIn(f"就用 Read 整篇读 {os.path.realpath(self.skill)}。不是读 git diff", out)
+        self.assertIn("这一轮照它做，不用重调（满 1 小时后扫描再列一次，那时重调）：\n  -做完的卡当轮关。\n  +做完的卡下一轮再关。\n", out)
+        self.assertNotIn("照旧的一行", out)
         self.assertQuiet(self.scan())
+        later()
+        out = self.scan()
+        self.assertIn("改过满 1 小时，用 Skill 工具重调一次、带一个参数（例如「循环里重读正文」）", out)
+        self.assertIn(f"回来的正文里没有「做完的卡下一轮再关。」、只回一句「已加载」、或没有 Skill 工具，就用 Read 整篇读 {path}", out)
+        self.assertQuiet(self.scan())
+        with open(self.skill, "w") as f:
+            f.write(kept * 9)
+        self.assertIn("  -做完的卡下一轮再关。\n", self.scan())
+        later()
+        self.assertIn("回来的正文里还有「做完的卡下一轮再关。」", self.scan())
+        self.edit_state(skills={"todo-dispatch": 1.5})  # the mtime an older scan kept
+        self.assertIn(f"用 Read 整篇读 {path}", self.scan())
+        later()
+        self.assertIn("回来的不是现在这一版", self.scan())
+
+    def test_the_card_table_prints_each_hosts_memory(self):
+        log = os.path.join(self.root, "7", time.strftime(scan.board_gpus.gpu_queue.MEMORY_LOG, time.gmtime()))
+        os.makedirs(os.path.dirname(log))
+        row = {"t": time.time(), "mem": {"MemFree": 40 * 2**20, "MemAvailable": 300 * 2**20}, "psi": {"full_avg10": 0.5},
+               "nodes": {"0": {"free_kB": 30 * 2**20}, "1": {"free_kB": 10 * 2**20}}}
+        with mock.patch.dict(scan.dispatch.FLEET, {"dispatch": {"homes": os.path.join(self.root, "<NN>")}}):
+            self.assertEqual(scan.board_gpus.memory("7"), "not read")  # a host without the log
+            for age, want in ((0, "free 40, available 300, PSI full 0.5, free by node 0:30 1:10"), (300, "not read")):
+                with open(log, "w") as f:
+                    f.write(json.dumps(row | {"t": row["t"] - age}) + "\n")
+                self.assertEqual(scan.board_gpus.memory("7"), want)
 
     def test_the_default_state_file_leaves_the_tree_clean(self):
         self.scan("--todo", "docs/todo.md")

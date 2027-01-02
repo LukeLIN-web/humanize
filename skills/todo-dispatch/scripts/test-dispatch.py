@@ -132,6 +132,9 @@ class FakeBoard:
 TMP = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, TMP, True)
 BOARD = FakeBoard()
+HELD = ("Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",  # as written 2027-01-01
+        "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · "
+        "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)")
 for name, extra in (("board", ""), ("aggregating-board", "FLEET_PEERS=b=http://127.0.0.1:7880\n")):
     os.makedirs(os.path.join(TMP, name, "scripts"))
     with open(os.path.join(TMP, name, "scripts", "env.sh"), "w") as f:
@@ -894,6 +897,21 @@ class DispatchAuto(unittest.TestCase):
         BOARD.windows["a:2"] = {**stopped, "key": "a:2", "name": "w2", "idle_seconds": 5, "current_task": "读完了"}
         self.assertEqual(self.auto()[1]["host"], "a")  # a card there wrote since: the login is back
 
+    def test_an_account_on_hold_is_skipped(self):
+        BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
+        for said in HELD:
+            BOARD.windows["a:1"] = {"key": "a:1", "host": "a", "cwd": "/w", "started_at": 0, "name": "w1", "idle_seconds": 60,
+                                    "current_task": said[:120]}  # the board cuts it there
+            rc, out, err = self.auto()
+            self.assertEqual(out["host"], "b", said)
+            self.assertIn("a：跳过：最近的卡 w1 停在「" + said[:30], err)
+            BOARD.windows.pop("b:999")
+
+    def test_a_hostname_is_taken_as_the_label_it_ends_in(self):
+        for host, hosts, want in (("node07", {"7", "17"}, "7"), ("node17", {"7", "17"}, "17"), ("box7", {"7", "box"}, "7"),
+                                  ("7", {"7"}, "7"), ("node8", {"7"}, "node8"), ("box1", {"box1", "1"}, "box1"), ("107", {"7"}, "107")):
+            self.assertEqual(dispatch.board_label(host, hosts), want, host)
+
     def test_a_stopped_dispatcher_is_reopened_under_its_name_on_another_account(self):
         self.addCleanup(setattr, BOARD, "close_removes", False)
         self.addCleanup(BOARD.timelines.clear)
@@ -909,7 +927,7 @@ class DispatchAuto(unittest.TestCase):
 
     def test_idea2todo_fills_its_prompt_and_name(self):
         BOARD.usage.update(a=reading(10), b=reading(60), c=reading(100))
-        for note, says in (([], "写台账、提交。要 user 定的"), (["--note", "user 12-21 答了「1 a」。\n别再问"], "提交。user 12-21 答了「1 a」。 别再问。要 user 定的")):
+        for note, says in (([], "写台账、提交。有新的要 user 定的，"), (["--note", "user 12-21 答了「1 a」。\n别再问"], "提交。user 12-21 答了「1 a」。 别再问。有新的要 user 定的，")):
             BOARD.windows.clear()
             BOARD.prompts.clear()
             out = io.StringIO()
@@ -923,6 +941,7 @@ class DispatchAuto(unittest.TestCase):
             text = BOARD.prompts[-1][1]
             self.assertIn(says, text)
             self.assertIn("Codex 用 $aris:idea2todo", text)
+            self.assertIn("末行写【等 user 定】；没有就不写这一行；", text)
             self.assertNotIn("\n", text)
 
     def test_an_enterprise_seat_goes_first(self):
@@ -1114,7 +1133,7 @@ class Cards(unittest.TestCase):
         BOARD.timelines["h2:5"] = [[event("assistant_text", "做完了")]]
         rc, out = self.cli("close", "h2:5")
         self.assertEqual((rc, BOARD.closed), (5, []))
-        self.assertIn("no 「交接已写完，可以关卡」 and no notice of a usage limit or a lost login", out)
+        self.assertIn("no 「交接已写完，可以关卡」 and no notice of a usage limit, a lost login or an account on hold", out)
         BOARD.timelines["h2:5"] = [[event("assistant_text", "交接已写完，可以关卡"),
                                     event("user_text", "先别关", by="web", minute=1),
                                     event("tool_use", tool="Bash", minute=2)]]
@@ -1139,7 +1158,7 @@ class Cards(unittest.TestCase):
     def test_close_a_card_that_lost_its_login(self):
         role = ("API Error: 403 Your role does not include access to this feature. Contact your organization's "
                 "administrator to request access.")
-        for said in ("Not logged in · Please run /login", "Login reached its time limit · Please run /login", role):
+        for said in ("Not logged in · Please run /login", "Login reached its time limit · Please run /login", role, *HELD):
             BOARD.closed.clear()
             BOARD.timelines["h2:5"] = [[event("user_text", "todo lead"), event("assistant_text", said + "\n", minute=1)]]
             rc, out = self.cli("close", "proj-w05")
@@ -1150,14 +1169,17 @@ class Cards(unittest.TestCase):
                      "Not logged in · Please run /login\n\n两张卡都是这句，等你登录。",
                      "w12 撞限：You've hit your 5-hour limit · resets 3pm",
                      "If you've hit your limit, wait for the reset.",
-                     "The API Error: 403 Your role does not include access to this feature came back on every call."):
+                     "The API Error: 403 Your role does not include access to this feature came back on every call.",
+                     f"lead 停在「{HELD[0]}」", f"{HELD[1]}\n\n这是另一张卡写的。"):
             self.assertIsNone(dispatch.notice(said), said)
             BOARD.timelines["h2:5"] = [[event("assistant_text", said)]]
             rc, out = self.cli("close", "proj-w05")
             self.assertEqual((rc, BOARD.closed), (5, []), said)
         for said in ("You've hit your 5-hour limit · resets 3pm (America/Los_Angeles)", "You've hit your weekly limit",
                      "You’ve reached your Fable limit. Run /usage-credits to continue or switch models with /model.",
-                     "Failed to authenticate: this login reached its time limit and cannot be renewed."):
+                     "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+                     "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+                     *HELD):
             self.assertEqual(dispatch.notice(said + "\n"), said)
 
     def test_force_closes_a_card_that_can_write_no_handover_and_ends_its_record(self):

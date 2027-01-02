@@ -1,11 +1,11 @@
 """Open a new Claude Code card on a claude-board host and type one prompt into it; list cards,
-read one's timeline, close one that has handed over or stopped on a usage limit or a lost login.
+read one's timeline, close one that has handed over or stopped on a usage limit, a lost login or an account on hold.
 
     python3 dispatch.py <host> <cwd> <prompt-file> [--name <session name>] [--skill <skill>] [--autocompact <tokens>]
 
 <host> is the board's label for the machine (the `host` field of /api/windows, e.g. "box1");
-the board's own label spawns locally, a peer label spawns on that peer. Prints the new
-card's key, session name and host.
+the board's own label spawns locally, a peer label spawns on that peer; a hostname that ends in
+one numeric label (`node07` for "7") is taken as that label. Prints the new card's key, session name and host.
 
 <host> `auto` picks the host by the Claude account's usage (pick_host; user 2026-11-15「你排card 要均衡一点,
 不能看[一台]早就全开[那台], 忽略了[另一台] claude 没人用.」): an account whose weekly
@@ -38,7 +38,7 @@ less left than that p90 takes of a WINDOW_TOKENS window, and a p90 of a whole wi
 only where the window is empty (user 2026-12-14「以后 humanize:skill-trace-review 这种大任务 不要放到快满的.」
 「要对 每个 skill 的 token 有个估计」); with no row it picks as above. A
 host whose home is not reachable at `dispatch.homes` (not on the shared disk) is never picked:
-name it. A host whose newest Claude card sits on a SIGNED_OUT notice is skipped for Claude cards while that
+name it. A host whose newest Claude card sits on a SIGNED_OUT or ON_HOLD notice is skipped for Claude cards while that
 card is on the board: its usage can read as ever (2026-12-19: an account that answered every call with a 403
 was picked first, and three cards stopped there). One in `dispatch.no_card_hosts` of the fleet config
 (`<host>: <reason>`) gets no Claude card, by `auto` or by name; its Codex cards open as before.
@@ -142,7 +142,7 @@ waits until the board shows the new name (a card at work takes it at once: tried
 exit 1 when another card has that name, 3 when it did not show or the card sits on a dialog. `usage` prints one line per Claude account (Codex with --codex, both with --claude-or-codex) of the hosts cards open on,
 the readings `auto` picks by (for a task running <skill> with --skill). `close` closes a
 card once it has handed over or stopped (an hmz card: once its run has ended): a line it wrote holds HANDOFF or is, whole, a notice of a usage
-limit or a lost login (LIMIT: a card stopped on one can write no handover, and the dispatcher closes it once
+limit, a lost login or an account on hold (LIMIT: a card stopped on one can write no handover, and the dispatcher closes it once
 another card has taken its work over), and after the newest such line it took no input a person
 typed (person_typed) or `say` typed from this card (asked_by: a request after the handover waits
 for a newer one) and made no tool call, and no open item of the ledger (LEDGER, looked up from the
@@ -225,11 +225,15 @@ HANDOFF = "交接已写完，可以关卡"
 LEDGER = "docs/todo.md"
 # What Claude Code itself writes, as the card's whole reply, when it cannot call the model (matched against every
 # such reply of 30 days, 528, and against 61 texts that only quote one): the login is gone or its role lost
-# access (SIGNED_OUT), or a usage limit is hit; see notice().
+# access (SIGNED_OUT; the last form is Codex's, in the card's last_error), the account is on hold or its plan
+# unpaid (ON_HOLD), which no wait and no login brings back, or a usage limit is hit; see notice().
 SIGNED_OUT = re.compile(r"[^\n·]{1,60} · Please run /login|Failed to authenticate: [^\n]*"
-                        r"|API Error: 403 Your role does not include access to this feature[^\n]*")
+                        r"|API Error: 403 Your role does not include access to this feature[^\n]*"
+                        r"|Your access token could not be refreshed[^\n]*")
+ON_HOLD = re.compile(r"Your account is on hold and can['’]t use Claude Code\.[^\n]*"
+                     r"|Claude Code can['’]t use your Claude subscription, usually because [^\n]*")
 LIMIT = re.compile(r"You['’]ve (?:hit|reached) your [^.\n·]*limit"
-                   r"(?: · [^\n]*|\. (?:Run|Switch|See|Visit|Upgrade) [^\n]*)?|" + SIGNED_OUT.pattern)
+                   r"(?: · [^\n]*|\. (?:Run|Switch|See|Visit|Upgrade) [^\n]*)?|" + SIGNED_OUT.pattern + "|" + ON_HOLD.pattern)
 SESSION_FULL = 80     # a 5-hour window this full (%) gets no new card: a full one stops every card on the account
 WEEK_FULL = 95        # a week this used (%) gets no new card: the few % left go to the cards already on it.
                       # Ranking by quota left per hour until the reset put 2% left an hour before the reset
@@ -260,8 +264,8 @@ SKILL_COST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__fil
 
 IDEA2TODO_PROMPT = (
     "我是 {me}（{host}），派单员，照 user 定的定时 idea2todo：调 idea2todo skill（Claude Code 用 Skill 工具调 idea2todo，"
-    "Codex 用 $aris:idea2todo）、不带 idea 列表，在本仓跑一整轮，照它的规矩写台账、提交。{note}要 user 定的照它第 8 步写进汇报，"
-    "末行写【等 user 定】；最后单独写一句「交接已写完，可以关卡」。")
+    "Codex 用 $aris:idea2todo）、不带 idea 列表，在本仓跑一整轮，照它的规矩写台账、提交。{note}有新的要 user 定的，照它第 8 步写进"
+    "汇报，末行写【等 user 定】；没有就不写这一行；最后单独写一句「交接已写完，可以关卡」。")
 
 
 def call(method: str, path: str, body: dict | None = None):
@@ -308,6 +312,12 @@ def notice(text: str | None, kind: re.Pattern = LIMIT) -> str | None:
     """`text` when the whole of it is a notice of `kind`; None for a text that quotes one among other words."""
     text = (text or "").strip()
     return text if kind.fullmatch(text) else None
+
+
+def board_label(host: str, hosts: set[str]) -> str:
+    """`host` as one of `hosts`, the board's labels: a hostname ending in exactly one numeric label is that label."""
+    ends = [h for h in hosts if h.isdigit() and re.fullmatch(rf".*\D0*{h}", host)]
+    return ends[0] if host not in hosts and len(ends) == 1 else host
 
 
 def lock_name(want: str):
@@ -478,7 +488,7 @@ def pick_host(snap: dict, hosts: list[str], cost: tuple[str, float] | None = Non
         newest = min(said, key=lambda w: w.get("idle_seconds") or 0, default={})
         if why := no_claude_on(h):
             shut[h] = f"fleet 配置 no_card_hosts：{one_line(why, 60)}"
-        elif why := notice(newest.get("current_task"), SIGNED_OUT):
+        elif why := notice(newest.get("current_task"), SIGNED_OUT) or notice(newest.get("current_task"), ON_HOLD):
             shut[h] = f"最近的卡 {newest.get('name') or newest['key']} 停在「{one_line(why, 60)}」"
     lines += [f"{tag('claude')}{h}：跳过：{why}" for h, why in shut.items()]
 
@@ -780,7 +790,7 @@ def close_card(said: list[str]) -> int:
         time.sleep(20)
     out = {"key": w["key"], "name": w.get("name"), "closed": False}
     if not at:
-        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no notice of a usage limit or a lost login in its timeline"},
+        print(json.dumps({**out, "why": f"no 「{HANDOFF}」 and no notice of a usage limit, a lost login or an account on hold in its timeline"},
                          ensure_ascii=False))
         return 5
     claims = open_claims(w)
@@ -878,7 +888,7 @@ def open_card(host: str, cwd: str, text: str, clis: tuple[str, ...], want: str |
     snap = call("GET", "/api/windows")
     hosts = {snap["host"]} | {p["host"] for p in snap.get("peers", []) if p["online"]}
     allowed = FLEET.get("dispatch", {}).get("card_hosts")
-    cwd = os.path.realpath(os.path.expanduser(cwd))
+    host, cwd = board_label(host, hosts), os.path.realpath(os.path.expanduser(cwd))
     running = {str(w.get("host")) for w in snap["windows"] if flow and w.get("platform") == "hmz"
                and w.get("status") == "busy" and os.path.realpath(w["cwd"]) == cwd}
     if host in running or (host == "auto" and running >= {str(h) for h in allowed or hosts} & hosts):

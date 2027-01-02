@@ -8,12 +8,12 @@ It is a file of its own because a sealed launch package calls gpu_queue.py and c
 a change there stops every package that has not launched yet. No package calls this one.
 
 grant refuses, listing every reason: a request that is not waiting for a decision, still has `missing` or
-finds too few free cards or a memory PSI full of PSI_FULL or more now (--early signs those three ahead), a plan
-with uncommitted edits, and a host the plan gives a floor (a line `- GPU-MEM-FLOOR HOST GIB` anywhere in it) that
-would keep less than that once --reserve, what this job and the running ones will still take on each host, is
-off its MemAvailable, or whose memory log does not read. It prints what it read, and the host memory peaks
+finds too few free cards now (--early signs those two ahead), a plan with uncommitted edits, a host whose memory
+PSI full is PSI_FULL or more now, and a host the plan gives a floor (a line `- GPU-MEM-FLOOR HOST GIB` anywhere in
+it) that would keep less than that once --reserve, what this job and the running ones will still take on each
+host, is off its MemAvailable, or whose memory log does not read. It prints what it read, the host memory peaks
 (`mem-gb=GIB` in the note of a request) of this request and of the ones signed there that have not claimed yet,
-for --reserve to cover.
+for --reserve to cover, and the rows of the plan's 「主机约束」 that name the host (standing), which it does not check.
 block puts one timed deferral per job where its old decision is, else at the end of the active section; without
 --reason each keeps the reason it was deferred with. Each command leaves one commit that holds only the plan.
 """
@@ -49,6 +49,19 @@ def to_come(path, row, host):
                if peaks else "none"))
 
 
+def standing(plan, host):
+    """The rows of the plan's 「主机约束」 that name `host`: whole, by the number it ends in, or within a range of them."""
+    rows = re.search(r"^## 主机约束\n(.*?)(?=^## |\Z)", plan, re.M | re.S)
+    number = re.search(r"\d*$", host)[0]
+
+    def named(row):
+        alone = number and re.search(rf"(?<![A-Za-z0-9_:.#-]){number}(?![A-Za-z0-9_:.%-])(?! *(?:[GM]i?B|分钟|小时|秒|次|行|天))", row)
+        return (alone or re.search(rf"(?<![A-Za-z0-9]){re.escape(host)}(?![A-Za-z0-9])", row)
+                or number and any(int(a) <= int(number) <= int(b) for a, b in re.findall(r"(?<![A-Za-z0-9])(\d+)–(\d+)", row)))
+    return [row for row in (rows[1] if rows else "").splitlines()
+            if row.startswith("- ") and not row.startswith("- GPU-MEM-FLOOR ") and named(row)]
+
+
 def place(lines, job):
     """Where the decision of `job` goes: in place of its old one, else at the end of the active section."""
     if at := q.decided(lines, job):
@@ -68,11 +81,12 @@ def grant(path, row, args):
         raise ValueError("--note is one line")
     early, floors = ["missing " + row["missing"]] if row["missing"] else [], []
     for need in row["needs"]:
-        said, cards, memory = q.room(need, q.read_plan(path), args.reserve, time.time())
-        print(said, to_come(path, row, need["host"]), sep="\n", file=sys.stderr)
+        plan = q.read_plan(path)
+        said, cards, memory = q.room(need, plan, args.reserve, time.time())
+        print(said, to_come(path, row, need["host"]), *standing(plan, need["host"]), sep="\n", file=sys.stderr)
         psi = re.search(r"PSI full ([\d.]+)$", said)  # room gives it only in its line
         early += [cards] if cards else []
-        early += [f"{need['host']} is short of memory now, PSI full {psi[1]}"] if psi and float(psi[1]) >= PSI_FULL else []
+        floors += [f"{need['host']} is short of memory now, PSI full {psi[1]}"] if psi and float(psi[1]) >= PSI_FULL else []
         floors += [memory] if memory else []
     if bad := ([] if args.early else early) + floors:
         raise ValueError("not signed: " + "; ".join(bad))
@@ -123,7 +137,7 @@ def main():
     p.add_argument("--note", required=True, help="whose, done by when, what goes first; the line under the grant")
     p.add_argument("--why", default="", help="the reasoning, for the commit message")
     p.add_argument("--reserve", type=float, default=0, help="GiB this job and the running ones will still take")
-    p.add_argument("--early", action="store_true", help="sign with something missing, too few cards free or memory pressure now")
+    p.add_argument("--early", action="store_true", help="sign with something missing or too few cards free now")
     p = sub.add_parser("block")
     p.add_argument("jobs", nargs="+", metavar="job")
     p.add_argument("--minutes", type=int, required=True)

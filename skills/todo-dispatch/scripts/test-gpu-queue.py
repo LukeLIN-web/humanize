@@ -330,6 +330,16 @@ class Signing(unittest.TestCase):
         self.path.write_text(self.PLAN)
         self.assertEqual(json.loads(self.run_main("grant", "late", "--early", "--note", "n")[1])["state"], "preparing")
 
+    def test_grant_prints_the_plans_rows_on_the_host(self):
+        named = ["- 7 上同时只起一份服务", "- 4–9 上外人的进程不停", "- box7（四张卡）：只放能续跑的活", "- 5、7 更严"]
+        others = ["- 6 是空的", "- 17 和 box70 不发", "- 8–9 冷启要锁", "- 6 每份留 7 GiB，等 7 分钟，12-7 起，见 #7"]
+        self.path.write_text(self.PLAN.replace("- GPU-MEM", "\n".join(named + others) + "\n- GPU-MEM"))
+        self.git("commit", "-qam", "rows")
+        self.request("job")
+        code, _, err = self.run_main("grant", "job", "--note", "n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([row for row in err.splitlines() if row.startswith("- ")], named)
+
     def test_grant_takes_the_place_of_a_deferral_and_prune_drops_finished_ones(self):
         for job in ("one", "two", "three"):
             self.request(job)
@@ -394,6 +404,7 @@ class Signing(unittest.TestCase):
         for job in ("one", "two"):
             self.assertEqual(self.run_main("grant", job, "--note", job)[0], 0)
         self.memory(300, psi=d.PSI_FULL)
+        self.assertEqual(self.run_main("grant", "three", "--early", "--note", "n")[0], 2)  # no option signs under pressure
         code, _, err = self.run_main("grant", "three", "--note", "n")
         self.assertEqual(code, 2)
         self.assertIn("not signed: box7 is short of memory now, PSI full 5", err)
@@ -401,7 +412,8 @@ class Signing(unittest.TestCase):
                       "(one 90 GiB, two not given)", err)
         with patch.dict(q.os.environ, GPU_REQUEST_ID="one"):
             q.update(self.path, "one", argparse.Namespace(action="execute", digest="12345678"))
-        code, _, err = self.run_main("grant", "three", "--early", "--note", "n")
+        self.memory(300)
+        code, _, err = self.run_main("grant", "three", "--note", "n")
         self.assertEqual(code, 0, err)
         self.assertIn("not claimed yet: 0 GiB (two not given)", err)
 

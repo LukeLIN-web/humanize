@@ -30,6 +30,8 @@ git, gh and the board are only read. What it compares with the last round:
   hitting the Fable limit;
 - (a dispatcher) the lead's card (lead_name), every round it is not on the board or stopped, with what
   reopens it: nobody above the lead would (2026-12-20 it answered 「Not logged in」 for 22 hours);
+- of all those cards, the ones whose account is on hold (scan_on_hold), apart from the stopped ones and with
+  no command to reopen them: once, and again on the first round of a day;
 - its own card, first of all, when its session name is not the one the lead or the other cards look for,
   with the command that renames it (not with --state: that is someone having a look);
 - what waits on the user, each thing once: a card when it starts asking, a row of the GPU plan's
@@ -59,10 +61,8 @@ git, gh and the board are only read. What it compares with the last round:
   that waits on one card type only leaves the other type idle); the rows of the GPU plan's 「接下来」
   whose time came; on the first round of a day, what to clear out of the plan (plan_chores); the command that
   renews the deferrals that ran out (gpu_decide.py block);
-- todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (the line names the file to load again
-  in full, since a diff of it does not replace the body a compaction brings back, and says to pass
-  the Skill call an argument: without one the tool may answer "already loaded" with no body); the first
-  round of a local day.
+- todo-dispatch's SKILL.md, and for the lead gpu-priority's, edited since (scan_skills: the lines that changed
+  at once, and RELOAD_AFTER later the call that loads the new body); the first round of a local day.
 """
 import argparse
 import datetime as dt
@@ -99,6 +99,8 @@ STILL = 5 * 3600  # a card queued this long for GPUs is wrapped up and closed (t
 ELSEWHERE = 3600  # a gpu_wait queued this long while another host has idle cards is listed once
 IDLE = 2 * 3600  # a card woken with nothing new this long, with no GPU work of its own, is listed (空等)
 FABLE_SWITCH = 95  # percent of an account's Fable week at which its Fable cards go to Opus (user 2026-12-22)
+ON_HOLD_DO = "不会自己恢复，连它停在哪一步写进【等 user 定】问怎么办，答复前不重开、不关"  # the user has not ruled yet (2027-01-02)
+RELOAD_AFTER = 3600  # a Skill call soon after an edit can still return the old body (2027-01-02: two calls did)
 IDEA2TODO = 2 * 3600  # from one card that runs /idea2todo to a repo's next; doubled, up to the cap, by each round that added
 IDEA2TODO_MAX = 8 * 3600  # no item to the ledger, back to the first once one did or the user answered (user 2026-12-25)
 PLAN_CHORES = ("user 裁定", "主机约束", "常驻服务", "接下来", "没排的", "待 user 拍板")  # sections the lead clears once a day
@@ -470,6 +472,24 @@ def scan_name(snap: dict, want: str | None, out: list[str]) -> None:
                       f"跑 `{DISPATCH} rename {own['key']} {want}`")
 
 
+def is_lead(w: dict) -> bool:
+    name = lead_name()
+    return bool(name and re.fullmatch(re.escape(name) + "(-.*)?", w.get("name") or ""))
+
+
+def on_hold(w: dict) -> str | None:
+    return dispatch.notice(w.get("current_task"), dispatch.ON_HOLD)
+
+
+def scan_on_hold(snap: dict, pick, last: dict, out: list[str], keep: dict, again: bool) -> None:
+    """The cards `pick` takes whose last words are that their account is on hold, once each; with `again` (the day's
+    first round) every one."""
+    held = {w["key"]: w for w in snap["windows"] if not w.get("hidden") and pick(w) and on_hold(w)}
+    keep["on_hold"] = sorted(held)
+    out.extend(f"账号被停用：{w.get('name') or key}（{w.get('host')}）「{short(on_hold(w), 60)}」：{ON_HOLD_DO}"
+               for key, w in held.items() if again or key not in last.get("on_hold", []))
+
+
 def scan_lead(snap: dict, down: set[str], last: dict, out: list[str], keep: dict) -> None:
     """A dispatcher's view of the lead's card: every round it is gone (unless its host stopped
     answering) or stopped on a notice, with the command that reopens it. A lead under a longer name
@@ -477,9 +497,9 @@ def scan_lead(snap: dict, down: set[str], last: dict, out: list[str], keep: dict
     name = lead_name()
     if not name:
         return
-    cards = [w for w in snap["windows"] if re.fullmatch(re.escape(name) + "(-.*)?", w.get("name") or "")]
+    cards = [w for w in snap["windows"] if is_lead(w)]
     keep["lead"] = str(cards[0].get("host")) if cards else last.get("lead")
-    if any(not dispatch.notice(w.get("current_task")) for w in cards) or not cards and keep["lead"] in down:
+    if any(on_hold(w) or not dispatch.notice(w.get("current_task")) for w in cards) or not cards and keep["lead"] in down:
         return
     top, w = dispatch.FLEET["dispatch"]["repos"][0], cards[0] if cards else None
     out.append((f"主派单员停了：{w['name']}（{w['key']}）「{short(w['current_task'], 60)}」" if w else f"主派单员停了：{name} 不在 board 上")
@@ -504,7 +524,7 @@ def scan_dispatchers(snap: dict, tops: list[str], down: set[str], last: dict, ou
         if name not in there | hidden:
             out.append(f"派单员不在：{name}（{top}）：照「主派单员」第 1 步开一张")
     for w in snap["windows"]:
-        if w["key"] in cards and (why := dispatch.notice(w.get("current_task"))):
+        if w["key"] in cards and not on_hold(w) and (why := dispatch.notice(w.get("current_task"))):
             out.append(f"派单员停了：{w['name']}（{w['key']}）「{short(why, 60)}」：照「主派单员」第 1 步换账号重开")
     return f"派单员 {len(there)}/{len(want)} 张"
 
@@ -538,7 +558,7 @@ def scan_timelines(snap: dict, since_iso: str, outs: dict[str, list[str]], out: 
         changed = dt.datetime.fromtimestamp((w.get("updated_at") or 0) / 1000, dt.timezone.utc)
         if not hit and since_iso and changed.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z" > since_iso:
             hit = dispatch.notice(w.get("last_error"))
-        if hit and (mine is not None or not outs and "fable limit" in hit.lower()):
+        if hit and not dispatch.notice(hit, dispatch.ON_HOLD) and (mine is not None or not outs and "fable limit" in hit.lower()):
             out.append(f"卡 撞限：{name}（{w.get('host')}）「{short(hit, 60)}」")
         if mine is None:
             continue
@@ -855,6 +875,40 @@ def scan_gpus(snap: dict, plan: str, last: dict, out: list[str], keep: dict, now
     return f"GPU {len(cur)} 台" + ("同上轮" if prev is not None and len(out) == before else "")
 
 
+def only_in(text: str, other: str, size: int = 30) -> str | None:
+    """The first run of `size` characters within a line of `text` that `other` does not hold."""
+    return next((s for line in text.splitlines() if line not in other for i in range(max(1, len(line) - size + 1))
+                 if (s := line[i:i + size]) not in other), None)
+
+
+def scan_skills(names: list[str], last: dict, out: list[str], keep: dict, now: float) -> None:
+    """Each SKILL.md of `names` against the text the last round kept. An edit is listed with its lines, to act on
+    at once. RELOAD_AFTER later the Skill call is due, so that a compaction brings the new body back and not the
+    one the last call returned, with a piece of text that tells the two apart. The call takes an argument: without
+    one the tool may answer "already loaded" with no body."""
+    keep["skills"], keep["reload"] = {}, {}
+    for k in names:
+        path = os.path.realpath(SKILLS[k])
+        with open(path, encoding="utf-8") as f:
+            text = keep["skills"][k] = f.read()
+        old, due = last.get("skills", {}).get(k, text), last.get("reload", {}).get(k)
+        if old != text:
+            old = old if isinstance(old, str) else ""  # a state file of before 2027-01-02 holds the mtime
+            new, gone = only_in(text, old), only_in(old, text)
+            keep["reload"][k] = {"at": now, "tell": f"回来的正文里没有「{new}」" if old and new else
+                                 f"回来的正文里还有「{gone}」" if gone else "回来的不是现在这一版"}
+            diff = [x for x in list(difflib.unified_diff(old.splitlines(), text.splitlines(), lineterm="", n=0))[2:]
+                    if not x.startswith("@@")]
+            out.append(f"重读 skill：{k} 的 SKILL.md 改过，" + (
+                f"用 Read 整篇读 {path}，这一轮照它做" if sum(map(len, diff)) > len(text) / 2 else
+                "增删的行在下面，这一轮照它做，不用重调（满 1 小时后扫描再列一次，那时重调）：\n" + "\n".join("  " + x for x in diff)))
+        elif due and now - due["at"] < RELOAD_AFTER:
+            keep["reload"][k] = due
+        elif due:
+            out.append(f"重读 skill：{k} 改过满 1 小时，用 Skill 工具重调一次、带一个参数（例如「循环里重读正文」），压缩后带回来的"
+                       f"才是新版。{due['tell']}、只回一句「已加载」、或没有 Skill 工具，就用 Read 整篇读 {path}")
+
+
 def state_of(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as f:
@@ -890,15 +944,9 @@ def main() -> int:
     plan_path = dispatch.FLEET.get("gpu", {}).get("plan") or os.devnull
     plan = gpu_queue.read_plan(Path(plan_path)) if a.lead else ""
     if again:
-        out.append(f"今天第一轮（{keep['date']}）：续定时" + ("，台账所有 open 条目从头分类" if not a.lead else
-                                                    f"，{plan_chores(plan_path, plan, now)}" if plan else ""))
-    keep["skills"] = {k: os.path.getmtime(p) for k, p in SKILLS.items() if a.lead or k == "todo-dispatch"}
-    for k, m in keep["skills"].items():
-        if last.get("skills", {}).get(k) not in (None, m):
-            out.append(f"重读 skill：{k} 的 SKILL.md 上一轮以来改过。现在用 Skill 工具重新调一次 {k}、带一个参数"
-                       "（例如「循环里重读正文」），整篇读完再往下走：不带参数可能只回一句「已加载」、不给新正文；"
-                       f"回来的不是全文、或没有 Skill 工具，就用 Read 整篇读 {os.path.realpath(SKILLS[k])}。不是读 git diff："
-                       "压缩上下文后带回来的是上一次 Skill 调用读到的那一版，只看 diff 旧正文会回来")
+        out.append(f"今天第一轮（{keep['date']}）" + ("：台账所有 open 条目从头分类" if not a.lead else
+                                              f"：{plan_chores(plan_path, plan, now)}" if plan else ""))
+    scan_skills(list(SKILLS) if a.lead else ["todo-dispatch"], last, out, keep, now)
     if not a.lead:
         os.chdir(tops[0])
         branch = git("symbolic-ref", "--short", "HEAD").strip()
@@ -919,6 +967,7 @@ def main() -> int:
         out.extend(gpu_decide.renewal(keep.get("requests", {})))
         down = scan_hosts(snap, last, out, keep)
         summary = [scan_dispatchers(snap, tops, down, last, out, keep, again)]
+        scan_on_hold(snap, lambda w: w["key"] in keep["cards"], last, out, keep, again)
         repo_of = [in_repo(t) for t in tops]
         scan_timelines(snap, last.get("ts", ""), {}, out, lambda w: any(p(w) for p in repo_of))
         scan_fable(snap, out, notes)
@@ -930,6 +979,7 @@ def main() -> int:
         cards = scan_cards(snap, in_repo(tops[0]), down, last, out, keep, again)
         summary.append(f"本仓 {len(cards)} 张卡")
         scan_lead(snap, down, last, out, keep)
+        scan_on_hold(snap, lambda w: w["key"] in cards or is_lead(w), last, out, keep, again)
         scan_idea2todo(cards, tops[0], a.todo, last, out, keep, now)
         events = scan_timelines(snap, last.get("ts", ""), {k: out for k in cards}, out)
         owners = gpu_owners(snap, events)
