@@ -4,7 +4,7 @@
     python3 qa_pairs.py --pending [--hours 72]
 
 <run> mode writes <run>/pairs.jsonl and <run>/chunk-<k>.jsonl (about --chunk-kb each, in time order), one line
-per pair: {ts, proj, sid, q, u}. It takes the pairs after a cutoff, printed first: --since (a UTC ISO time,
+per pair: {ts, proj, sid, wait_min, q, u}. It takes the pairs after a cutoff, printed first: --since (a UTC ISO time,
 compared with the pairs' `ts`), else the last --days, else the largest `ts` in the previous round's pairs.jsonl
 (the newest other round whose pairs.jsonl is not empty), else the last 30 days. Rounds are the directories beside
 <run> and under tmp/recurring-decisions in every host's home, ordered by name. It refuses (exit 3) while a round
@@ -15,18 +15,21 @@ asked something (a line starting with the ask mark, or a last line ending in a q
 reply says the question should not have come to them ("记住", "说过", "不用问", ...).
 `q` is what follows the last ask mark with 300 characters before it; the 1,000 characters before the mark when
 nothing but the hand-over line follows it (the question was written above); without a mark, the last 500 characters.
+`wait_min` is the minutes from the message with that mark (without one, the model's last message) to the reply.
 --project keeps the sessions whose project directory name (the cwd with '-' for every other character) matches REGEX.
 
 --pending prints the interactive sessions whose last model text carries an ask-mark line with no user message after
-it, among transcripts changed in the last --hours: the questions still waiting on the user, read the way the board
-reads a card's question. Then, for the repositories those sessions ran in (a worktree counts as its main checkout),
+it, among transcripts changed in the last --hours: the questions still waiting on the user, from the heading they
+stand under. A scheduled idea2todo round lists every unanswered question again, so only the newest one of a project is
+printed, and any the user has talked in. A session that says it has no new question gets one line. Then, for the repositories those sessions ran in (a worktree counts as its main checkout),
 the lines of the todo ledger that begin with the ask mark (or a bold "等 user 定" heading) and are not inside a done
 item, with the head of the open item they sit in. The ledger is found by ARIS's genidea/scripts/find_pages.py, the
 one owner of that lookup ($ARIS_REPO, else ~/.aris/repo).
 
 Only main-chain messages of interactive sessions count: subagent transcripts, sidechain entries and headless runs
-(`claude -p`, entrypoint sdk-cli; `codex exec`) are skipped. What the user "typed" can still be text another session relayed into
-the box; the classifying agent drops those (references/classify-brief.md).
+(`claude -p`, entrypoint sdk-cli; `codex exec`) are skipped. Text another session relayed into the box is dropped by
+how it opens and by what only a relay carries (RELAYED, RELAY_MARK); the classifying agent drops the rest
+(references/classify-brief.md).
 
 Homes come from skill-trace-review's extract.py (fleet config `dispatch.homes`, then ~). --archive (default
 $TRANSCRIPT_ARCHIVE) adds a copy of older transcripts laid out <archive>/<host>/<project>/<sid>.jsonl, for history
@@ -51,14 +54,24 @@ ANSWER_SIGNAL = re.compile(r"记住|以后|我说过|说过很多次|说了多�
 NOT_TYPED = ("<command-", "<local-command", "<system-reminder", "<task-notification", "[Request interrupted",
              "This session is being continued", "Caveat:", "Base directory for this skill",
              "# AGENTS.md instructions", "<environment_context", "<user_instructions", "<turn_aborted", "<skill")
-# Another session's message, or the prompt of a loop: it opens with a session name (`我是 <repo>-dispatcher…`, `<repo>-w12…`).
-RELAYED = re.compile(r"\[?(我是 ?)?[A-Za-z]\w*(-\w+)*-(dispatcher|lead|overseer|w[a-z]?\d\w*)\b"
+# Another session's message, or the prompt of a loop: it opens with a session name (`我是 codex:…`, `<repo>-w12…`).
+RELAYED = re.compile(r"我是 |\[?(我是)?[A-Za-z]\w*(-\w+)*-(dispatcher|lead|overseer|w[a-z]?\d\w*)\b"
                      r"|todo dispatch\b|主?派单员|监审|监督检查")
+# Or it carries, anywhere, a Codex session id, the wording of a ticket request or a job watcher, or a GPU ticket:
+# `<repo>-<job>-<8+ hex digits>`, letters and digits both (the comment number in a pasted link has no letters), and no
+# UUID, which the user does paste.
+RELAY_MARK = re.compile(r"codex:01[0-9a-f]{6}|请(改|核)?签|新票|MemFree|(DONE|STALL): "
+                        r"|(?<![\w/-])(?![\w-]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-)"
+                        r"[a-z]\w*(-\w+)*-(?=\d*[a-f])(?=[a-f]*\d)[0-9a-f]{8,}\b")
 MAX_USER_CHARS = 700  # what a person types; longer "user" turns are pasted logs or relays
 LEDGER_ASK = re.compile(r"^[\s*#>-]*【?等 user 定")
 ITEM = re.compile(r"^- \[([ xX])\]")
 BUSY_S = 3600
 HAND_OVER = re.compile(r"交接已写完，?可以关卡。?")  # what a dispatched card says last, after its ask mark
+HEADING = re.compile(r"\s*(#{1,6} .*|\*\*[^*]+\*\*[：:]?\s*$)")
+ASK_HEADING = re.compile(r"等\s*(你|user)|(你|user)\s*(来|拍板|决)?定")
+NO_NEW = re.compile(r"(没有|无)新(的)?(问)?题")
+ROUND_CARD = re.compile(r"-idea2todo-\d")  # the name of a scheduled round's session
 ROUNDS = os.path.join("tmp", "recurring-decisions")
 
 
@@ -137,7 +150,7 @@ def typed_text(entry: dict) -> str | None:
             return None
         content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
     s = (content or "").strip()
-    if not s or s.startswith(NOT_TYPED) or RELAYED.match(s):
+    if not s or s.startswith(NOT_TYPED) or RELAYED.match(s) or RELAY_MARK.search(s):
         return None
     return s
 
@@ -198,16 +211,22 @@ def asks_above(rest: str) -> bool:
     return not HAND_OVER.sub("", rest.replace(ASK_MARK, "")).strip("*#>-：: \n")
 
 
-def asked(text: str) -> str:
-    """The question: from the first line starting with the ask mark (the line the board shows) on, or the text
-    above that line when the question was written there; "" without such a line."""
+def asked(text: str) -> tuple[str, str]:
+    """(the question, what follows the ask mark) of a message with a line starting with the ask mark, else ("", "").
+    The question starts at the nearest heading above that line, one that says it waits on the user before any other.
+    Without a heading it starts at the mark, or 1,000 characters above it when the question was written there."""
     lines = text.splitlines()
     at = next((i for i, line in enumerate(lines) if is_ask_line(line)), None)
     if at is None:
-        return ""
-    if asks_above("\n".join(lines[at:])):
-        return "\n  ".join(ln for ln in "\n".join(lines[:at]).strip()[-1000:].splitlines() if ln.strip())
-    return "\n  ".join(ln for ln in lines[at:] if ln.strip())
+        return "", ""
+    tail = "\n".join(lines[at:])
+    heads = [i for i in range(at) if HEADING.match(lines[i])]
+    start = next((i for i in reversed(heads) if ASK_HEADING.search(lines[i])), heads[-1] if heads else None)
+    if start is not None:
+        tail = "\n".join(lines[start:])
+    elif asks_above(tail):
+        tail = "\n".join(lines[:at]).strip()[-1000:]
+    return "\n  ".join(ln for ln in tail.splitlines() if ln.strip()), " ".join(lines[at:])
 
 
 def excerpt(q: str) -> str:
@@ -228,18 +247,20 @@ def pairs(path: str, since: float):
     for e in entries(path):
         t = model_text(e)
         if t.strip():
-            said.append(t)
+            said.append((e.get("timestamp", ""), t))
             continue
         u = typed_text(e)
         if u is None:
             continue
-        q = "\n".join(said)
+        q = "\n".join(t for _, t in said)
+        at = next((ts for ts, t in reversed(said) if ASK_MARK in t), said[-1][0] if said else "")
         said = []
         ts = e.get("timestamp", "")
         if not q or len(u) > MAX_USER_CHARS or u.startswith("<pasted_content") or not ts or iso_epoch(ts) < since:
             continue
         if ASK_MARK in q or ends_in_question(q) or ANSWER_SIGNAL.search(u):
-            yield {"ts": ts[:16], "proj": proj, "sid": sid, "q": excerpt(q), "u": u}
+            yield {"ts": ts[:16], "proj": proj, "sid": sid, "wait_min": round((iso_epoch(ts) - iso_epoch(at)) / 60),
+                   "q": excerpt(q), "u": u}
 
 
 def iso_epoch(ts: str) -> float:
@@ -284,23 +305,29 @@ def ledger_asks(path: str):
 
 def pending(hours: float):
     since = time.time() - hours * 3600
-    out, cwds = [], set()
+    out, cwds, newest = [], set(), {}
     for path in transcripts(since, ""):
-        last, last_ts, cwd = "", "", ""
+        last, last_ts, cwd, name, answered, talked = "", "", "", "", False, False
         for e in entries(path):
             cwd = e.get("cwd") or cwd
+            name = e.get("agentName") or name
             t = model_text(e)
             if t.strip():
-                last, last_ts = t, e.get("timestamp", "")
+                last, last_ts, answered = t, e.get("timestamp", ""), True
             elif typed_text(e) is not None:
-                last = ""
-        line = asked(last)
-        if line:
-            out.append((last_ts[:16], project_of(path), sid_of(path), line))
+                last, talked = "", answered
+        question, tail = asked(last)
+        if question:
+            proj, is_round = project_of(path), bool(ROUND_CARD.search(name)) and not talked
+            out.append((last_ts[:16], proj, sid_of(path), question, tail, is_round))
             cwds.add(cwd)
-    for ts, proj, sid, line in sorted(out):
-        print(f"{ts}  {proj}  {sid}\n  {line[:1000]}\n")
-    print(f"{len(out)} sessions waiting", file=sys.stderr)
+            if is_round:
+                newest[proj] = max(newest.get(proj, ""), last_ts[:16])
+    kept = [r for r in sorted(out) if not r[5] or r[0] == newest[r[1]]]
+    for ts, proj, sid, question, tail, _ in kept:
+        said = tail[:300] if NO_NEW.search(tail) else question[:3000]
+        print(f"{ts}  {proj}  {sid}\n  {said}\n")
+    print(f"{len(kept)} sessions waiting; {len(out) - len(kept)} older idea2todo rounds not listed", file=sys.stderr)
     repos = sorted({main_checkout(c) for c in cwds} - {""})
     for repo in repos:
         path = ledger(repo)
