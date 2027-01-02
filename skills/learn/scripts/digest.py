@@ -22,7 +22,8 @@ starts itself again with the one the `hmz` command names (on PATH or in ~/.local
 hmz the sections that need the trace say so and the rest still prints.
 
 --only SECTION (repeatable) prints the head and only the `## ` sections whose title starts
-with SECTION, ignoring case (e.g. --only 'time per role' --only 'sent back').
+with SECTION, ignoring case (e.g. --only 'time per role' --only 'sent back'). The others are
+not computed: on a long session that is seconds instead of a minute.
 
 --show LINE prints, as text, the record at LINE of a session's log (the first session's, or
 --log PATH) and the K records before and after it (--context, default 3): kind, time, the
@@ -905,7 +906,29 @@ def shown(path: Path, base: Path) -> str:
     return f"`{path.relative_to(base)}`" if path.is_relative_to(base) else f"`{path}`"
 
 
-def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, use_trace: bool) -> str:
+def near_verbatim(items: list[tuple]) -> list[list[tuple]]:
+    """Group items whose first field, a command, is nearly that of the group's first item."""
+    groups: dict[str, list[tuple]] = {}  # by the normalized command of the first item
+    head_of: dict[str, str] = {}  # each normalized command seen -> the group it went to
+    for item in items:
+        key = normalized(item[0])
+        if key not in head_of:
+            head_of[key] = key
+            close = difflib.SequenceMatcher(None, "", key)
+            for head in groups:
+                if abs(len(head) - len(key)) >= 0.2 * max(len(head), 1):
+                    continue
+                close.set_seq1(head)
+                # The first two are quick upper bounds of the third.
+                if close.real_quick_ratio() >= 0.9 and close.quick_ratio() >= 0.9 and close.ratio() >= 0.9:
+                    head_of[key] = head
+                    break
+        groups.setdefault(head_of[key], []).append(item)
+    return list(groups.values())
+
+
+def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, use_trace: bool, wanted: tuple[str, ...]) -> str:
+    """The head, and each section whose title starts with one of `wanted` (lower case); the others are not computed."""
     began, ended, base = info["began"], info["ended"], info["base"]
     out: list[str] = []
     w = out.append
@@ -968,97 +991,97 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
         trace, why = None, "hmz reads only the logs under this host's own home and has none of this session: run it on the session's host"
     keyed = {t.key: t for t in trace} if trace else {}
 
-    w("## Sessions\n")
-    if not info["sessions"]:
-        w("No `opened` line: the run opened no session.\n")
-    w("| session | role | backend | flow | opened | last record | log | model turns (raw) | send-backs | compactions |")
-    w("|---|---|---|---|---|---|---|---|---|---|")
-    for s in info["sessions"]:
-        logs = logs_of[s["id"]]
-        kept = ", ".join(shown(p, base) for p in logs) or "not kept"
-        r = raw.get(s["id"])
-        ends = [a.end for t in trace or [] if t.ident == s["id"] for a in t.actions]
-        last = max(ends) if ends else (r["last_at"] if r else None)
-        w(
-            f"| `{s['id'][:8]}` | {s['role']} | {s['backend']} | {s['flow']} | {s['opened']} | {iso(last)} | {kept} | "
-            f"{r['model_turns'] if r else '-'} | {len(r['sendbacks']) if r else '-'} | "
-            f"{len(r['compactions']) if r else '-'} |"
-        )
-    w("")
+    def sessions() -> None:
+        if not info["sessions"]:
+            w("No `opened` line: the run opened no session.\n")
+        w("| session | role | backend | flow | opened | last record | log | model turns (raw) | send-backs | compactions |")
+        w("|---|---|---|---|---|---|---|---|---|---|")
+        for s in info["sessions"]:
+            logs = logs_of[s["id"]]
+            kept = ", ".join(shown(p, base) for p in logs) or "not kept"
+            r = raw.get(s["id"])
+            ends = [a.end for t in trace or [] if t.ident == s["id"] for a in t.actions]
+            last = max(ends) if ends else (r["last_at"] if r else None)
+            w(
+                f"| `{s['id'][:8]}` | {s['role']} | {s['backend']} | {s['flow']} | {s['opened']} | {iso(last)} | {kept} | "
+                f"{r['model_turns'] if r else '-'} | {len(r['sendbacks']) if r else '-'} | "
+                f"{len(r['compactions']) if r else '-'} |"
+            )
+        w("")
 
     # ---------------- what the user said, raw Claude reading
-    w("## What the user typed\n")
-    any_typed = False
-    for s in info["sessions"]:
-        if s["id"] not in raw and not (s["backend"] == "codex" and logs_of[s["id"]]):
-            continue
-        log = logs_of[s["id"]][0]
-        typed, interrupted = (typed_prompts if s["id"] in raw else rollout_prompts)(jsonl(log))
-        if not typed and not interrupted:
-            continue
-        any_typed = True
-        # Another session of the run (an overseer) types into this one's terminal too: a line
-        # whose opening is in one of that session's own commands was typed by it, not by a person.
-        typers = [
-            (f"typed by {role_of(t, info, keyed)} `{t.ident[:8]}`", command_of(a))
-            for t in trace or [] if t.ident != s["id"] for a in t.actions if a.category == "tool"
-        ]
-        w(f"{s['role']} `{s['id'][:8]}`, log {shown(log, base)}:\n")
-        for p in typed:
-            when = dt.datetime.fromtimestamp(p["at"], dt.timezone.utc).strftime("%m-%d %H:%MZ") if p["at"] else "?"
-            if p["gap"] is not None:
-                when += f", {secs(p['gap'])} after the last reply"
-            opening = re.sub(r"^\s*<pasted_content[^>]*>\s*", "", p["text"]).strip().split("\n")[0][:24]
-            how = p["how"]
-            if how in ("typed", "queued") and len(opening) >= 12:
-                how = next((who for who, said in typers if opening in said), how)
-            w(f"- line {p['line']} [{how} {when}] {one_line(p['text'], 300)}")
-        if interrupted:
-            w(f"- interrupted at lines {', '.join(str(n) for n in interrupted)}")
-        w("")
-    if not any_typed:
-        w("Nothing typed by a person in the logs.\n")
+    def what_the_user_typed() -> None:
+        any_typed = False
+        for s in info["sessions"]:
+            if s["id"] not in raw and not (s["backend"] == "codex" and logs_of[s["id"]]):
+                continue
+            log = logs_of[s["id"]][0]
+            typed, interrupted = (typed_prompts if s["id"] in raw else rollout_prompts)(jsonl(log))
+            if not typed and not interrupted:
+                continue
+            any_typed = True
+            # Another session of the run (an overseer) types into this one's terminal too: a line
+            # whose opening is in one of that session's own commands was typed by it, not by a person.
+            typers = [
+                (f"typed by {role_of(t, info, keyed)} `{t.ident[:8]}`", command_of(a))
+                for t in trace or [] if t.ident != s["id"] for a in t.actions if a.category == "tool"
+            ]
+            w(f"{s['role']} `{s['id'][:8]}`, log {shown(log, base)}:\n")
+            for p in typed:
+                when = dt.datetime.fromtimestamp(p["at"], dt.timezone.utc).strftime("%m-%d %H:%MZ") if p["at"] else "?"
+                if p["gap"] is not None:
+                    when += f", {secs(p['gap'])} after the last reply"
+                opening = re.sub(r"^\s*<pasted_content[^>]*>\s*", "", p["text"]).strip().split("\n")[0][:24]
+                how = p["how"]
+                if how in ("typed", "queued") and len(opening) >= 12:
+                    how = next((who for who, said in typers if opening in said), how)
+                w(f"- line {p['line']} [{how} {when}] {one_line(p['text'], 300)}")
+            if interrupted:
+                w(f"- interrupted at lines {', '.join(str(n) for n in interrupted)}")
+            w("")
+        if not any_typed:
+            w("Nothing typed by a person in the logs.\n")
 
     # ---------------- per role, from the trace
-    w("## Time per role (from the trace)\n")
-    if trace is None:
-        w(f"Unavailable: {why}.\n")
-    else:
-        roles: dict[str, dict[str, Any]] = {}
-        for t in trace:
-            role = role_of(t, info, keyed) + (" sub-agents" if t.parent else "")
-            r = roles.setdefault(
-                role,
-                {"sessions": 0, "prompts": 0, "turns": 0, "tools": 0, "woken": 0, "idle_wakes": 0,
-                 "span": 0.0, "model": 0.0, "tool": 0.0, "waits": {}},
-            )
-            r["sessions"] += 1
-            acts = t.actions
-            if not acts:
-                continue
-            r["prompts"] += sum(1 for a in acts if a.category == "turn")
-            r["turns"] += sum(1 for a in acts if a.category == "llm" and a.name.startswith("think"))
-            r["tools"] += sum(1 for a in acts if a.category == "tool")
-            split = time_split(acts, run_end)
-            for key in ("span", "model", "tool", "woken", "idle_wakes"):
-                r[key] += split[key]
-            for woke, seconds in split["waits"].items():
-                r["waits"][woke] = r["waits"].get(woke, 0.0) + seconds
-        w("| role | sessions | prompts | model turns | tool calls | span | model | tool | idle | idle, by what ended the wait "
-          "| woken by a notification: did nothing else / all |")
-        w("|---|---|---|---|---|---|---|---|---|---|---|")
-        for role, r in sorted(roles.items()):
-            waits = sorted(r["waits"].items(), key=lambda kv: -kv[1])
-            w(
-                f"| {role} | {r['sessions']} | {r['prompts']} | {r['turns']} | {r['tools']} | "
-                f"{secs(r['span'])} | {secs(r['model'])} | {secs(r['tool'])} | {secs(sum(r['waits'].values()))} | "
-                + (", ".join(f"{woke} {secs(seconds)}" for woke, seconds in waits) or "-")
-                + f" | {r['idle_wakes']} / {r['woken']} |"
-            )
-        w("\nA role's sub-agents are their own row; each row sums its sessions' spans, so sub-agents running")
-        w("side by side can add up to more than the wall time. A wake did nothing else when, after a background")
-        w("notification, the agent called no tool but Monitor, TaskOutput or TaskStop before the next prompt:")
-        w("each is a model request with the whole context, for an event it did not act on.\n")
+    def time_per_role() -> None:
+        if trace is None:
+            w(f"Unavailable: {why}.\n")
+        else:
+            roles: dict[str, dict[str, Any]] = {}
+            for t in trace:
+                role = role_of(t, info, keyed) + (" sub-agents" if t.parent else "")
+                r = roles.setdefault(
+                    role,
+                    {"sessions": 0, "prompts": 0, "turns": 0, "tools": 0, "woken": 0, "idle_wakes": 0,
+                     "span": 0.0, "model": 0.0, "tool": 0.0, "waits": {}},
+                )
+                r["sessions"] += 1
+                acts = t.actions
+                if not acts:
+                    continue
+                r["prompts"] += sum(1 for a in acts if a.category == "turn")
+                r["turns"] += sum(1 for a in acts if a.category == "llm" and a.name.startswith("think"))
+                r["tools"] += sum(1 for a in acts if a.category == "tool")
+                split = time_split(acts, run_end)
+                for key in ("span", "model", "tool", "woken", "idle_wakes"):
+                    r[key] += split[key]
+                for woke, seconds in split["waits"].items():
+                    r["waits"][woke] = r["waits"].get(woke, 0.0) + seconds
+            w("| role | sessions | prompts | model turns | tool calls | span | model | tool | idle | idle, by what ended the wait "
+              "| woken by a notification: did nothing else / all |")
+            w("|---|---|---|---|---|---|---|---|---|---|---|")
+            for role, r in sorted(roles.items()):
+                waits = sorted(r["waits"].items(), key=lambda kv: -kv[1])
+                w(
+                    f"| {role} | {r['sessions']} | {r['prompts']} | {r['turns']} | {r['tools']} | "
+                    f"{secs(r['span'])} | {secs(r['model'])} | {secs(r['tool'])} | {secs(sum(r['waits'].values()))} | "
+                    + (", ".join(f"{woke} {secs(seconds)}" for woke, seconds in waits) or "-")
+                    + f" | {r['idle_wakes']} / {r['woken']} |"
+                )
+            w("\nA role's sub-agents are their own row; each row sums its sessions' spans, so sub-agents running")
+            w("side by side can add up to more than the wall time. A wake did nothing else when, after a background")
+            w("notification, the agent called no tool but Monitor, TaskOutput or TaskStop before the next prompt:")
+            w("each is a model request with the whole context, for an event it did not act on.\n")
 
     # ---------------- tool calls, from the trace
     calls: list[tuple[Any, Any, int]] = []  # (session, action, turn)
@@ -1076,180 +1099,183 @@ def digest(info: dict[str, Any], top: int, repeat_min: int, stretch_min: int, us
         return f"{role_of(t, info, keyed)}{sub} `{t.ident[:8]}` turn {turn}"
 
     # ---------------- the longest waits, from the trace
-    w(f"## Longest waits (top {top}, a minute or more)\n")
-    if trace is None:
-        w(f"Unavailable: {why}.\n")
-    else:
-        lines_of: dict[str, list[tuple[float, int]]] = {}  # session id -> (time, line) of its log
-        for s in info["sessions"]:
-            if s["id"] in raw:
-                lines_of[s["id"]] = sorted(
-                    (at, n) for n, r in jsonl(logs_of[s["id"]][0]) if (at := parse_at(r.get("timestamp")))
-                )
-        waits = [(t, g) for t in trace if t.actions for g in time_split(t.actions, run_end)["gaps"] if g["end"] - g["start"] >= 60]
-        if not waits:
-            w("None.\n")
+    def longest_waits() -> None:
+        if trace is None:
+            w(f"Unavailable: {why}.\n")
         else:
-            w("| seconds | where | from → to | ended by | the agent's last words before it | log line |")
-            w("|---|---|---|---|---|---|")
-            for t, g in sorted(waits, key=lambda tg: tg[1]["start"] - tg[1]["end"])[:top]:
-                line = next((n for at, n in lines_of.get(t.ident, []) if at >= g["end"] - 0.5), "") if not t.parent else ""
-                woke = g["woke"] + (f": {one_line(g['prompt'], 90)}" if g["prompt"] else "")
-                w(
-                    f"| {g['end'] - g['start']:.0f} | {where(t, 0).rsplit(' turn', 1)[0]} | "
-                    f"{iso(g['start'])[5:16]} → {iso(g['end'])[5:16]} | {woke} | {one_line(g['said'], 140)} | {line} |"
-                )
-            w("\nThe log line is the record that ended the wait (`--show` it); a sub-agent's is not given.\n")
-
-    w(f"## Slowest tool calls (top {top})\n")
-    if trace is None:
-        w(f"Unavailable: {why}.\n")
-    elif not calls:
-        w("No tool call.\n")
-    else:
-        w("| seconds | where | tool call |")
-        w("|---|---|---|")
-        for t, a, turn in sorted(calls, key=lambda c: c[1].start - c[1].end)[:top]:
-            note = " (unfinished)" if a.args.get("unfinished") else ""
-            w(f"| {a.end - a.start:.1f}{note} | {where(t, turn)} | {one_line(a.name, 140)} |")
-        w("")
-
-    w("## Failed tool calls\n")
-    if trace is None:
-        w(f"Unavailable: {why}.\n")
-    else:
-        failed = [(t, a, turn, *failure(a)) for t, a, turn in calls if is_failed(a)]
-        if not failed:
-            w("None marked failed.\n")
-        else:
-            kinds: dict[str, int] = {}
-            for *_, kind, _ in failed:
-                kinds[kind] = kinds.get(kind, 0) + 1
-            by_kind = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
-            w(f"{len(failed)} of {len(calls)} tool calls; by kind: {by_kind}.\n")
-            w("| where | tool call | kind | the line that says it |")
-            w("|---|---|---|---|")
-            for t, a, turn, kind, line in failed:
-                w(f"| {where(t, turn)} | {one_line(a.name, 100)} | {kind} | {one_line(line, 160)} |")
-            w("")
-
-    w(f"## Commands repeated near-verbatim (>= {repeat_min} times)\n")
-    if trace is None:
-        w(f"Unavailable: {why}.\n")
-    else:
-        commands = [(command_of(a), t, a, turn) for t, a, turn in calls if command_of(a)]
-        groups: list[list[tuple[str, Any, Any, int]]] = []
-        for item in commands[:3000]:
-            key = normalized(item[0])
-            for group in groups:
-                head = normalized(group[0][0])
-                if head == key or (
-                    abs(len(head) - len(key)) < 0.2 * max(len(head), 1)
-                    and difflib.SequenceMatcher(None, head, key).ratio() >= 0.9
-                ):
-                    group.append(item)
-                    break
+            lines_of: dict[str, list[tuple[float, int]]] = {}  # session id -> (time, line) of its log
+            for s in info["sessions"]:
+                if s["id"] in raw:
+                    lines_of[s["id"]] = sorted(
+                        (at, n) for n, r in jsonl(logs_of[s["id"]][0]) if (at := parse_at(r.get("timestamp")))
+                    )
+            waits = [(t, g) for t in trace if t.actions for g in time_split(t.actions, run_end)["gaps"] if g["end"] - g["start"] >= 60]
+            if not waits:
+                w("None.\n")
             else:
-                groups.append([item])
-        repeated = sorted((g for g in groups if len(g) >= repeat_min), key=len, reverse=True)
-        if not repeated:
-            w(f"None among {len(commands)} shell commands.\n")
+                w("| seconds | where | from → to | ended by | the agent's last words before it | log line |")
+                w("|---|---|---|---|---|---|")
+                for t, g in sorted(waits, key=lambda tg: tg[1]["start"] - tg[1]["end"])[:top]:
+                    line = next((n for at, n in lines_of.get(t.ident, []) if at >= g["end"] - 0.5), "") if not t.parent else ""
+                    woke = g["woke"] + (f": {one_line(g['prompt'], 90)}" if g["prompt"] else "")
+                    w(
+                        f"| {g['end'] - g['start']:.0f} | {where(t, 0).rsplit(' turn', 1)[0]} | "
+                        f"{iso(g['start'])[5:16]} → {iso(g['end'])[5:16]} | {woke} | {one_line(g['said'], 140)} | {line} |"
+                    )
+                w("\nThe log line is the record that ended the wait (`--show` it); a sub-agent's is not given.\n")
+
+    def slowest_tool_calls() -> None:
+        if trace is None:
+            w(f"Unavailable: {why}.\n")
+        elif not calls:
+            w("No tool call.\n")
         else:
-            w("| times | seconds | first one | where |")
-            w("|---|---|---|---|")
-            for g in repeated[:top]:
-                total = sum(a.end - a.start for _, _, a, _ in g)
-                spots = ", ".join(where(t, turn) for _, t, _, turn in g[:6]) + (" ..." if len(g) > 6 else "")
-                command, _, first, _ = g[0]
-                said = one_line(first.name, 80) if " ".join(command.split())[:20] not in first.name else ""
-                w(f"| {len(g)} | {total:.1f} | {said + ' ' if said else ''}`{elided(command)}` | {spots} |")
+            w("| seconds | where | tool call |")
+            w("|---|---|---|")
+            for t, a, turn in sorted(calls, key=lambda c: c[1].start - c[1].end)[:top]:
+                note = " (unfinished)" if a.args.get("unfinished") else ""
+                w(f"| {a.end - a.start:.1f}{note} | {where(t, turn)} | {one_line(a.name, 140)} |")
             w("")
+
+    def failed_tool_calls() -> None:
+        if trace is None:
+            w(f"Unavailable: {why}.\n")
+        else:
+            failed = [(t, a, turn, *failure(a)) for t, a, turn in calls if is_failed(a)]
+            if not failed:
+                w("None marked failed.\n")
+            else:
+                kinds: dict[str, int] = {}
+                for *_, kind, _ in failed:
+                    kinds[kind] = kinds.get(kind, 0) + 1
+                by_kind = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
+                w(f"{len(failed)} of {len(calls)} tool calls; by kind: {by_kind}.\n")
+                w("| where | tool call | kind | the line that says it |")
+                w("|---|---|---|---|")
+                for t, a, turn, kind, line in failed:
+                    w(f"| {where(t, turn)} | {one_line(a.name, 100)} | {kind} | {one_line(line, 160)} |")
+                w("")
+
+    def commands_repeated_near_verbatim() -> None:
+        if trace is None:
+            w(f"Unavailable: {why}.\n")
+        else:
+            commands = [(command_of(a), t, a, turn) for t, a, turn in calls if command_of(a)]
+            groups = near_verbatim(commands[:3000])
+            repeated = sorted((g for g in groups if len(g) >= repeat_min), key=len, reverse=True)
+            if not repeated:
+                w(f"None among {len(commands)} shell commands.\n")
+            else:
+                w("| times | seconds | first one | where |")
+                w("|---|---|---|---|")
+                for g in repeated[:top]:
+                    total = sum(a.end - a.start for _, _, a, _ in g)
+                    spots = ", ".join(where(t, turn) for _, t, _, turn in g[:6]) + (" ..." if len(g) > 6 else "")
+                    command, _, first, _ = g[0]
+                    said = one_line(first.name, 80) if " ".join(command.split())[:20] not in first.name else ""
+                    w(f"| {len(g)} | {total:.1f} | {said + ' ' if said else ''}`{elided(command)}` | {spots} |")
+                w("")
 
     # ---------------- send-backs
-    w(f"## Sent back without progress (>= {stretch_min} send-backs in a row, no tool call between)\n")
-    any_stretch = False
-    for s in info["sessions"]:
-        r = raw.get(s["id"])
-        if not r:
-            continue
-        log = logs_of[s["id"]][0]
-        rel = log.relative_to(base) if log.is_relative_to(base) else log
-        for st in r["stretches"]:
-            if st["count"] < stretch_min:
+    def sent_back_without_progress() -> None:
+        any_stretch = False
+        for s in info["sessions"]:
+            r = raw.get(s["id"])
+            if not r:
                 continue
-            any_stretch = True
-            turns = f"turns {st['turns'][0]}-{st['turns'][1]}" if st["turns"] else "no model turn"
-            w(
-                f"- **{s['role']} `{s['id'][:8]}`, {turns}**: sent back {st['count']} times in a row "
-                f"with no tool call ({st['in_prompt']} send-backs in this prompt); "
-                f"{secs(st['seconds'])}, {spend_text(st['spent']) if st['spent'] else 'no model request'}. "
-                f"Ended by: {st['ended_by']}. Evidence: `{rel}` lines {st['first_line']}-{st['end_line'] or st['last_line']}."
-            )
-            if st["condition"]:
-                w(f"  - goal condition: {one_line(st['condition'], 300)}")
-            w(f"  - first reason: {one_line(st['reasons'][0], 300)}")
-            if len(st["reasons"]) > 1:
-                w(f"  - last reason: {one_line(st['reasons'][-1], 300)}")
-        for cap in r["caps"]:
-            w(
-                f"- {s['role']} `{s['id'][:8]}`: Claude Code overrode the stop hook after "
-                f"{cap['count']} consecutive blocks (`{rel}` line {cap['line']})."
-            )
-            any_stretch = True
-    if trace:
-        # Other backends: consecutive trace prompts that only say "continue", with no tool.
-        for t in trace:
-            if t.backend == "claude" or t.parent:
-                continue
-            run: list[Any] = []
-            prompts = sorted((a for a in t.actions if a.category == "turn"), key=lambda a: a.start)
-            for a in prompts + [None]:
-                quiet = a is not None and CONTINUE.match(str(a.args.get("prompt") or "")) and not any(
-                    b.category == "tool" and a.start <= b.start <= a.end for b in t.actions
-                )
-                if quiet:
-                    run.append(a)
+            log = logs_of[s["id"]][0]
+            rel = log.relative_to(base) if log.is_relative_to(base) else log
+            for st in r["stretches"]:
+                if st["count"] < stretch_min:
                     continue
-                if len(run) >= stretch_min:
-                    any_stretch = True
-                    w(
-                        f"- **{role_of(t, info, keyed)} `{t.ident[:8]}`**: {len(run)} continuation prompts "
-                        f"in a row with no tool call, {secs(run[-1].end - run[0].start)} (from the trace)."
+                any_stretch = True
+                turns = f"turns {st['turns'][0]}-{st['turns'][1]}" if st["turns"] else "no model turn"
+                w(
+                    f"- **{s['role']} `{s['id'][:8]}`, {turns}**: sent back {st['count']} times in a row "
+                    f"with no tool call ({st['in_prompt']} send-backs in this prompt); "
+                    f"{secs(st['seconds'])}, {spend_text(st['spent']) if st['spent'] else 'no model request'}. "
+                    f"Ended by: {st['ended_by']}. Evidence: `{rel}` lines {st['first_line']}-{st['end_line'] or st['last_line']}."
+                )
+                if st["condition"]:
+                    w(f"  - goal condition: {one_line(st['condition'], 300)}")
+                w(f"  - first reason: {one_line(st['reasons'][0], 300)}")
+                if len(st["reasons"]) > 1:
+                    w(f"  - last reason: {one_line(st['reasons'][-1], 300)}")
+            for cap in r["caps"]:
+                w(
+                    f"- {s['role']} `{s['id'][:8]}`: Claude Code overrode the stop hook after "
+                    f"{cap['count']} consecutive blocks (`{rel}` line {cap['line']})."
+                )
+                any_stretch = True
+        if trace:
+            # Other backends: consecutive trace prompts that only say "continue", with no tool.
+            for t in trace:
+                if t.backend == "claude" or t.parent:
+                    continue
+                run: list[Any] = []
+                prompts = sorted((a for a in t.actions if a.category == "turn"), key=lambda a: a.start)
+                for a in prompts + [None]:
+                    quiet = a is not None and CONTINUE.match(str(a.args.get("prompt") or "")) and not any(
+                        b.category == "tool" and a.start <= b.start <= a.end for b in t.actions
                     )
-                run = []
-    if not any_stretch and trace is None and any(s["backend"] != "claude" for s in info["sessions"]):
-        w(f"Unavailable: {why}.\n")
-    elif not any_stretch:
-        w("None.\n")
-    else:
-        w("")
+                    if quiet:
+                        run.append(a)
+                        continue
+                    if len(run) >= stretch_min:
+                        any_stretch = True
+                        w(
+                            f"- **{role_of(t, info, keyed)} `{t.ident[:8]}`**: {len(run)} continuation prompts "
+                            f"in a row with no tool call, {secs(run[-1].end - run[0].start)} (from the trace)."
+                        )
+                    run = []
+        if not any_stretch and trace is None and any(s["backend"] != "claude" for s in info["sessions"]):
+            w(f"Unavailable: {why}.\n")
+        elif not any_stretch:
+            w("None.\n")
+        else:
+            w("")
 
     # ---------------- reviews
-    w("## Reviews of this run\n")
-    root, runs, named = reviews(info, all_logs, t0, t1)
-    if not root:
-        w("No workspace on the `began` line.\n")
-    elif not runs:
-        w(f"No review directory of this run under `{root}`.\n")
-    for run in runs:
-        folder = root / run
-        source = "named in a session log" if run in named else "stamped inside the run's window"
-        if not folder.is_dir():
-            w(f"- `{folder}` ({source}): not on disk any more.")
-            continue
-        files = sorted(p for p in folder.rglob("*") if p.is_file())
-        w(f"- `{folder}` ({source}): {len(files)} file(s)")
-        for path in files:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+    def reviews_of_this_run() -> None:
+        root, runs, named = reviews(info, all_logs, t0, t1)
+        if not root:
+            w("No workspace on the `began` line.\n")
+        elif not runs:
+            w(f"No review directory of this run under `{root}`.\n")
+        for run in runs:
+            folder = root / run
+            source = "named in a session log" if run in named else "stamped inside the run's window"
+            if not folder.is_dir():
+                w(f"- `{folder}` ({source}): not on disk any more.")
                 continue
-            w(f"\n### {path.relative_to(root)} ({len(text.splitlines())} lines)\n")
-            lines = text.splitlines()
-            w("```")
-            w("\n".join(lines[:40]) + ("\n... (truncated)" if len(lines) > 40 else ""))
-            w("```")
-    w("")
+            files = sorted(p for p in folder.rglob("*") if p.is_file())
+            w(f"- `{folder}` ({source}): {len(files)} file(s)")
+            for path in files:
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                w(f"\n### {path.relative_to(root)} ({len(text.splitlines())} lines)\n")
+                lines = text.splitlines()
+                w("```")
+                w("\n".join(lines[:40]) + ("\n... (truncated)" if len(lines) > 40 else ""))
+                w("```")
+        w("")
+
+    for title, section in (
+        ("Sessions", sessions),
+        ("What the user typed", what_the_user_typed),
+        ("Time per role (from the trace)", time_per_role),
+        (f"Longest waits (top {top}, a minute or more)", longest_waits),
+        (f"Slowest tool calls (top {top})", slowest_tool_calls),
+        ("Failed tool calls", failed_tool_calls),
+        (f"Commands repeated near-verbatim (>= {repeat_min} times)", commands_repeated_near_verbatim),
+        (f"Sent back without progress (>= {stretch_min} send-backs in a row, no tool call between)", sent_back_without_progress),
+        ("Reviews of this run", reviews_of_this_run),
+    ):
+        if title.lower().startswith(wanted):
+            w(f"## {title}\n")
+            section()
     return "\n".join(out)
 
 
@@ -1349,12 +1375,8 @@ def main() -> int:
                 sys.exit("no session log to show; pass --log")
         print(show(log, args.show, args.context))
         return 0
-    text = digest(info, args.top, args.repeat_min, args.stretch_min, not args.no_trace)
-    if args.only:
-        wanted = tuple(o.lower() for o in args.only)
-        parts = re.split(r"(?m)^(?=## )", text)
-        text = "".join([parts[0]] + [p for p in parts[1:] if p[3:].lower().startswith(wanted)])
-    print(text)
+    wanted = tuple(o.lower() for o in args.only or [""])
+    print(digest(info, args.top, args.repeat_min, args.stretch_min, not args.no_trace, wanted))
     return 0
 
 

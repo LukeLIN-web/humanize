@@ -3,15 +3,18 @@
 
 Run:  python3 skills/learn/scripts/test-digest.py   (exit 0 = all pass)
 """
+import difflib
 import importlib.util
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 DIGEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "digest.py")
 _spec = importlib.util.spec_from_file_location("digest", DIGEST)
@@ -106,6 +109,34 @@ class Digest(unittest.TestCase):
         self.rollout(self.home / ".codex")
         done = self.run_digest(CODEX, "--only", "sent back")
         self.assertIn("Unavailable:", done.stdout)
+
+    def test_only_the_wanted_sections_are_computed(self):
+        info = digest.read_source(str(self.rollout(self.home / ".codex")))
+        with mock.patch.object(digest, "rollout_prompts", side_effect=AssertionError("computed")):
+            text = digest.digest(info, 10, 3, 3, False, ("sent back", "sessions"))
+            self.assertEqual([line.split(" (")[0] for line in text.splitlines() if line.startswith("## ")],
+                             ["## Sessions", "## Sent back without progress"])
+            with self.assertRaises(AssertionError):
+                digest.digest(info, 10, 3, 3, False, ("",))
+
+    def test_near_verbatim_groups(self):
+        draw = random.Random(0)
+        texts = ["".join(draw.choice("ab cd/-") for _ in range(draw.randint(5, 40))) for _ in range(12)]
+        commands = [(text[:i] + draw.choice("abx") + text[i + 1:], n)
+                    for n in range(200) for text in [draw.choice(texts)] for i in [draw.randrange(len(text))]]
+        plain = []  # the definition, each command against every group's first
+        for item in commands:
+            key = digest.normalized(item[0])
+            for group in plain:
+                head = digest.normalized(group[0][0])
+                if head == key or (abs(len(head) - len(key)) < 0.2 * max(len(head), 1)
+                                   and difflib.SequenceMatcher(None, head, key).ratio() >= 0.9):
+                    group.append(item)
+                    break
+            else:
+                plain.append([item])
+        self.assertTrue(1 < len(plain) < len(commands))
+        self.assertEqual(digest.near_verbatim(commands), plain)
 
     def test_unread_source_fails(self):
         done = self.run_digest("no-such-session")
