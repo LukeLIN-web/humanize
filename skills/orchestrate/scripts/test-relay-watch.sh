@@ -145,6 +145,11 @@ eq "no board: exits 2" "$rc" "2"
 has "no board: says what to set" "$out" "CLAUDE_BOARD_DIR"
 out=$(timeout 20 bash "$RELAY" watch.sh 2>&1); rc=$?
 eq "usage: too few arguments exit 2" "$rc" "2"
+has "usage: names --help" "$out" "--help"
+out=$(timeout 20 bash "$RELAY" --help 2>/dev/null); eq "--help: exit 0" "$?" "0"
+has "--help: how to start it" "$out" "setsid nohup bash"
+has "--help: the last line of what it does" "$out" "SEND_FAILED"
+hasnt "--help: none of the code" "$out" "set -u"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

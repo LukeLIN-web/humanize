@@ -9,8 +9,10 @@ something to act on, so the session wakes only then.
 
 Prints (stdout; each line wakes the agent, lines of one round arrive as one notification):
 - a new log line matching --match or a failure signature (ALERT), unless --ignore matches it; the same line of the same file only once; at most PER_FILE per file and
-  ROUND_MAX per round. Dropped like --ignore's: vLLM's "LLM became permanently unhealthy" when the log
-  shows that its engine got SIGTERM, i.e. a stop somebody asked for; an engine that dies still wakes;
+  ROUND_MAX per round. Dropped like --ignore's: what vLLM's frontend prints once its engine is gone
+  (ENGINE_GONE), when the log shows before it that this engine was told to go, by its own `received
+  signal=SIGTERM` or by supervise.py's ENGINE_TERM line, i.e. a stop somebody asked for; an engine that
+  dies still wakes;
 - DONE when the --done shell command exits 0 (exit 0); EXITED when every --pid is gone first
   (exit 2); --pid only sees processes on this host: a --pid not running on the first arm
   stops it at once with NO_PID (exit 2), the usual cause being a job on another host (give
@@ -30,7 +32,7 @@ Prints (stdout; each line wakes the agent, lines of one round arrive as one noti
   re-arm the same command and go on; it is no occasion to read the job's products.
   Under a Monitor: timeout_ms 1800000 with the default --for 1740. --state counts the
   expiries in a row (any other line resets the count); from the second on, the line says
-  so and points to SKILL.md「长 GPU 作业」step 5 (hand the wait off) instead of re-arming.
+  so and points to references/handoff.md (hand the wait off) instead of re-arming.
 
 Re-arm with the same --state file: it carries on where the last run stopped, so lines written
 between two runs are neither lost nor replayed and a stall is not reported twice. Without
@@ -74,9 +76,12 @@ ALERT = (r"^(?!.*CUDACachingAllocator\.cpp.*memory (?:allocation|mapping) failed
          r"(?!.*kv_cache_memory_bytes.*If OOM'ed, check the difference of initial free memory).*"
          r"(?:Traceback|Error|ERROR|FAILED|Killed|\bOOM|out of memory|core dumped|Segmentation fault"
          r"|ECC error|Xid|\brc=[1-9])")
-# What vLLM's frontend prints whenever its engine is gone, and how the engine names itself and says it was told to go.
-UNHEALTHY = "LLM became permanently unhealthy"
-ENGINE_PID = re.compile(r"\(EngineCore\w* pid=(\d+)\)(.*received signal=SIGTERM)?")
+# What vLLM's frontend prints whenever its engine is gone: its last line (the Rust one), every line of the traceback of
+# the task that reads from the engine, and the line of versions before those.
+ENGINE_GONE = re.compile(r"LLM became permanently unhealthy|\bERROR \S+ \S+ \[async_llm\.py:\d+\]"
+                         r"|Engine core proc \S+ died unexpectedly")
+# How an engine names itself and says that it was told to go, and how supervise.py says so in the same log: older engines do not.
+ENGINE_SAID = re.compile(r"\(EngineCore\w* pid=(\d+)\)(.*received signal=SIGTERM)?|^ENGINE_TERM (\d.*) frontend \d", re.M)
 LOOK_BACK = 4 << 20      # bytes before that line searched for it: requests still being answered are logged in between
 # Per-item logs named so hold what an audit found in that item: a result, not a failure of the job.
 ITEM_LOG = "audit.log"
@@ -162,14 +167,18 @@ def tree_cpu(pids):
 
 
 def planned_stop(path, ln, end):
-    """ln says that a vLLM engine is gone, and the last engine to write before it had received SIGTERM."""
-    if UNHEALTHY not in ln:
+    """ln says that a vLLM engine is gone, and the last engine heard of before it had been told to go."""
+    if not ENGINE_GONE.search(ln):
         return False
     with open(path, "rb") as f:
         f.seek(max(0, end - LOOK_BACK))
-        before = f.read(end - f.tell()).decode(errors="replace").partition(ln)[0]
-    lines = ENGINE_PID.findall(before)
-    return bool(lines) and any(told for pid, told in lines if pid == lines[-1][0])
+        before, found, _ = f.read(end - f.tell()).decode(errors="replace").partition(ln)
+    last, told = set(), set()
+    for pid, signal, stopped in ENGINE_SAID.findall(before):
+        last = {pid} if pid else set(re.findall(r"(\d+)\(", stopped))
+        if signal or stopped:
+            told |= last
+    return bool(found and last & told)
 
 
 def ignored(ignore, path, ln, end):
@@ -408,8 +417,8 @@ def main():
                 save()
             if expiries >= 2:
                 emit(f"{head}, {expiries} in a row on this --state with nothing printed between: hand the wait "
-                     "off per orchestrate's SKILL.md「长 GPU 作业」step 5 on this wake instead of re-arming, "
-                     "unless that step keeps it with you; no reading of products, no progress report")
+                     "off per orchestrate's references/handoff.md on this wake instead of re-arming, "
+                     "unless that page keeps it with you; no reading of products, no progress report")
             else:
                 emit(f"{head}: nothing to act on in this line, re-arm the same command"
                      + (" with the same --state" if a.state else "") + "; no reading of products, no progress report")

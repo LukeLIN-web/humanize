@@ -100,6 +100,7 @@ start serve python3 "$T/front.py" engine 0 never; until_line '^engine: up' stubb
 until_line STILL_RUNNING stubborn; sleep 1; LOG=$(cat "$T/log")
 has "engine that ignores TERM: named in one ERROR line" "$(grep -c STILL_RUNNING <<<"$LOG"):$LOG" '^1:'
 has "engine that ignores TERM: with its pid" "$LOG" 'ERROR STILL_RUNNING .*[0-9]+\(VLLM::EngineCor\)'
+has "engine that ignores TERM: the line says what to do about one that loads weights" "$LOG" 'ERROR STILL_RUNNING .*still loading weights leaves minutes after TERM; keep the card.*Before any KILL or MPS command'
 hasnt "engine that ignores TERM: the frontend has not got TERM" "$LOG" "frontend: TERM"
 eq "engine that ignores TERM: the card stays held" "$(kill -0 $P && echo waiting)" waiting
 pids engine.py | xargs kill -KILL 2>/dev/null   # grep, gone by now, is among them

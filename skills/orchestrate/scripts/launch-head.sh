@@ -33,6 +33,9 @@
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = ended ] && [ $# -eq 2 ]; then
   awk '/^(START|LAUNCH|LAUNCH_START|LAUNCH_END|EXITED) /{l=$0} END{exit l !~ /^(LAUNCH_END|EXITED) /}' "$2"; exit
 fi
+if [ "${BASH_SOURCE[0]}" = "$0" ] && [[ ${1:-} = -h || ${1:-} = --help ]]; then
+  sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0
+fi
 : "${BASH_SOURCE[1]:?source launch-head.sh from a launch script}"
 HERE=$(cd "$(dirname "${BASH_SOURCE[1]}")" && pwd) || exit 2
 case ${MODE:-} in

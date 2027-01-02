@@ -23,8 +23,10 @@ its orphans become children of this process. That is also done after a command t
 
 Nothing here sends KILL. What ignores TERM for the grace time is named once in a line `ERROR STILL_RUNNING ...`
 (watch-job.py wakes on it), again every 5 minutes, and waited for: whether to KILL it is for the rules of that
-host. The grace file holds that time in seconds and may be written while the command runs, e.g. a short one by
-a memory guard before it stops the job; without the file it is 300.
+host. An engine that gets TERM while it loads its weights is named there too and is not hung: it leaves minutes
+later, and the card and the locks are kept until then. The grace file holds that time in seconds and may be
+written while the command runs, e.g. a short one by a memory guard before it stops the job; without the file it
+is 300.
 
 vLLM KILLs by itself, too: give it --shutdown-timeout (its default, 0, does not wait for requests in flight), on
 several cards VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS, and a VLLM_ENGINE_READY_TIMEOUT_S longer than your own limit.
@@ -105,17 +107,19 @@ def grace():
         return 300
 
 
-def wait_until(ready, pids, what):
+def wait_until(ready, pids, what, advice=""):
     warn = time.monotonic() + grace()
     while left := [p for p in pids if not ready(p)]:
         if time.monotonic() >= warn:
-            print(f"ERROR {what}, no KILL sent, still waiting:", names(left), flush=True)
+            print(f"ERROR {what}, no KILL sent, still waiting:", names(left) + advice, flush=True)
             warn = time.monotonic() + 300
         time.sleep(.2)
 
 
 def wait_gone(pids):
-    wait_until(lambda p: not alive(p), pids, "STILL_RUNNING after TERM")
+    wait_until(lambda p: not alive(p), pids, "STILL_RUNNING after TERM", ". An engine still loading weights leaves "
+               "minutes after TERM; keep the card and the locks and wait. Before any KILL or MPS command read this host's "
+               "rule on stopping engines.")
 
 
 def freeze(pid):

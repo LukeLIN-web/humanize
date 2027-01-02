@@ -84,11 +84,44 @@ hasnt "check: a vLLM engine that got SIGTERM: its frontend's last line does not 
 has "check: and is listed as dropped" "$(sed -n '/^DROPPED/,$p' <<<"$out")" "unhealthy"
 has "check: an engine that died: it wakes" "$($WJ --check --log 'stop/crash.log' | sed '/^DROPPED/,$d')" "unhealthy"
 has "check: an earlier engine's SIGTERM does not count for a later one" "$($WJ --check --log 'stop/again.log' | sed '/^DROPPED/,$d')" "04:00:00"
+# The Python frontend says it in its own words: an error line per line of a traceback. From a real log, \r as there.
+front() { printf '(APIServer pid=9) ERROR 12-31 18:24:24 [async_llm.py:975] %s\r\n' "AsyncLLM output_handler failed." "Traceback (most recent call last):" \
+  '  File "/venv/vllm/v1/engine/async_llm.py", line 907, in output_handler' "    outputs = await engine_core.get_output_async()" \
+  '  File "/venv/vllm/v1/engine/core_client.py", line 1320, in get_output_async' "    raise self._format_exception(outputs) from None" \
+  "vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. See stack trace (above) for the root cause."; }
+SHUT='(APIServer pid=9) WARNING 12-31 18:24:24 [core_client.py:879] [shutdown] MPClient: engine core exited unexpectedly; starting cleanup'
+mkdir -p py
+{ eng 31 "init engine"; eng 31 "$TERMED"; eng 31 "[shutdown] EngineCore: exiting busy loop"; echo "$SHUT"; front; } >py/planned.log
+{ eng 32 "init engine"; echo "$SHUT"; front; } >py/crash.log
+{ eng 33 "init engine"; front; eng 33 "$TERMED"; } >py/late.log                                # died, then a stop
+{ eng 34 "init engine"; eng 34 "$TERMED"; front; eng 35 "init engine"; front | sed 's/18:24:24/19:00:00/'; } >py/again.log
+wakes() { $WJ --check --log "$1" | sed '/^DROPPED/,$d'; }
+has "check: a planned stop, the Python frontend's traceback: no line of it wakes" "$(wakes py/planned.log)" " 0 kinds of line would wake you"
+has "check: and all of it is listed as dropped" "$($WJ --check --log py/planned.log)" "planned stop: 7 kinds"
+for l in "AsyncLLM output_handler failed" "Traceback (most" "EngineDeadError"; do
+  has "check: an engine that died, the Python frontend: [$l] wakes" "$(wakes py/crash.log)" "$l"
+done
+has "check: a SIGTERM after the error does not make it a planned stop" "$(wakes py/late.log)" "EngineDeadError"
+has "check: a second engine that died, the Python frontend: it wakes" "$(wakes py/again.log)" "19:00:00 [async_llm.py:975] AsyncLLM"
+hasnt "check: and the first one's planned stop does not" "$(wakes py/again.log)" "18:24:24"
+# An older vLLM: the engine does not say that it got SIGTERM, supervise.py's ENGINE_TERM in the same log does
+old() { printf '\e[0;36m(EngineCore_DP0 pid=%s)\e[0;0m INFO 12-30 22:34:52 [vllm.py:624] Asynchronous scheduling is enabled.\n' "$1"; }
+DIED='ERROR 12-31 00:13:50 [core_client.py:605] Engine core proc EngineCore_DP0 died unexpectedly, shutting down client.'
+{ old 41; echo "ENGINE_TERM 41(VLLM::EngineCor) frontend 9"; echo "INFO:     Shutting down"; echo "$DIED"; } >py/old-planned.log
+{ old 42; echo "$DIED"; } >py/old-crash.log
+{ old 43; echo "$DIED"; echo "ENGINE_TERM 43(VLLM::EngineCor) frontend 9"; } >py/old-late.log
+{ old 44; echo "ENGINE_TERM 44(VLLM::EngineCor) frontend 9"; old 45; echo "$DIED"; } >py/old-again.log
+{ old 46; echo "ENGINE_TERM no engine; below the frontend: 47(python3); frontend 9"; echo "$DIED"; } >py/old-none.log
+hasnt "check: an older vLLM that supervise.py stopped: does not wake" "$(wakes py/old-planned.log)" "died unexpectedly"
+has "check: an older vLLM whose engine died: it wakes" "$(wakes py/old-crash.log)" "died unexpectedly"
+has "check: ENGINE_TERM after it died: it wakes" "$(wakes py/old-late.log)" "died unexpectedly"
+has "check: ENGINE_TERM for the engine before it: it wakes" "$(wakes py/old-again.log)" "died unexpectedly"
+has "check: supervise.py found no engine to stop: it wakes" "$(wakes py/old-none.log)" "died unexpectedly"
 mkdir -p stop2; eng 21 "init engine" | tee stop2/a.log >stop2/b.log
 $WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json >/dev/null 2>&1
 eng 21 "$TERMED" >>stop2/a.log; eng 21 "step" >>stop2/b.log
 $WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json >/dev/null 2>&1
-echo "$GONE" | tee -a stop2/a.log >>stop2/b.log
+{ echo "$GONE"; front; } | tee -a stop2/a.log >>stop2/b.log
 out=$($WJ --log 'stop2/*.log' --every 0.2 --for 0 --state stop.json 2>&1)
 hasnt "watch: SIGTERM read in an earlier round still makes it a planned stop" "$out" "stop2/a.log"
 has "watch: a crash wakes" "$out" "stop2/b.log: "
@@ -138,7 +171,7 @@ out=$(ex --state ex.json)
 has "expiry 1: re-arm" "$out" "re-arm the same command with the same --state"
 out=$(ex --state ex.json)
 has "expiry 2 in a row: says how many" "$out" "2 in a row on this --state"
-has "expiry 2 in a row: points to the handoff" "$out" "「长 GPU 作业」step 5"
+has "expiry 2 in a row: points to the handoff" "$out" "references/handoff.md"
 hasnt "expiry 2 in a row: no re-arm" "$out" "re-arm the same command"
 has "expiry 3 in a row: still counted" "$(ex --state ex.json)" "3 in a row"
 echo "OSError: between two expiries" >>ex/a.log

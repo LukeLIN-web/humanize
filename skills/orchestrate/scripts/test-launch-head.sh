@@ -115,6 +115,13 @@ over 'START a pid=1 t\nLAUNCH_ENDED early\n' "a word that only begins like a mar
 over '' "an empty log" 1
 bash "$HERE/launch-head.sh" ended "$T/none.log" 2>/dev/null; [ $? -ne 0 ] && _ok "ended: no such log is not done" || _bad "ended: no such log is not done"
 
+# ---------------------------------------------------------------- --help, only when run
+out=$(bash "$HERE/launch-head.sh" --help 2>/dev/null); eq "--help: exit 0" "$?" 0
+has "--help: what it sets" "$out" "MARK  .*EXITED"; has "--help: to its last paragraph" "$out" "launch-head.sh ended <log>"
+hasnt "--help: none of the code" "$out" "BASH_SOURCE|shellcheck"
+script run.sh 'echo body'
+bash "$L/run.sh" --help >/dev/null; has "a launch script that gets --help itself still runs" "$(tail -2 "$L/logs/run.$H.log")" "^body$"
+
 # ---------------------------------------------------------------- MODE
 script run.sh 'echo sample >"$EV/cpu.txt"' 'MODE=$1'
 bash "$L/run.sh" smoke; bash "$L/run.sh" full

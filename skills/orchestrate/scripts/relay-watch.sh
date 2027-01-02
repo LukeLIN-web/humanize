@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # relay-watch.sh -- stands in for the Monitor of a session that was closed while its long job
-# resumes by itself (SKILL.md「长 GPU 作业」step 5): runs the launch directory's watch.sh ten
+# resumes by itself (references/handoff.md): runs the launch directory's watch.sh ten
 # minutes at a time with its own --state and sends every line it prints, other than EXPIRED, to
 # one board card after a one-line title.
 #
@@ -33,7 +33,8 @@
 # (a loaded board can miss a card for a moment, and DONE is sent once), then logged as SEND_FAILED.
 
 set -u
-[ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
+case ${1:-} in -h | --help) sed -n '3,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;; esac
+[ $# -ge 3 ] || { sed -n '3,9p' "$0" >&2; echo "what it does and sends: --help" >&2; exit 2; }
 SELF=$(readlink -f "$0"); W=$(readlink -f "$1"); TO=$2; TITLE=$3; shift 3
 [ -f "$W" ] || { echo "relay-watch: no watch script $W" >&2; exit 2; }
 D=$(dirname "$W")
