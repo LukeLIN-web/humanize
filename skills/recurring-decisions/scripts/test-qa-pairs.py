@@ -160,6 +160,14 @@ class Rounds(Case):
         out = self.run_main(f"{self.home}/tmp/recurring-decisions/2026-12-21T000000")
         self.assertRegex(out, r"pairs after 2026-12-12T15:45 \(.*/2026-12-12/pairs.jsonl\)")
 
+    def test_too_few_chunks_leave_nothing_behind(self):
+        claude(self.home, "s1", [("assistant", ASK), ("user", "b")])
+        run = f"{self.home}/tmp/recurring-decisions/2026-12-21T000000"
+        self.assertIn("nothing written", self.run_main(run, "--min-chunks", "2"))
+        self.assertFalse(os.path.exists(run))
+        self.assertIn("1 chunks in", self.run_main(run, "--min-chunks", "1"))
+        self.assertEqual(sorted(os.listdir(run)), ["chunk-0.jsonl", "pairs.jsonl"])
+
     def test_a_round_running_on_another_host_is_refused(self):
         write(f"{self.other}/tmp/recurring-decisions/2026-12-21T000000/pairs.jsonl", [{"ts": "2026-12-21T00:00"}])
         with self.assertRaises(SystemExit) as stop:

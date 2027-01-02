@@ -1,6 +1,6 @@
 """Question -> answer pairs between the model and the user, from the Claude Code and Codex sessions of every host.
 
-    python3 qa_pairs.py <run> [--since ISO | --days N] [--project REGEX] [--archive DIR] [--chunk-kb 300]
+    python3 qa_pairs.py <run> [--since ISO | --days N] [--project REGEX] [--archive DIR] [--chunk-kb 300] [--min-chunks N]
     python3 qa_pairs.py --pending [--hours 72]
 
 <run> mode writes <run>/pairs.jsonl and <run>/chunk-<k>.jsonl (about --chunk-kb each, in time order), one line
@@ -8,7 +8,8 @@ per pair: {ts, proj, sid, wait_min, q, u}. It takes the pairs after a cutoff, pr
 compared with the pairs' `ts`), else the last --days, else the largest `ts` in the previous round's pairs.jsonl
 (the newest other round whose pairs.jsonl is not empty), else the last 30 days. Rounds are the directories beside
 <run> and under tmp/recurring-decisions in every host's home, ordered by name. It refuses (exit 3) while a round
-that has no report.md yet changed in the last hour: another session is running it there.
+that has no report.md yet changed in the last hour: another session is running it there. With fewer than --min-chunks
+chunks it writes nothing and says so: the next round then starts from the same cutoff and finds these pairs again.
 
 A pair is a message the user typed and the model's text since the user's previous message, kept when the model
 asked something (a line starting with the ask mark, or a last line ending in a question mark) or when the user's
@@ -386,7 +387,7 @@ def cutoff(run: str, opts: dict, days_given: bool) -> tuple[str, str]:
 
 def main(argv: list[str]):
     opts = {"--days": "30", "--archive": os.environ.get("TRANSCRIPT_ARCHIVE", ""), "--chunk-kb": "300", "--hours": "72",
-            "--project": "", "--since": ""}
+            "--project": "", "--since": "", "--min-chunks": "0"}
     days_given = "--days" in argv
     args = []
     it = iter(argv)
@@ -405,28 +406,29 @@ def main(argv: list[str]):
     run = args[0]
     after, why = cutoff(run, opts, days_given)
     print(f"pairs after {after} ({why})", file=sys.stderr)
-    os.makedirs(run, exist_ok=True)
     since = iso_epoch((after + ("T00:00:00" if len(after) == 10 else ":00"))[:19])
     rows = [p for f in transcripts(since, opts["--archive"], opts["--project"]) for p in pairs(f, since)
             if p["ts"] > after]
     rows.sort(key=lambda p: p["ts"])
     lines = [json.dumps(p, ensure_ascii=False) + "\n" for p in rows]
-    with open(os.path.join(run, "pairs.jsonl"), "w", encoding="utf-8") as w:
-        w.writelines(lines)
-    budget, k, size, chunk = int(opts["--chunk-kb"]) * 1024, 0, 0, []
-    for ln in lines + [None]:
-        if ln is None or (chunk and size + len(ln.encode()) > budget):
-            if chunk:
-                with open(os.path.join(run, f"chunk-{k}.jsonl"), "w", encoding="utf-8") as w:
-                    w.writelines(chunk)
-                k += 1
-            chunk, size = [], 0
-            if ln is None:
-                break
-        chunk.append(ln)
+    budget, size, chunks = int(opts["--chunk-kb"]) * 1024, 0, []
+    for ln in lines:
+        if not chunks or size + len(ln.encode()) > budget:
+            chunks.append([])
+            size = 0
+        chunks[-1].append(ln)
         size += len(ln.encode())
     n_asked = sum(ASK_MARK in p["q"] for p in rows)
-    print(f"{len(rows)} pairs ({n_asked} answer an ask-mark line), {k} chunks in {run}", file=sys.stderr)
+    found = f"{len(rows)} pairs ({n_asked} answer an ask-mark line), {len(chunks)} chunks"
+    if len(chunks) < int(opts["--min-chunks"]):
+        print(f"{found}: fewer than --min-chunks {opts['--min-chunks']}, nothing written; they wait for the next round",
+              file=sys.stderr)
+        return
+    os.makedirs(run, exist_ok=True)
+    for name, part in [("pairs.jsonl", lines), *((f"chunk-{k}.jsonl", c) for k, c in enumerate(chunks))]:
+        with open(os.path.join(run, name), "w", encoding="utf-8") as w:
+            w.writelines(part)
+    print(f"{found} in {run}", file=sys.stderr)
 
 
 if __name__ == "__main__":

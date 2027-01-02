@@ -91,7 +91,11 @@ agent 报的行号和计数常有偏差。要改的每一条，动手前当场�
 - 按仓库分别提交，只带自己改的路径，提交信息里每条写上证据。
 - 推送不问（user 2026-12-29）：全部改完以后，有派单员推的仓库留给派单员，skill 仓库在仓库里跑 `<本 skill>/../todo-dispatch/scripts/push-shared-main.sh --gate '<CI 跑的那几条检查>'`（humanize、ARIS 的都是 `bash tests/push-gate.sh`，跑 ARIS 的那条时 PATH 里要有 LaTeX），再看 CI；没推成的写进报告。
 
-## 6. 报告
+## 6. 归一遍 user 的答复（user 2027-01-02）
+
+改稿都交回以后、写报告之前，照 `<本 skill>/../recurring-decisions/SKILL.md` 做它的第 1、2 步，第 2 步带 `--min-chunks 2`。写出了 chunk 就接着做完它的第 3 到 5 节（一次约 25–50 万 token，归类的 agent 也算在同时 6 个里）；没写出的（不满 2 个），这轮只报在等 user 的，新问答留给下一轮。它要 user 定的题和本轮共用一套编号，并进本轮的收尾消息。
+
+## 7. 报告
 
 写 `<run>/report.md`，每个 skill 一节：
 - 正文字节，改前 → 改后；
@@ -102,4 +106,5 @@ user 之后的答复，以及照答复做的改动，追加在报告后面，下
 
 收尾消息：
 - 每个 skill 一行：删了多少字节，最要紧的一处改动是什么。
+- recurring-decisions 新写、改了的规则，每条一句。
 - 还没答的题最后单起一行，以 `【等 user 定】` 开头，按编号各一句话重列；问过的不重写全文。
